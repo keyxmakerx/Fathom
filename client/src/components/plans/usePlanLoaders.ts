@@ -26,7 +26,7 @@ export interface PlanLoaders {
 /** What Done says when some SCP/SFTP access would not end at once (its file will not go): nothing else is held up. */
 export function stillEndingWords(count: number): string | null {
   if (count <= 0) return null;
-  return `Done, and every link is void. SCP/SFTP access for ${count} ${count === 1 ? 'grant is' : 'grants are'} still ending: it is retried, and a Steward can press End now.`;
+  return `Done, and every link is void. SCP/SFTP access for ${count} ${count === 1 ? 'grant is' : 'grants are'} still ending: it is retried, and the plan keeps showing it with a button to try again.`;
 }
 
 export function usePlanLoaders(organisationId: string | null | undefined, designId: string | null | undefined): PlanLoaders {

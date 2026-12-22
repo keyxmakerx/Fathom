@@ -580,21 +580,41 @@ pub async fn sweep(
             }
             continue;
         }
-        // Live: the window decides.
+        // Live as far as the first look went; the window decides. The window row is locked FOR SHARE (and the
+        // grant's) to the end of this transaction, the lock Done and End take for update: a Done that is running
+        // finishes first and this then sees the window closed, and one that comes after waits for this to commit.
+        // So a restore can never put back the file of a grant Done is ending (round 6 review, item 4).
         let tx = client.transaction().await?;
         crate::repo::set_custody_tenant(&tx, &organisation).await?;
         let closed = tx
             .query_opt(
-                "SELECT closed_at IS NOT NULL FROM firmware_windows WHERE id = $1 AND organisation_id = $2",
+                "SELECT closed_at IS NOT NULL FROM firmware_windows \
+                 WHERE id = $1 AND organisation_id = $2 FOR SHARE",
                 &[&window, &organisation],
             )
             .await?
             .is_some_and(|r| r.get::<_, bool>(0));
-        if !closed {
+        let still_live = tx
+            .query_opt(
+                "SELECT true FROM firmware_ssh_grants \
+                 WHERE id = $1 AND ended_at IS NULL AND expires_at > now() FOR SHARE",
+                &[&id],
+            )
+            .await?
+            .is_some();
+        if !still_live {
             tx.commit().await?;
+            if std::fs::remove_file(file(if ending { "ending" } else { "grant" })).is_ok() {
+                out.removed += 1;
+            }
+            continue;
+        }
+        if !closed {
+            // Put back while the share locks are still held; they are released by the commit.
             if ending && std::fs::rename(file("ending"), file("grant")).is_ok() {
                 out.restored += 1;
             }
+            tx.commit().await?;
             continue;
         }
         // A closed window's grant is over. Take the file away first; only if it went is the grant marked ended.
@@ -802,6 +822,13 @@ pub(super) async fn grant_handler(
     if live >= MAX_LIVE_GRANTS_PER_WINDOW {
         return Err(FirmwareError::TooManyGrants);
     }
+    // One at a time across the server: the lock is held to the commit, so BOTH counts below are the counts when
+    // this grant is added. (Counted before the lock, the organisation's share let 17 through against 16.)
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('firmware-ssh-grants:all', 0))",
+        &[],
+    )
+    .await?;
     // The organisation's own share, under the server-wide limit: one tenant cannot use up the room for the others.
     // Counted from the rows (this organisation's, under its tenant context), live ones only.
     let org_live: i64 = tx
@@ -815,13 +842,7 @@ pub(super) async fn grant_handler(
     if org_live >= cfg.org_max {
         return Err(FirmwareError::OrgFull(cfg.org_max));
     }
-    // And one at a time across the server, for the same reason, against the server-wide limit. Spool files past
-    // their own expiry are not live: they are swept away here and never counted.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('firmware-ssh-grants:all', 0))",
-        &[],
-    )
-    .await?;
+    // Spool files past their own expiry are not live: they are swept away here and never counted.
     sweep_expired(&cfg.spool);
     if live_spool_files(&cfg.spool, now_unix()) >= MAX_LIVE_GRANTS {
         return Err(FirmwareError::SshFull);

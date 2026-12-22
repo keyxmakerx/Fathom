@@ -241,6 +241,20 @@ function CommandCopy({ step, scope, imageId }: { step: PlanStep; scope: LinkStat
   );
 }
 
+/**
+ * What the plan panel shows of firmware in each mode. Before the day (plan) and on it (do): the devices, the links
+ * and the SCP/SFTP list. After Done (record) and after a call-off (off): ONLY the SCP/SFTP list, which shows nothing
+ * unless some grant is not fully ended, so "still ending" and "failed" stay visible, with Try again (round 6 review).
+ */
+export type PlanPanelMode = 'plan' | 'do' | 'record' | 'off';
+export function firmwareSectionFor(mode: PlanPanelMode): 'full' | 'ending-only' {
+  return mode === 'plan' || mode === 'do' ? 'full' : 'ending-only';
+}
+
+export function FirmwareStillEnding({ plan }: { plan: Plan }) {
+  return <SshLiveList planId={plan.id} refreshKey={0} />;
+}
+
 export function FirmwarePlanExtras({ plan }: { plan: Plan }) {
   const api = useContext(FirmwareContext);
   const scope = useContext(LinkScope);

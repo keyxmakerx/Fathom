@@ -5589,3 +5589,108 @@ async fn a_closed_windows_stuck_grant_is_retried_by_the_sweep_and_listed_by_plan
     let (_, listed) = call(addr, &estate.steward, "GET", &by_plan, b"").await;
     assert!(!String::from_utf8_lossy(&listed).contains(&grant));
 }
+
+// ---- Round 7 (review of round 6, 2026-12-22) ----
+
+#[tokio::test]
+async fn an_organisations_cap_holds_under_concurrent_grants_in_different_windows() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _first, _spool, _body) =
+        an_open_grant_setup_with(&pool, &ring, 2).await;
+    let org = estate.organisation;
+    let mut bodies = Vec::new();
+    for _ in 0..6 {
+        let window = a_window(addr, &estate.steward, org).await;
+        bodies.push(format!(
+            "{{\"allowed_sources\":[\"10.0.0.5\"],\"window\":\"{window}\"}}\n"
+        ));
+    }
+    let path = grant_path(org, &image);
+    let one = |i: usize| {
+        let (steward, path, body) = (&estate.steward, path.clone(), bodies[i].clone());
+        async move { call(addr, steward, "POST", &path, body.as_bytes()).await.0 }
+    };
+    // The server-wide lock is held by someone else while all six arrive, so every request is waiting at it
+    // together: whatever they counted before it (the bug) they would all have counted as zero.
+    let mut su = support::superuser_client_on_test_database().await;
+    let held = su.transaction().await.unwrap();
+    held.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('firmware-ssh-grants:all', 0))",
+        &[],
+    )
+    .await
+    .unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        held.commit().await.unwrap();
+    };
+    let ((a, b, c, d, e, f), ()) = tokio::join!(
+        async { tokio::join!(one(0), one(1), one(2), one(3), one(4), one(5)) },
+        release
+    );
+    let made = [a, b, c, d, e, f]
+        .iter()
+        .filter(|s| s.as_str() == "200")
+        .count();
+    assert_eq!(made, 2, "a cap of two admits two, however many ask at once");
+}
+
+#[tokio::test]
+async fn the_sweep_waits_for_a_done_that_is_running_and_never_restores_a_file_under_it() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let cfg = ssh_config(&spool, &spool.parent().unwrap().join("info"), 16);
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    // Done is part-way: it has taken the window's row lock and renamed the file, and has not committed.
+    std::fs::rename(
+        spool.join(format!("{grant}.grant")),
+        spool.join(format!("{grant}.ending")),
+    )
+    .unwrap();
+    let mut su = support::superuser_client_on_test_database().await;
+    let done = su.transaction().await.unwrap();
+    done.query_one(
+        "SELECT id FROM firmware_windows WHERE id = $1 FOR UPDATE",
+        &[&window],
+    )
+    .await
+    .unwrap();
+    let swept = {
+        let (pool, cfg) = (pool.clone(), cfg.clone());
+        tokio::spawn(async move { fathom_server::firmware::ssh::sweep(&pool, &cfg, 0).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(
+        spool.join(format!("{grant}.ending")).exists()
+            && !spool.join(format!("{grant}.grant")).exists(),
+        "while Done holds the window, the sweep does not put the file back"
+    );
+    done.execute(
+        "UPDATE firmware_windows SET closed_at = now(), closed_by = opened_by, closed_seq = opened_seq WHERE id = $1",
+        &[&window],
+    )
+    .await
+    .unwrap();
+    done.commit().await.unwrap();
+    let swept = swept.await.unwrap().unwrap();
+    assert_eq!(swept.restored, 0, "{swept:?}");
+    assert_eq!(
+        swept.ended, 1,
+        "Done won, and the sweep finished what it started: {swept:?}"
+    );
+    assert!(!spool.join(format!("{grant}.grant")).exists());
+    assert!(!spool.join(format!("{grant}.ending")).exists());
+}

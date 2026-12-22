@@ -952,7 +952,13 @@ select.fw-input {
 }
 
 /* A grant that is still ending (its file would not go) or that the sidecar could not make. */
+.fw-ssh__row {
+  flex-wrap: wrap;
+}
 .fw-ssh__state {
+  display: block;
+  flex-basis: 100%;
+  order: 3;
   font-size: 0.85em;
   color: var(--text-muted, inherit);
 }

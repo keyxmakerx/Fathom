@@ -649,14 +649,15 @@ check "Done while hashing: sha256sum is gone within 5 s too (nothing left holdin
 pkill -x sha256sum 2>/dev/null; pkill -f "sleep 30" 2>/dev/null; stop_loop; rm -f "$W/images/$KC" "$W/images/$KH" "$STUB/sha256sum" "$W/proto"/.refused-*
 
 # Round 6, item 7: a tool that hangs while the lock is held is cut off, so it cannot hold up every other admission.
-printf '#!/bin/sh\nexec sleep 60\n' >"$STUB/useradd"; chmod 0755 "$STUB/useradd"
+# A tool that ignores the polite stop (SIGTERM) as well: only `timeout -k` ends it.
+printf '#!/bin/sh\ntrap "" TERM\nwhile :; do sleep 1; done\n' >"$STUB/useradd"; chmod 0755 "$STUB/useradd"
 HG=01ARZ3NDEKTSV4RRFFQ69G5LY1
 mkgrant $HG "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600)) a.bin
 t0=$SECONDS
-PATH="$STUB:$PATH" FATHOM_TOOL_SECONDS=2 "$W/grants.sh" once 2>"$W/helper.log"
+PATH="$STUB:$PATH" FATHOM_TOOL_SECONDS=2 timeout 40 "$W/grants.sh" once 2>"$W/helper.log"
 ((SECONDS - t0 < 20)); check "a hung useradd is cut off by its time limit (took $((SECONDS - t0)) s; uncut it waits a minute or more)" "$?" "$(tail -3 "$W/helper.log")"
 [[ ! -e $W/confd/$HG.users ]]; check "and that grant is refused, not half made" "$?"
-rm -f "$W/spool/$HG.grant" "$STUB/useradd"; pkill -x sleep 2>/dev/null || true
+rm -f "$W/spool/$HG.grant"; pkill -f "$STUB/useradd" 2>/dev/null; rm -f "$STUB/useradd"; pkill -x sleep 2>/dev/null || true
 printf '#!/bin/sh\nexec sleep 60\n' >"$STUB/sshd"; chmod 0755 "$STUB/sshd"
 mkgrant $HG "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600)) a.bin
 t0=$SECONDS

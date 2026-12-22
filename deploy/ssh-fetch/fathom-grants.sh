@@ -125,7 +125,7 @@ valid_source() {
 snapshot() {
   SNAP=$SNAP_DIR/snap.$BASHPID   # two loops run this: each its own copy
   : >"$SNAP"
-  timeout 5 dd if="$1" of="$SNAP" iflag=nofollow,nonblock bs=4097 count=1 status=none 2>/dev/null
+  timeout -k 5 5 dd if="$1" of="$SNAP" iflag=nofollow,nonblock bs=4097 count=1 status=none 2>/dev/null
 }
 
 # Parses one spool file into G_* variables. Returns non-zero, with a reason in $REJECT, for anything odd.
@@ -192,7 +192,7 @@ remove_account() {
   [[ $u =~ $RE_USER ]] || return 0
   id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP" || return 0
   kill_user "$u"
-  timeout "$TOOL_SECONDS" userdel "$u" 2>/dev/null || true
+  timeout -k 5 "$TOOL_SECONDS" userdel "$u" 2>/dev/null || true
   rm -rf -- "${SFTP_ROOT:?}/${u:?}" "${SCP_ROOT:?}/${u:?}" "${PROTO_DIR:?}/${u:?}"
 }
 
@@ -220,10 +220,10 @@ copy_image() { # sha size image
   rm -f -- "$fail"
   failed() { printf '%s\n' "$1" >"$fail"; rm -f -- "$tmp" "$pidf"; exit 1; }
   (umask 077; : >"$tmp") || failed "store not writable"
-  nice -n 19 timeout --foreground "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
+  nice -n 19 timeout -k 5 --foreground "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
     bs=1M count=$((size + 1)) status=none 2>/dev/null || failed "image could not be copied"
   [[ $(stat -c %s "$tmp") == "$size" ]] || failed "image is not the size Fathom recorded"
-  [[ $(nice -n 19 timeout --foreground "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
+  [[ $(nice -n 19 timeout -k 5 --foreground "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
   chmod 0444 "$tmp"
   # The last step under the lock the sweep takes: the copy never exists for an instant with nothing holding it.
   open_lock; lock
@@ -311,13 +311,13 @@ create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   # The OS expiry is a date, so a day late: a backstop. This helper is the real expiry.
   until=$(date -u -d "@$((G_expires + 86400))" +%F)
 
-  timeout "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SFTP_ROOT/$G_sftp_user" \
+  timeout -k 5 "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SFTP_ROOT/$G_sftp_user" \
     --shell /usr/sbin/nologin --expiredate "$until" "$G_sftp_user" || { REJECT="useradd failed"; return 1; }
-  timeout "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SCP_ROOT/$G_scp_user" \
+  timeout -k 5 "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SCP_ROOT/$G_scp_user" \
     --shell /bin/sh --expiredate "$until" "$G_scp_user" || { REJECT="useradd failed"; return 1; }
   # The hash goes in on stdin, never on a command line.
-  printf '%s:%s\n' "$G_sftp_user" "$G_hash" | timeout "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
-  printf '%s:%s\n' "$G_scp_user" "$G_hash" | timeout "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
+  printf '%s:%s\n' "$G_sftp_user" "$G_hash" | timeout -k 5 "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
+  printf '%s:%s\n' "$G_scp_user" "$G_hash" | timeout -k 5 "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
 
   # SFTP: a chroot (root-owned, not writable) holding a hard link to the one verified copy.
   install -d -m 0755 -o root -g root "$SFTP_ROOT/$G_sftp_user" || { REJECT="mkdir failed"; return 1; }
@@ -404,7 +404,7 @@ admit_locked() { # uses G_*; the whole admission is under the lock the sweep tak
   rm -f -- "$STORE/.hold-$G_sha256"
   [[ -e $CONFD/$G_grant.users ]] || { drop_partial; return 1; }   # ended while it was being made
   write_conf
-  if ! timeout "$TOOL_SECONDS" sshd -t -f /etc/ssh/sshd_config 2>/dev/null; then
+  if ! timeout -k 5 "$TOOL_SECONDS" sshd -t -f /etc/ssh/sshd_config 2>/dev/null; then
     refuse "$G_grant" "sshd would not accept the config"
     drop_partial
     sweep_store_locked
@@ -507,10 +507,10 @@ sha_wanted() { # sha
   local f e now
   now=$(date +%s)
   while IFS= read -r -d '' f; do
-    e=$(timeout 5 grep -m1 -E -- '^expires=[0-9]{1,12}$' "$f" 2>/dev/null) || continue
+    e=$(timeout -k 5 5 grep -m1 -E -- '^expires=[0-9]{1,12}$' "$f" 2>/dev/null) || continue
     e=${e#expires=}
     ((e > now)) && return 0
-  done < <(find "$SPOOL" -maxdepth 1 -type f -name '*.grant' -exec timeout 5 grep -qsx -- "sha256=$1" {} \; -print0 2>/dev/null)
+  done < <(find "$SPOOL" -maxdepth 1 -type f -name '*.grant' -exec timeout -k 5 5 grep -qsx -- "sha256=$1" {} \; -print0 2>/dev/null)
   return 1
 }
 

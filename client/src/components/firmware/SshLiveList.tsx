@@ -64,7 +64,7 @@ export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey
       ) : null}
       <ul className="fw-plan__devices">
         {(rows ?? []).map((g) => (
-          <li key={g.grant}>
+          <li key={g.grant} className="fw-ssh__row">
             <span className="fw-mono">{g.sftpUser}</span>
             <span className="fw-muted">
               {' '}

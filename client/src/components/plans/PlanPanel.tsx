@@ -11,7 +11,7 @@ import { AfterTheWork, IfPath, PlanChecks, ReleaseNotes, StepFollowUp, TakeIfPat
 import { clampOffset } from '../checks/checksModel';
 import { AddStepForm } from './AddStepForm';
 import { DeviceNames, Touches, TypedSentence, WhySlot, usePasteMark } from './PlanParts';
-import { FirmwarePlanExtras, StepCopy, UpgradeLinkScope } from '../firmware/PlanExtras';
+import { firmwareSectionFor, FirmwarePlanExtras, FirmwareStillEnding, StepCopy, UpgradeLinkScope } from '../firmware/PlanExtras';
 import { OUTCOME_WORD, firstLine, outcomeSentence, progress, secondLine, stepHead, stepIsLive, touchedDevices } from './plansModel';
 import type { PlansController } from './usePlansController';
 import { useTypeItYourself } from '../typing/typeItYourself';
@@ -548,7 +548,7 @@ export function PlanPanel({ controller, plan, besideChecks }: { controller: Plan
           {mode === 'do' && <DoMode controller={controller} plan={plan} />}
           {mode === 'record' && <RecordMode key={plan.stage} controller={controller} plan={plan} />}
           {mode === 'off' && <CalledOffMode controller={controller} plan={plan} />}
-          {(mode === 'plan' || mode === 'do') && <FirmwarePlanExtras plan={plan} />}
+          {firmwareSectionFor(mode) === 'full' ? <FirmwarePlanExtras plan={plan} /> : <FirmwareStillEnding plan={plan} />}
         </UpgradeLinkScope>
         <WorkFields id={plan.id} />
       </div>

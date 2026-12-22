@@ -203,7 +203,7 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
     if (/\/firmware\/ssh-access$/.test(path) && method === 'GET') {
       return reply(route, 200, { enabled: true, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY });
     }
-    if (/\/firmware\/ssh-grants\/[^/]+$/.test(path) && method === 'GET') return reply(route, 200, { grants: state.sshLive });
+    if (/\/firmware\/ssh-grants\/(?:plan\/[^/]+\/[^/]+|[^/]+)$/.test(path) && method === 'GET') return reply(route, 200, { grants: state.sshLive });
     if (/\/firmware\/ssh-grants\/[^/]+\/end$/.test(path) && method === 'POST') {
       const had = state.sshLive.length > 0;
       state.sshLive = [];
@@ -653,6 +653,28 @@ try {
     check('[plan] "Not established" lines from the server are shown', /Not established: whether Junos verifies TLS/.test(planBody), planBody.slice(-300));
     const saved = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
     check('[gate] the one-time link is never written to the design', saved.length > 0 && saved.every((b) => !b.includes('Zk3Jq9XvT2mP7sLw4NcR8tYb')), `${saved.length} saves`);
+    // After Done (Record mode), a grant whose access would not end is still shown, with Try again (round 6 review).
+    server.sshLive = [{ grant: 'G'.repeat(26), image: 'I', sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: ['10.20.0.5/32'], expires_at_unix: NOW + 3600, issued_at_unix: NOW, ending: true }];
+    // The plan is part-way through its steps: mark the rest done, and the panel goes to Record (the maintenance is done).
+    for (let i = 0; i < 10 && (await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).count()) > 0; i++) {
+      await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).first().click();
+      await settle(page, 500);
+    }
+    await settle(page, 900);
+    check('[ssh] the panel is in Record mode', (await T(page, 'plans-panel').getAttribute('data-mode')) === 'record', String(await T(page, 'plans-panel').getAttribute('data-mode')));
+    const endingList = T(page, 'plans-panel').locator('[data-testid=fw-ssh-live]');
+    check('[ssh] after Done, access that is still ending is still listed, with Try again', (await endingList.count()) === 1 && /still ending/i.test(await endingList.innerText()) && (await endingList.getByRole('button', { name: 'Try again' }).count()) === 1, (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
+    await endingList.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14i-plan-ssh-still-ending');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await endingList.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14j-plan-ssh-still-ending-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    await endingList.getByRole('button', { name: 'Try again' }).click();
+    await settle(page, 600);
+    check('[ssh] Try again ends it, and the list goes', (await T(page, 'plans-panel').locator('[data-testid=fw-ssh-live]').count()) === 0);
     check('[plan] no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }

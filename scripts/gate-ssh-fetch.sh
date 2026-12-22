@@ -73,6 +73,64 @@ if [ -f compose.yaml ]; then
   [ "$envkeys" = "FATHOM_SSH_FETCH_PORT FATHOM_SSH_FETCH_STORE_MAX_GIB " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT and FATHOM_SSH_FETCH_STORE_MAX_GIB: $envkeys"
 fi
 
+# No interpolation where it can build a mount or a privilege (review round 7): `${VAR:+/}` in a volume is "/" once
+# the variable is set, and the rendered check below sees only what the gate's own environment renders. So in the
+# SOURCE of every compose file at the repo root, the ssh-fetch service's volumes, cap_add, group_add, security_opt,
+# privileged, network_mode, pid, ipc, devices, build and image fields, and the whole top-level `volumes:`
+# section, hold no `${`. The one allowed line is the image's own tag and digest. Needs python3 (CI has it).
+if command -v python3 >/dev/null 2>&1; then
+  for f in compose.yaml compose.yml compose.override.yaml compose.override.yml docker-compose.yaml docker-compose.yml docker-compose.override.yaml docker-compose.override.yml; do
+    [ -f "$f" ] || continue
+    python3 -I - "$f" <<'PYEOF' || fail=1
+import re, sys
+name = sys.argv[1]
+text = open(name, encoding="utf-8").read().splitlines()
+SENSITIVE = {"volumes", "cap_add", "cap_drop", "group_add", "security_opt", "privileged", "network_mode", "pid", "ipc",
+             "devices", "build", "image", "userns_mode", "profiles", "sysctls", "cgroup", "cgroup_parent", "tmpfs"}
+ALLOWED_IMAGE = "    image: ghcr.io/keyxmakerx/fathom-ssh-fetch:${FATHOM_TAG:-latest}${FATHOM_SSH_FETCH_DIGEST:+@${FATHOM_SSH_FETCH_DIGEST}}"
+bad = []
+section = None      # the top-level key we are in
+service = None      # the service we are in
+key = None          # the service key we are in
+for n, raw in enumerate(text, 1):
+    line = raw.rstrip()
+    if not line.strip() or line.lstrip().startswith("#"):
+        continue
+    indent = len(line) - len(line.lstrip(" "))
+    if indent == 0:
+        section = line.split(":")[0].strip()
+        service = key = None
+        if section == "volumes" and "${" in line:
+            bad.append("%s:%d: interpolation in the top-level volumes" % (name, n))
+        continue
+    if section == "volumes":
+        if "${" in line:
+            bad.append("%s:%d: interpolation in the top-level volumes: %s" % (name, n, line.strip()))
+        continue
+    if section != "services":
+        continue
+    if indent == 2:
+        service = line.strip().split(":")[0].strip("\"'")
+        key = None
+        if service == "ssh-fetch" and line.strip() != "ssh-fetch:":
+            bad.append("%s:%d: the ssh-fetch service must start on its own line (no flow style)" % (name, n))
+        continue
+    if service != "ssh-fetch":
+        continue
+    if indent == 4:
+        m = re.match(r"\s*[\"']?([A-Za-z_<][A-Za-z0-9_<-]*)[\"']?\s*:", line)
+        key = m.group(1) if m else "?"
+        if key == "<<":
+            bad.append("%s:%d: a merge key in the ssh-fetch service" % (name, n))
+    if (key in SENSITIVE or key == "?") and "${" in line and line != ALLOWED_IMAGE:
+        bad.append("%s:%d: interpolation in ssh-fetch %s: %s" % (name, n, key, line.strip()))
+for b in bad:
+    print("FAIL: " + b, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PYEOF
+  done
+fi
+
 # THE check (review rounds 4 and 6): ask Compose what it would actually run, as JSON, and hold that to an allowlist.
 # Quoting, spacing, anchors, blank lines and merge keys cannot hide anything from Compose's own parse, and what is
 # not on the list fails. The text checks above stay as a second, cruder line. It reads the WHOLE merged project from

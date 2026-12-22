@@ -96,5 +96,22 @@ run_extra "a compose.override.yaml that swaps the ssh-fetch image" fail compose.
 run_extra "a harmless compose.override.yaml (a restart policy) passes" pass compose.override.yaml 'services:
   db:
     restart: always'
+# Round 7: interpolation that builds a mount or a privilege once a variable is set (it renders harmless here).
+run_extra "the reviewer's override: a volume built from \${VAR:+...} that binds / when the variable is set" fail compose.override.yaml 'services:
+  ssh-fetch:
+    volumes:
+      - "${FATHOM_SSH_FETCH_HOST:+/}${FATHOM_SSH_FETCH_HOST:+:/host}${FATHOM_SSH_FETCH_HOST:-ssh-info:/run/fathom-info}"'
+run_extra "an override with interpolation in ssh-fetch cap_add" fail compose.override.yaml 'services:
+  ssh-fetch:
+    cap_add: ["${X:-SETUID}"]'
+run_extra "an override with interpolation in the top-level volumes" fail compose.override.yaml 'volumes:
+  ssh-info:
+    driver_opts: {device: "${X:-tmpfs}"}'
+run_extra "an override that writes the ssh-fetch service as one flow mapping" fail compose.override.yaml 'services:
+  ssh-fetch: {privileged: "${X:-false}"}'
+run_case "interpolation in the ssh-fetch volumes of compose.yaml" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - ${FW:-firmware}:/srv/images:ro#'
+run_extra "interpolation in ANOTHER service is not this gate's business" pass compose.override.yaml 'services:
+  db:
+    restart: "${DB_RESTART:-always}"'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"
