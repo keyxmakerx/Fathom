@@ -299,8 +299,8 @@ async fn without_custody_the_outbox_shows_nothing() {
     );
 }
 
-/// **One failed read of the settings does not throw mail away**: the mail stays queued for its
-/// next try, and goes out as usual once the settings can be read.
+/// **A failed read of the settings is never counted as a try**: a mail on its last one stays
+/// queued with its body, however often the settings cannot be read.
 #[tokio::test]
 async fn settings_that_cannot_be_checked_leave_the_mail_queued() {
     let _serial = SERIAL.lock().await;
@@ -319,6 +319,9 @@ async fn settings_that_cannot_be_checked_leave_the_mail_queued() {
     tx.commit().await.expect("commit");
 
     let su = support::superuser_on_isolated(TAG).await;
+    su.execute("UPDATE mail_outbox SET attempts = 5 WHERE id = $1", &[&id])
+        .await
+        .expect("on its last try");
     su.batch_execute("ALTER TABLE site_settings_versions RENAME TO site_settings_versions_away")
         .await
         .expect("take the settings away");
@@ -329,7 +332,7 @@ async fn settings_that_cannot_be_checked_leave_the_mail_queued() {
     ticked.expect("a pass");
     let row = su
         .query_one(
-            "SELECT state, last_reply, body_ct IS NULL, next_attempt_at < now() + interval '2 minutes' \
+            "SELECT state, last_reply, body_ct IS NULL, next_attempt_at < now() + interval '2 minutes', attempts \
                FROM mail_outbox WHERE id = $1",
             &[&id],
         )
@@ -339,7 +342,64 @@ async fn settings_that_cannot_be_checked_leave_the_mail_queued() {
     assert!(row.get::<_, String>(1).contains("could not be checked"));
     assert!(!row.get::<_, bool>(2), "the mail keeps its body");
     assert!(row.get::<_, bool>(3), "and is tried again in a minute");
+    assert_eq!(row.get::<_, i32>(4), 5, "the try is not counted");
     su.execute("DELETE FROM mail_outbox WHERE id = $1", &[&id])
         .await
         .expect("tidy");
+}
+
+/// **One account is mailed at most ten resets a day, and only a mail that is queued counts.**
+/// Past the limit no token is issued either, so the newest mailed link keeps working.
+#[tokio::test]
+async fn an_accounts_reset_mails_are_limited_by_the_day_and_only_mails_count() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let id = deployment_id(&pool).await;
+    let silent = CredentialStore::new(pool.clone(), Arc::clone(&ring), id.clone());
+    let creds = CredentialStore::new(pool.clone(), Arc::clone(&ring), id).with_mail(the_mail());
+    // A day turning over mid-test would start a new count.
+    let left = 86_400 - now_unix().rem_euclid(86_400);
+    if left < 30 {
+        tokio::time::sleep(std::time::Duration::from_secs(left as u64 + 1)).await;
+    }
+    let address = format!("{}@example.org", unique("bombed"));
+    let sam = repo::create_account(&pool, &address, "Sam")
+        .await
+        .expect("account");
+    support::give_password_and_app_code(&pool, &ring, &sam.id.to_string(), Some(PASSWORD)).await;
+
+    // No mail can be written: nothing is spent.
+    for _ in 0..12 {
+        let issued = silent.issue_reset_token(&address, "198.51.100.1").await;
+        assert!(issued.expect("issue").is_some());
+    }
+    let before = rows_for(&pool, "").await.len();
+    let mut newest = Vec::new();
+    for n in 1..=10 {
+        newest = creds
+            .issue_reset_token(&address, "198.51.100.1")
+            .await
+            .expect("issue")
+            .unwrap_or_else(|| panic!("mail {n} of the day"));
+    }
+    for _ in 0..3 {
+        let over = creds.issue_reset_token(&address, "198.51.100.1").await;
+        assert!(over.expect("answers").is_none());
+    }
+    assert_eq!(rows_for(&pool, "").await.len(), before + 10);
+    let row = support::superuser_on_isolated(TAG)
+        .await
+        .query_one(
+            "SELECT attempts, window_start > now() FROM sign_in_attempts WHERE bucket_key = $1",
+            &[&format!("reset-day:{}", sam.id)],
+        )
+        .await
+        .expect("the day's count");
+    assert_eq!(row.get::<_, i32>(0), 10);
+    assert!(row.get::<_, bool>(1), "no sweep of closed windows takes it");
+    creds
+        .redeem_reset(&newest, "another long passphrase for the reset")
+        .await
+        .expect("the newest link still works");
 }

@@ -680,4 +680,30 @@ async fn a_steward_is_not_shown_an_address_a_person_added() {
     assert_eq!(private[0].to_name.as_deref(), Some("Sam Lee"));
     assert_eq!(private[0].last_reply.as_deref(), Some("550 5.1.1"));
     assert!(!format!("{private:?}").contains("home.example"));
+
+    // A disabled account's sign-in address is still its sign-in address.
+    let su = support::superuser_on_isolated(TAG).await;
+    su.execute(
+        "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+        &[&account],
+    )
+    .await
+    .unwrap();
+    let listed = listed_for(&pool, &ring, &org).await;
+    let shown: Vec<_> = listed.iter().filter_map(|m| m.to.as_deref()).collect();
+    assert_eq!(shown, [sign_in.as_str()]);
+
+    // A record that cannot be opened cannot say whose address the reply repeats.
+    su.execute(
+        "UPDATE mail_outbox SET summary_ct = '\\x00' WHERE account_id = $1",
+        &[&account],
+    )
+    .await
+    .unwrap();
+    let listed = listed_for(&pool, &ring, &org).await;
+    assert_eq!(listed.len(), 2);
+    for m in &listed {
+        assert_eq!(m.last_reply.as_deref(), Some("Reply unreadable"));
+    }
+    assert!(!format!("{listed:?}").contains("home.example"));
 }

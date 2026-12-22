@@ -435,13 +435,15 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
     member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
     should read the device, mark the login on that device.
-  - **A drawn range counts for every address in it**, however long: a DHCP range, or a NAT pool's. So one
-    very large range drawn in a design withholds range logins inside it from everyone who cannot read
-    that design. An interface's prefix counts for its own address only.
+  - **A drawn range counts for every address in it**, however long: a DHCP range, a NAT pool's, an
+    overlay network's. So one very large range drawn in a design withholds range logins inside it from
+    everyone who cannot read that design. An interface's prefix counts for its own address only.
   - **A design that cannot be read counts as holding the address.** Range logins are then refused to
-    everyone who cannot read that design until it is repaired or deleted; the server's log names it ("a
-    range login was withheld"). A login marked on the device still works.
-  - **Longer text is not searched.** An address inside a note, a link or a captured config is not found.
+    everyone who cannot read that design until it is repaired or deleted. A login marked on the device
+    still works.
+  - **Words are not searched.** An address in a name, a note, a link or a captured config is not found.
+    Only fields that hold an address or a range count.
+  - **The server's log names the design** each time one withholds a range login.
   - **After the upgrade that brings migration 0309, every design is indexed again**, a few at a time as
     people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
     is refused every range login.
@@ -712,14 +714,14 @@ the from address's domain and `Auto-Submitted: auto-generated`. Work and order n
 
 Mail is written to a sealed outbox in the same transaction as what caused it and sent by a worker
 every 20 seconds, with retries at 1, 5 and 30 minutes, then 2 and 12 hours; then it is marked
-failed. If the mail settings cannot be read at that moment, that counts as one failed try. Each
+failed. While the mail settings cannot be read, mail waits and no try is counted, until the mail expires. Each
 organisation's Stewards see their own mail, with the relay's reply, on Steward › Mail. For a mail
 to an address someone added for their notices they see the person's name and that a notice address is set, and the
 reply's codes without its words, which often repeat the address. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
 chain master is rekeyed cannot be opened and is marked failed, so send a test after a rekey. A
 mail's text is removed once it is sent or fails, and its line is kept for 90 days.
 
-**One address is sent at most three password resets in 15 minutes and ten in a UTC day.** The
+**One address is sent at most three password resets in 15 minutes, and ten reset mails in a UTC day.** The
 answer on the page is the same either way. A stranger can spend that on someone else's address; the
 newest link they were mailed still works for 24 hours, and asking again works after midnight UTC.
 

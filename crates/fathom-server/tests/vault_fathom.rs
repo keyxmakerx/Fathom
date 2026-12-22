@@ -1360,11 +1360,24 @@ async fn a_ranges_login_stays_shut_where_the_address_is_drawn_out_of_sight() {
 
 /// A design with one NAT pool from `lo` to `hi`, or of `lo` alone when `hi` is empty, in plain.
 fn a_pool_design(seed: u128, lo: &str, hi: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{NatPoolField, NodeKind};
+    let mut fields = vec![(NatPoolField::Address.key(), lo)];
+    if !hi.is_empty() {
+        fields.push((NatPoolField::AddressTo.key(), hi));
+    }
+    a_design_of_one(seed, NodeKind::NatPool, &fields)
+}
+
+/// A design with one thing of `kind` and these fields, in plain.
+fn a_design_of_one(
+    seed: u128,
+    kind: fathom_ir::generated::ir_types::NodeKind,
+    fields: &[(fathom_ir::bag::FieldKey, &str)],
+) -> Vec<u8> {
     use fathom_graph::{
         Actor, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
     };
     use fathom_id::Ulid;
-    use fathom_ir::generated::ir_types::{NatPoolField, NodeKind};
     let prov = ProvenanceRecord {
         id: ProvenanceId(Ulid(seed * 10 + 2)),
         origin: Origin::Hand,
@@ -1374,18 +1387,12 @@ fn a_pool_design(seed: u128, lo: &str, hi: &str) -> Vec<u8> {
         supersedes: None,
     };
     let mut g = Graph::new();
-    g.begin_batch(fathom_graph::BatchId(Ulid(seed * 10)), "pool")
+    g.begin_batch(fathom_graph::BatchId(Ulid(seed * 10)), "one thing")
         .unwrap();
     let pool = g
-        .insert_node(NodeKind::NatPool, Ulid(seed * 10 + 1), prov.clone())
+        .insert_node(kind, Ulid(seed * 10 + 1), prov.clone())
         .unwrap();
-    for (key, value) in [
-        (NatPoolField::Address.key(), lo),
-        (NatPoolField::AddressTo.key(), hi),
-    ] {
-        if value.is_empty() {
-            continue;
-        }
+    for (key, value) in fields.iter().copied() {
         let value = fathom_canon::Json::Str(value.to_string());
         let boxed = fathom_ir::generated::accessors::slot_from_canon(key, &value).unwrap();
         g.set_field_boxed(pool.into(), key, boxed, prov.clone())
@@ -1410,6 +1417,24 @@ fn a_nat_pools_prefix_counts_for_every_address_in_it() {
     let (_, _, one) = estate::rows_of(&a_pool_design(9_602, "10.20.4.9/32", "")).unwrap();
     assert!(one.contains("10.20.4.9".parse().unwrap()));
     assert!(!one.contains("10.20.4.8".parse().unwrap()));
+}
+
+/// An overlay network's range is every address its members are given; a range written as its
+/// note or its name is words, and draws nothing.
+#[test]
+fn an_overlays_range_counts_whole_and_its_note_and_name_not_at_all() {
+    use fathom_ir::generated::ir_types::{NodeKind, OverlayNetworkField as F};
+    let drawn = |fields: &[(fathom_ir::bag::FieldKey, &str)]| {
+        let plain = a_design_of_one(9_603, NodeKind::OverlayNetwork, fields);
+        estate::rows_of(&plain).unwrap().2
+    };
+    let network = drawn(&[(F::Range.key(), "100.64.0.0/10")]);
+    assert!(network.contains("100.64.0.0".parse().unwrap()));
+    assert!(network.contains("100.127.3.9".parse().unwrap()));
+    assert!(!network.contains("100.128.0.0".parse().unwrap()));
+    let every = "0.0.0.0-255.255.255.255";
+    assert!(drawn(&[(F::Name.key(), every)]).is_empty());
+    assert!(drawn(&[(F::Note.key(), every)]).is_empty());
 }
 
 /// **A drawn range counts for every address in it, whatever its length, read from the design or

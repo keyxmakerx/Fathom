@@ -67,9 +67,7 @@ impl Mail {
     /// Whether mail can go out, and from which address: what a Steward's Mail page shows.
     pub async fn status(&self) -> Status {
         let settings = match &self.operators {
-            None => Err(NoSettings::for_good(
-                "This server's mail is not set up. An operator sets it in the console.",
-            )),
+            None => Err(NoSettings::not_set_up()),
             Some(o) => applied_settings(o).await,
         };
         Status {
@@ -307,16 +305,24 @@ pub async fn deliver(
 #[derive(Debug, Clone)]
 pub struct NoSettings {
     pub why: String,
-    /// The setting could not be read this time (the database did not answer, say), so a mail
-    /// waits for its next try. False when an operator has to act first.
+    /// The setting could not be read, so a mail waits and the try is not counted. False when
+    /// mail is not set up.
     pub try_again: bool,
 }
 
 impl NoSettings {
-    fn for_good(why: &str) -> Self {
+    fn not_set_up() -> Self {
+        Self {
+            why: "This server's mail is not set up. An operator sets it in the console."
+                .to_string(),
+            try_again: false,
+        }
+    }
+
+    fn unread(why: &str) -> Self {
         Self {
             why: why.to_string(),
-            try_again: false,
+            try_again: true,
         }
     }
 }
@@ -325,16 +331,13 @@ impl NoSettings {
 pub async fn applied_settings(operators: &OperatorStore) -> Result<SmtpSettings, NoSettings> {
     match operators.effective_setting("smtp").await {
         Ok(Some(value)) => placement::parse_smtp_value(&value)
-            .map_err(|_| NoSettings::for_good("This server's mail settings could not be read.")),
-        Ok(None) => Err(NoSettings::for_good(
-            "This server's mail is not set up. An operator sets it in the console.",
-        )),
+            .map_err(|_| NoSettings::unread("This server's mail settings could not be read.")),
+        Ok(None) => Err(NoSettings::not_set_up()),
         Err(e) => {
             tracing::warn!(error = ?e, "the mail settings could not be checked");
-            Err(NoSettings {
-                why: "This server's mail settings could not be checked.".to_string(),
-                try_again: true,
-            })
+            Err(NoSettings::unread(
+                "This server's mail settings could not be checked.",
+            ))
         }
     }
 }
@@ -354,9 +357,10 @@ pub async fn tick(
     let n = due.len();
     for mail in due {
         let outcome = match &settings {
-            Err(why) => outbox::Outcome::Refused {
-                reply: why.why.clone(),
-                permanent: !why.try_again,
+            Err(e) if e.try_again => outbox::Outcome::NotTried(e.why.clone()),
+            Err(e) => outbox::Outcome::Refused {
+                reply: e.why.clone(),
+                permanent: true,
             },
             Ok(settings) => match deliver(
                 settings,

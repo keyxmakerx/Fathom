@@ -1036,11 +1036,19 @@ async fn drawn_out_of_sight(
         tracing::warn!(%why, "the estate index could not be read for a range login");
         VaultError::Corrupt("the estate index")
     };
-    let mut drawn = estate::drawing(tx, &index, &organisation, address)
+    // Each design that withholds the login is named in the server's log, for the operator who
+    // is asked why; nobody else is told.
+    let holds = |id: &str| tracing::info!(design = %id, "a range login was withheld: the address is drawn in this design");
+    let mut drawn = false;
+    for id in estate::drawing(tx, &index, &organisation, address)
         .await
         .map_err(unread)?
         .iter()
-        .any(|d| hidden.contains_key(d));
+        .filter(|id| hidden.contains_key(*id))
+    {
+        holds(id);
+        drawn = true;
+    }
 
     // Read even when the index has already answered, so how long this takes does not say so.
     let ids: Vec<String> = hidden.keys().cloned().collect();
@@ -1071,7 +1079,13 @@ async fn drawn_out_of_sight(
                 Err(_) => None,
             };
         drawn |= match addresses {
-            Some(addresses) => addresses.contains(address),
+            Some(addresses) => {
+                let here = addresses.contains(address);
+                if here {
+                    holds(id);
+                }
+                here
+            }
             None => {
                 tracing::warn!(design = %id, "a range login was withheld: this design could not be read");
                 true

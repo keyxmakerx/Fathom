@@ -31,6 +31,7 @@
 //! synchronous and returns plain rows, and the scheduler runs it under
 //! `spawn_blocking`.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
@@ -39,12 +40,14 @@ use std::time::Duration;
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 use fathom_graph::snap::Snapshot;
+use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, CardField, ChassisField, DeviceField, EdgeKind, ExternalPeerField, IssueField,
-    MaintenancePlanField, MountedInField, NatPoolField, NodeKind, PassiveNodeField,
-    PhysicalPortField, PlanStepField, PowerSupplyField, RackField, SiteField, StockItemField,
-    StoreField,
+    MaintenancePlanField, MountedInField, NatPoolField, NodeKind, OverlayNetworkField,
+    PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField, RackField, SiteField,
+    StockItemField, StoreField,
 };
+use fathom_ir::{scalar, value};
 
 use crate::crypto::{self, Key32, NONCE_LEN};
 use crate::keys::DataKey;
@@ -435,6 +438,13 @@ impl DrawnAddresses {
         self.0.insert((as_v6(ip), 128));
     }
 
+    /// Every address `p` covers.
+    fn insert_prefix(&mut self, p: &scalar::IpPrefix) {
+        let most = if p.addr.is_ipv4() { 32 } else { 128 };
+        let len = 128 - (most - p.len.min(most));
+        self.0.extend(blocks_holding(p.addr).filter(|b| b.1 == len));
+    }
+
     /// Every address from `lo` to `hi`. Two ends that make no range count as two addresses.
     fn insert_range(&mut self, lo: IpAddr, hi: IpAddr) {
         if lo.is_ipv4() != hi.is_ipv4() || as_v6(lo) > as_v6(hi) {
@@ -464,31 +474,122 @@ impl DrawnAddresses {
 
 /// Every IP address any live thing or link in a design carries, whatever its kind and field: a
 /// device's, an interface's, a guest's NIC, an overlay or pool member, a next hop, a server a
-/// config names. Read from the values and not from a list of fields, so a kind added later is
-/// covered without anyone remembering to add it here. An address with a prefix length gives the
-/// address, except a NAT pool's, which is every address the prefix covers; a range gives every
-/// address in it.
+/// config names. Told by the field's type in the schema and not from a list of fields, so a kind
+/// added later is covered without anyone remembering to add it here. An address with a prefix
+/// length gives the address, except where the prefix is the pool itself ([`WHOLE_PREFIX`]); a
+/// range gives every address in it.
 ///
-/// Not found: an address inside longer text, such as a note, a URL or a captured config.
+/// Not found: an address in a field that is not typed as one, such as a name, a note, a URL or a
+/// captured config.
 pub fn addresses_of(snap: &Snapshot) -> DrawnAddresses {
     let mut out = DrawnAddresses::default();
-    let live = |absent: bool, fields: &[fathom_graph::snap::FieldSnap], out: &mut _| {
-        if !absent {
-            for value in fields.iter().filter_map(|f| f.value.as_ref()) {
-                put_addresses(value, out);
-            }
-        }
-    };
     for n in &snap.nodes {
-        live(n.absent_since.is_some(), &n.fields, &mut out);
-        if n.absent_since.is_none() && n.id.kind == NodeKind::NatPool {
-            put_pool(&n.fields, &mut out);
+        if n.absent_since.is_none() {
+            put_fields(&n.fields, &mut out);
         }
     }
     for e in &snap.edges {
-        live(e.absent_since.is_some(), &e.fields, &mut out);
+        if e.absent_since.is_none() {
+            put_fields(&e.fields, &mut out);
+        }
     }
     out
+}
+
+/// Prefix fields that hand out every address the prefix covers.
+const WHOLE_PREFIX: [FieldKey; 2] = [
+    NatPoolField::Address.key(),
+    OverlayNetworkField::Range.key(),
+];
+
+fn put_fields(fields: &[fathom_graph::snap::FieldSnap], out: &mut DrawnAddresses) {
+    let slot = |f: &fathom_graph::snap::FieldSnap| {
+        let value = f.value.as_ref()?;
+        fathom_ir::generated::accessors::slot_from_canon(f.key, value).ok()
+    };
+    // A NAT pool may write a range as two fields (`address A to B`).
+    let pool_end = fields
+        .iter()
+        .find(|f| f.key == NatPoolField::AddressTo.key())
+        .and_then(slot)
+        .and_then(|s| s.downcast_ref::<scalar::IpPrefix>().map(|p| p.addr));
+    for f in fields {
+        let Some(slot) = slot(f) else { continue };
+        match slot.downcast_ref::<scalar::IpPrefix>() {
+            Some(first) if f.key == NatPoolField::Address.key() && pool_end.is_some() => {
+                out.insert_range(first.addr, pool_end.unwrap_or(first.addr));
+            }
+            Some(p) if WHOLE_PREFIX.contains(&f.key) => out.insert_prefix(p),
+            _ => put_slot(slot.as_ref(), out),
+        }
+    }
+}
+
+/// The addresses in one field's value, by its type. A type that can hold an address and is not
+/// here fails `every_ip_field_in_the_schema_is_indexed_for_its_address`.
+fn put_slot(slot: &dyn Any, out: &mut DrawnAddresses) {
+    put_attributes(slot, out);
+    put_typed::<scalar::IpAddr>(slot, out, |v, out| out.insert(v.0));
+    put_typed::<scalar::Ip4Addr>(slot, out, |v, out| out.insert(v.0.into()));
+    put_typed::<scalar::Ip6Addr>(slot, out, |v, out| out.insert(v.0.into()));
+    put_typed::<scalar::InterfaceAddress>(slot, out, |v, out| out.insert(v.addr));
+    put_typed::<scalar::IpPrefix>(slot, out, |v, out| out.insert(v.addr));
+    put_typed::<scalar::IpRange>(slot, out, |v, out| out.insert_range(v.lo, v.hi));
+    let hop = |v: &value::NextHop, out: &mut DrawnAddresses| {
+        if let value::NextHop::Address(a) = v {
+            out.insert(a.0);
+        }
+    };
+    put_typed::<value::NextHop>(slot, out, hop);
+    put_typed::<value::QualifiedNextHop>(slot, out, |v, out| hop(&v.next_hop, out));
+    put_typed::<value::PeerSpec>(slot, out, |v, out| {
+        if let value::PeerSpec::Address(a) = v {
+            out.insert(a.0);
+        }
+    });
+    put_typed::<value::SyslogHost>(slot, out, |v, out| {
+        if let value::SyslogHost::Address(a) = v {
+            out.insert(a.0);
+        }
+    });
+    put_typed::<value::AddressValue>(slot, out, |v, out| match v {
+        value::AddressValue::Prefix(p) => out.insert(p.addr),
+        value::AddressValue::Range(r) => out.insert_range(r.lo, r.hi),
+        value::AddressValue::Host(a) => out.insert(a.0),
+        value::AddressValue::Fqdn(_) | value::AddressValue::Any => {}
+    });
+    put_typed::<value::NatAction>(slot, out, |v, out| {
+        if let value::NatAction::Static(p) = v {
+            out.insert(p.addr);
+        }
+    });
+}
+
+/// An address among a thing's attributes, typed as one (a pasted config's extra settings).
+fn put_attributes(slot: &dyn Any, out: &mut DrawnAddresses) {
+    let Some(all) = slot.downcast_ref::<BTreeMap<scalar::Identifier, value::AttrValue>>() else {
+        return;
+    };
+    for v in all.values() {
+        match v {
+            value::AttrValue::IpPrefix(p) => out.insert(p.addr),
+            value::AttrValue::InterfaceAddress(a) => out.insert(a.addr),
+            _ => {}
+        }
+    }
+}
+
+/// `put` for a slot of one `T` or a list of them; nothing for any other type.
+fn put_typed<T: 'static>(
+    slot: &dyn Any,
+    out: &mut DrawnAddresses,
+    put: impl Fn(&T, &mut DrawnAddresses),
+) {
+    if let Some(v) = slot.downcast_ref::<T>() {
+        put(v, out);
+    } else if let Some(items) = slot.downcast_ref::<Vec<T>>() {
+        items.iter().for_each(|v| put(v, out));
+    }
 }
 
 /// An address as one value: an IPv4-mapped IPv6 address is the IPv4 one.
@@ -496,64 +597,6 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
-    }
-}
-
-/// `10.20.0.5` or `10.20.0.5/24`, as its address.
-fn bare_ip(text: &str) -> Option<IpAddr> {
-    let bare = match text.trim().split_once('/') {
-        Some((bare, len)) => {
-            len.parse::<u8>().ok()?;
-            bare
-        }
-        None => text.trim(),
-    };
-    bare.parse().ok().map(canonical_ip)
-}
-
-/// A NAT pool's addresses: a range written as two fields (`address A to B`), or every address its
-/// prefix covers (`address A/24`).
-fn put_pool(fields: &[fathom_graph::snap::FieldSnap], out: &mut DrawnAddresses) {
-    let end = |key| {
-        fields
-            .iter()
-            .find(|f| f.key == key)
-            .and_then(|f| match &f.value {
-                Some(Json::Str(s)) => Some(s.as_str()),
-                _ => None,
-            })
-    };
-    let Some(address) = end(NatPoolField::Address.key()) else {
-        return;
-    };
-    let Some(lo) = bare_ip(address) else { return };
-    if let Some(hi) = end(NatPoolField::AddressTo.key()).and_then(bare_ip) {
-        out.insert_range(lo, hi);
-    } else if let Some(len) = address
-        .split_once('/')
-        .and_then(|(_, len)| len.trim().parse::<u8>().ok())
-    {
-        // Counted from the end, so a mapped IPv4 address and an IPv6 one work alike.
-        let most = if address.contains(':') { 128 } else { 32 };
-        let len = 128 - most.max(len) + len;
-        out.0.extend(blocks_holding(lo).filter(|b| b.1 == len));
-    }
-}
-
-fn put_addresses(value: &Json, out: &mut DrawnAddresses) {
-    match value {
-        Json::Str(s) => {
-            if let Some(ip) = bare_ip(s) {
-                out.insert(ip);
-            } else if let Some((lo, hi)) = s.split_once('-') {
-                if let (Some(lo), Some(hi)) = (bare_ip(lo), bare_ip(hi)) {
-                    out.insert_range(lo, hi);
-                }
-            }
-        }
-        Json::Arr(items) => items.iter().for_each(|v| put_addresses(v, out)),
-        Json::Obj(m) => m.values().for_each(|v| put_addresses(v, out)),
-        _ => {}
     }
 }
 
@@ -2121,6 +2164,8 @@ mod tests {
                     ("next_hop".to_string(), address()),
                     ("preference".to_string(), Json::Int(1)),
                 ])),
+                // A note or a name that is only a range draws nothing.
+                "Text" => s("0.0.0.0-255.255.255.255"),
                 "IpProtocol" => return None,
                 other if other.contains("Ip") || other.contains("NextHop") => {
                     panic!("say what a {other} looks like, so this test covers it")
@@ -2137,10 +2182,12 @@ mod tests {
             supersedes: None,
         };
         let mut covered = Vec::new();
+        let mut words = 0;
         for part in ["kinds", "edges"] {
             for thing in list(get(&schema, part)) {
                 for field in list(get(thing, "fields")) {
-                    let Some(value) = sample(text(get(field, "type"))) else {
+                    let ty = text(get(field, "type"));
+                    let Some(value) = sample(ty) else {
                         continue;
                     };
                     let mut g = Graph::new();
@@ -2178,6 +2225,11 @@ mod tests {
                     g.set_field_boxed(element, key, boxed, prov()).unwrap();
                     g.end_batch().unwrap();
                     let found = addresses_of(&g.to_snapshot().unwrap());
+                    if ty == "Text" {
+                        assert!(found.is_empty(), "{named} is words: {found:?}");
+                        words += 1;
+                        continue;
+                    }
                     assert!(
                         found.contains("10.20.0.50".parse().unwrap()),
                         "{named}: {found:?}"
@@ -2186,6 +2238,7 @@ mod tests {
                 }
             }
         }
+        assert!(words > 50, "the words were tried: {words}");
         for wanted in [
             "Device.management_address",
             "Address.value",
@@ -2204,15 +2257,16 @@ mod tests {
     fn an_address_is_found_however_it_is_written_and_anywhere_in_a_range() {
         let drawn = |v: &str| {
             let mut out = DrawnAddresses::default();
-            put_addresses(&Json::Str(v.to_string()), &mut out);
+            match v.split_once('-') {
+                Some((lo, hi)) => out.insert_range(lo.parse().unwrap(), hi.parse().unwrap()),
+                None => out.insert(v.parse().unwrap()),
+            }
             out
         };
         let holds = |v: &str, ip: &str| drawn(v).contains(ip.parse().unwrap());
         assert!(holds("::ffff:10.20.0.9", "10.20.0.9"));
         assert!(holds("10.20.0.9", "::ffff:10.20.0.9"));
-        assert!(holds("2001:db8:0::9/64", "2001:db8::9"));
-        // An interface's prefix is its own address, not its whole subnet.
-        assert!(!holds("10.20.0.9/24", "10.20.0.10"));
+        assert!(holds("2001:db8:0::9", "2001:db8::9"));
         for (range, within, outside) in [
             ("10.20.0.8-10.20.0.10", "10.20.0.9", "10.20.0.11"),
             ("10.20.0.3-10.20.7.254", "10.20.3.9", "10.20.7.255"),
@@ -2237,9 +2291,6 @@ mod tests {
         assert!(holds("10.20.0.9-10.20.0.1", "10.20.0.9"));
         assert!(!holds("10.20.0.9-10.20.0.1", "10.20.0.5"));
         assert!(!holds("10.20.0.9-2001:db8::1", "10.20.0.10"));
-        for not in ["core-sw-01", "10.20.0", "10.20.0.9 is the core", "1-2", ""] {
-            assert!(drawn(not).is_empty(), "{not}");
-        }
     }
 
     #[test]

@@ -17,7 +17,7 @@ export interface SentMail {
   state: MailState;
   /** Null when it went to an address the person added for their notices, which stays theirs. */
   to: string | null;
-  /** That person's name; null when `to` is given, or their account is disabled. */
+  /** That person's name; null when `to` is given. */
   toName: string | null;
   what: string;
   attempts: number;
