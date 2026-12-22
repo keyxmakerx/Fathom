@@ -131,7 +131,14 @@ and `sys syslog` it is net-snmp's and syslog-ng's own config, "not validate[d]" 
 tmsh reference 17.0.0, read from the fetcher's stored copies of 2026-12-18 and 2026-12-19); a quote
 a long credential line's possible continuation leaves open is read as a credential's; a `(tmos)#`
 inside a quote, or on a line begun inside one, is not a prompt; and the line a credential's
-multi-line value closes on is destroyed whole, its braces still counted. Data-group record names are
+multi-line value closes on is destroyed whole, its braces still counted. The sixth round (2026-12-22) changed the structure rather than one more branch: one scan reads
+every line's quotes and braces from the state the line before left, on every path (a wrapped rest,
+a block read whole, a value over lines, an ordinary line), so a quote a line closes is closed and a
+`}` inside a quote never counts; a wrapped rest is looked for only outside a quote; a prompt is
+only `user@` and `(…)` groups before `(tmos)#`. Where the state is not certain, everything is held
+to the end of the object. `tests/bigip_generated.rs` plants a secret under every credential key in
+10,000 generated pastes (nested quotes, braces, long lines, prompts, prose) and none may survive.
+Data-group record names are
 kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
 `keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
 it inside a quoted string: `"password":"…"`, `password=…&`, `client_secret`, `apikey=`, escaped
