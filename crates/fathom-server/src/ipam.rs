@@ -1416,33 +1416,60 @@ pub async fn create_with(
     Ok(record)
 }
 
-/// Names that are unique: a VRF's, a VLAN group's, an ASN range's, and a
-/// VLAN's name inside its group; a route target's value.
+/// The records that take the name a record of `kind` with `fields` would: names that are unique
+/// are a VRF's, a VLAN group's, an ASN range's, a VLAN's name inside its group, and a route
+/// target's value. `except` is the record being changed.
+pub fn name_holders<'a>(
+    records: &'a [Record],
+    except: Option<&str>,
+    kind: Kind,
+    fields: &Fields,
+) -> Vec<&'a Record> {
+    let same = |field: &str, r: &Record| {
+        let mine = fields.get(field);
+        mine.is_some() && r.fields.get(field) == mine
+    };
+    records
+        .iter()
+        .filter(|r| r.kind == kind && Some(r.id.as_str()) != except)
+        .filter(|r| match kind {
+            Kind::Vrf | Kind::VlanGroup | Kind::AsnRange => same("name", r),
+            Kind::RouteTarget => same("value", r),
+            Kind::Vlan => {
+                r.fields.get("group") == fields.get("group")
+                    && r.fields.get("name") == fields.get("name")
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// The records already in the space a record of `kind` with `fields` would take (a network in a
+/// VRF, a VLAN number in its group, an AS number): what a [`IpamError::Clash`] is about.
+pub fn space_holders<'a>(
+    records: &'a [Record],
+    except: Option<&str>,
+    kind: Kind,
+    fields: &Fields,
+) -> Vec<&'a Record> {
+    let Ok(Some(space)) = space_text(kind, fields) else {
+        return Vec::new();
+    };
+    records
+        .iter()
+        .filter(|r| Some(r.id.as_str()) != except)
+        .filter(|r| space_text(r.kind, &r.fields).ok().flatten().as_ref() == Some(&space))
+        .collect()
+}
+
+/// Names that are unique (see [`name_holders`]).
 fn check_unique_names(
     records: &[Record],
     except: Option<&str>,
     kind: Kind,
     fields: &Fields,
 ) -> Result<(), IpamError> {
-    let others = records
-        .iter()
-        .filter(|r| r.kind == kind && Some(r.id.as_str()) != except);
-    let same = |field: &str| {
-        let mine = fields.get(field);
-        others
-            .clone()
-            .any(|r| mine.is_some() && r.fields.get(field) == mine)
-    };
-    let clash = match kind {
-        Kind::Vrf | Kind::VlanGroup | Kind::AsnRange => same("name"),
-        Kind::RouteTarget => same("value"),
-        Kind::Vlan => others.clone().any(|r| {
-            r.fields.get("group") == fields.get("group")
-                && r.fields.get("name") == fields.get("name")
-        }),
-        _ => false,
-    };
-    if clash {
+    if !name_holders(records, except, kind, fields).is_empty() {
         return Err(invalid(format!(
             "another {} already has that name",
             kind.node_kind().name()

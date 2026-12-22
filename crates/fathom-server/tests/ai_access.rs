@@ -7006,12 +7006,12 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
         ]),
     )
     .await;
-    assert_eq!(status, "422", "{}", text(&body));
-    assert!(
-        text(&body).contains("another record") && !text(&body).contains("IpamRange 10."),
-        "a record outside the key's folders is not named: {}",
-        text(&body)
-    );
+    // An overlap with a record outside the key's folders is not said to exist (audit 2026-12-21):
+    // the idea is kept, and the Steward who accepts meets the store's refusal.
+    assert_eq!(status, "200", "{}", text(&body));
+    let kept = idea_id_of(&body);
+    let (status, body) = accept_one(addr, &steward, o, &kept, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
 
     // ---- Several ideas, one at a time, are held to the same rule as a batch.
     let third = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
@@ -7828,13 +7828,152 @@ async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
         .await;
         statuses.push(st);
     }
-    // Each call is charged its fifty ideas when it starts, however far it got: three fill the
-    // 120-request window, so the fourth is limited before it is looked at.
+    // Each call is charged its fifty ideas when it starts, however far it got: two fit the
+    // 120-request window; a third would overfill it, so it and the one after are limited.
     assert!(
-        statuses[..3].iter().all(|s| s != "200" && s != "429"),
+        statuses[..2].iter().all(|s| s != "200" && s != "429"),
         "{statuses:?}"
     );
+    assert_eq!(statuses[2], "429", "{statuses:?}");
     assert_eq!(statuses[3], "429", "{statuses:?}");
+}
+
+#[tokio::test]
+async fn thirty_batches_sent_at_once_cannot_push_the_window_past_its_limit() {
+    let (a, site) = Audit::new().await;
+    let ideas: Vec<Json> = (0..50)
+        .map(|i| {
+            canon_obj(vec![
+                ("kind", s("IpamPrefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s(&format!("10.92.{i}.0/24"))),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                    ]),
+                ),
+            ])
+        })
+        .collect();
+    let body = canon(vec![("ideas", Json::Arr(ideas))]);
+    site.execute("DELETE FROM ai_request_nonces", &[])
+        .await
+        .unwrap();
+    let path = "/ai/v1/ip-plan/ideas/batch";
+    let mut sent = Vec::new();
+    for _ in 0..30 {
+        let headers = ai_headers(&a.key, "POST", path, &body, now_unix());
+        let (addr, body) = (a.addr, body.clone());
+        sent.push(tokio::spawn(async move {
+            raw(addr, "POST", path, &headers, &body).await
+        }));
+    }
+    let mut statuses = Vec::new();
+    for h in sent {
+        statuses.push(h.await.expect("a call").0);
+    }
+    let held: i64 = site
+        .query_one("SELECT count(*) FROM ai_request_nonces", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        held <= 120,
+        "the window holds {held} against a limit of 120: {statuses:?}"
+    );
+    let ran = statuses.iter().filter(|s| *s != "429").count();
+    assert!(
+        ran <= 2,
+        "{ran} batches ran against a window of 120: {statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_idea_placeholder_never_becomes_a_group_found_by_name() {
+    let (a, _site) = Audit::new().await;
+    // A group the AI cannot see, in a folder kept from it.
+    let (st, b) = browser(
+        a.addr,
+        &a.steward,
+        "POST",
+        &format!("/organisations/{}/ipam/create", a.o),
+        &canon(vec![
+            ("kind", s("vlan_group")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s("Hidden")),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(&a.folder)),
+                ]),
+            ),
+        ]),
+    )
+    .await;
+    assert_eq!(st, "200", "{}", text(&b));
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let batch = canon(vec![(
+        "ideas",
+        Json::Arr(vec![
+            canon_obj(vec![
+                ("kind", s("IpamVlanGroup")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("name", s("Hidden")),
+                        ("vid_ranges", strs(&["10-50"])),
+                        ("folder", s(&a.other_folder)),
+                    ]),
+                ),
+            ]),
+            canon_obj(vec![
+                ("kind", s("IpamVlan")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("group", s("idea:Hidden")),
+                        ("folder", s(&a.other_folder)),
+                        ("vid", Json::Int(20)),
+                        ("name", s("users")),
+                        ("status", s("active")),
+                    ]),
+                ),
+            ]),
+        ]),
+    )]);
+    let (st, b) = ai_call(a.addr, &a.key, "POST", "/ai/v1/ip-plan/ideas/batch", &batch).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let Json::Arr(made) = Json::parse_canonical(&b).expect("json") else {
+        panic!("a list: {}", text(&b))
+    };
+    let ids: Vec<String> = made
+        .iter()
+        .map(|m| match m {
+            Json::Obj(o) => str_of(o, "id"),
+            _ => panic!("an idea"),
+        })
+        .collect();
+    // The group meets the real one at accept and is refused; the VLAN alone, whose group idea
+    // was never accepted, is refused too and lands nowhere.
+    let (st, body) = accept_one(a.addr, &a.steward, a.o, &ids[0], 1).await;
+    assert_ne!(st, "200", "{}", text(&body));
+    let (st, body) = accept_one(a.addr, &a.steward, a.o, &ids[1], 1).await;
+    assert_ne!(st, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    let (st, body) = batch_accept(a.addr, &a.steward, a.o, vec![(&ids[1], 1)], true).await;
+    assert_eq!(st, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    let (_, listed) = browser(
+        a.addr,
+        &a.steward,
+        "POST",
+        &format!("/organisations/{}/ipam/list", a.o),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(!text(&listed).contains("users"), "{}", text(&listed));
 }
 
 #[tokio::test]
@@ -7890,4 +8029,151 @@ async fn a_vlan_group_name_in_a_hidden_folder_is_not_said_to_exist() {
     let (st, b) = accept_one(a.addr, &a.steward, a.o, &id, 1).await;
     assert_ne!(st, "200", "{}", text(&b));
     assert!(text(&b).contains("already has that name"), "{}", text(&b));
+}
+
+#[tokio::test]
+async fn a_clash_with_a_record_the_ai_cannot_see_is_not_said_to_exist() {
+    let (a, _site) = Audit::new().await;
+    let make = |kind: &'static str, fields: Vec<(&'static str, Json)>| {
+        let (a, kind) = (&a, kind);
+        async move {
+            let (st, b) = browser(
+                a.addr,
+                &a.steward,
+                "POST",
+                &format!("/organisations/{}/ipam/create", a.o),
+                &canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))]),
+            )
+            .await;
+            assert_eq!(st, "200", "{}", text(&b));
+            made_record(&b).0
+        }
+    };
+    // The group, the ASN range and the VRF are in view; what clashes with them is not.
+    let group = make(
+        "vlan_group",
+        vec![
+            ("name", s("Core")),
+            ("vid_ranges", strs(&["1-100"])),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    let range = make(
+        "asn_range",
+        vec![
+            ("name", s("Private")),
+            ("first", s("64512")),
+            ("last", s("65000")),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    let vrf = make(
+        "vrf",
+        vec![("name", s("Uniq")), ("enforce_unique", Json::Bool(true))],
+    )
+    .await;
+    make(
+        "asn",
+        vec![
+            ("asn", s("64600")),
+            ("range", s(&range)),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    make(
+        "asn",
+        vec![
+            ("asn", s("64601")),
+            ("range", s(&range)),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    make(
+        "vlan",
+        vec![
+            ("group", s(&group)),
+            ("vid", s("10")),
+            ("name", s("secret")),
+            ("status", s("active")),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    make(
+        "prefix",
+        vec![
+            ("prefix", s("10.77.0.0/24")),
+            ("vrf", s(&vrf)),
+            ("status", s("active")),
+            ("is_pool", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let asn = |n: i64| {
+        canon(vec![
+            ("kind", s("IpamAsn")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("asn", s(&n.to_string())),
+                    ("range", s(&range)),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    let vlan = |vid: i64, name: &str| {
+        canon(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(&group)),
+                    ("vid", Json::Int(vid)),
+                    ("name", s(name)),
+                    ("status", s("active")),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    let prefix = |net: &str| {
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(net)),
+                    ("vrf", s(&vrf)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    // What the AI can see still answers: a clash with it is refused.
+    let (st, b) = send_idea(a.addr, &a.key, asn(64601)).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    // What it cannot see is kept like any other idea, and the Steward who accepts meets it.
+    for (what, body) in [
+        ("a hidden ASN", asn(64600)),
+        ("a hidden VLAN number", vlan(10, "fresh")),
+        ("a hidden VLAN name", vlan(11, "secret")),
+        ("a hidden prefix in a unique VRF", prefix("10.77.0.0/24")),
+    ] {
+        let (st, b) = send_idea(a.addr, &a.key, body).await;
+        assert_eq!(st, "200", "{what}: {}", text(&b));
+        let id = idea_id_of(&b);
+        let (st, b) = accept_one(a.addr, &a.steward, a.o, &id, 1).await;
+        assert_ne!(st, "200", "{what} at accept: {}", text(&b));
+    }
 }

@@ -708,6 +708,46 @@ async fn in_reach(
     }
 }
 
+/// Whether a store refusal of an idea at suggest time is only a clash with records this
+/// connection cannot see (a taken name or number, a network already held, in a folder it is kept
+/// out of or the person may not read). Such a refusal would tell the AI that a record it cannot
+/// see exists, so the idea is kept instead and the store refuses it when a Steward accepts
+/// (audit 2026-12-21, existence oracles).
+#[allow(clippy::too_many_arguments)]
+async fn clash_is_unseen(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    organisation: &str,
+    records: &[ipam::Record],
+    except: Option<&str>,
+    kind: Kind,
+    fields: &ipam::Fields,
+    error: &IpamError,
+) -> Result<bool, AiError> {
+    let holders = match error {
+        IpamError::Clash => ipam::space_holders(records, except, kind, fields),
+        IpamError::Invalid(_) => ipam::name_holders(records, except, kind, fields),
+        _ => return Ok(false),
+    };
+    if holders.is_empty() {
+        return Ok(false);
+    }
+    let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
+    for h in holders {
+        let folder = h.folder().map(str::to_string);
+        if reader
+            .holds(tx, h.folder(), Capability::Read)
+            .await
+            .map_err(refusal)?
+            && in_reach(tx, session, organisation, &folder).await?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Refuse a record that would overlap another where the plan keeps space unique (see
 /// [`ipam::overlap_of`]). The other record is named only when the person may read it.
 async fn refuse_overlap(
@@ -722,7 +762,8 @@ async fn refuse_overlap(
         return Ok(());
     };
     let other_folder = other.folder().map(str::to_string);
-    // Named only when the person may read it and this connection reaches its folder.
+    // An overlap with a record the person may not read or this connection does not reach is not
+    // said: the idea is kept, and the accept meets it (audit 2026-12-21, existence oracles).
     let named = if reader
         .holds(tx, other.folder(), Capability::Read)
         .await
@@ -735,7 +776,7 @@ async fn refuse_overlap(
             ipam::label_of(other)
         )
     } else {
-        "another record".to_string()
+        return Ok(());
     };
     Err(AiError::ChangeRefused(format!(
         "The IP plan would refuse it: it would share addresses with {named} in a VRF that keeps \
@@ -871,6 +912,32 @@ async fn reachable_group_names(
     Ok(out)
 }
 
+/// The names of the VLAN groups this key has proposed and that are waiting or made.
+async fn own_group_idea_names(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    key_id: &str,
+) -> Result<BTreeSet<String>, AiError> {
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM ai_ipam_ideas i \
+                 WHERE i.organisation_id = $1 AND i.key_id = $2 AND i.kind = 'vlan_group' \
+                   AND i.action = 'add' AND (i.state = 'open' OR \
+                       (i.state = 'accepted' AND i.record_id IS NOT NULL)) LIMIT $3"
+            ),
+            &[&auth.ctx.tenant().to_string(), &key_id, &MAX_OPEN],
+        )
+        .await?;
+    let mut keys_at = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for row in &rows {
+        let idea = open_row(tx, auth, &mut keys_at, row).await?;
+        out.insert(text_of(&idea.fields, "name"));
+    }
+    Ok(out)
+}
+
 /// [`in_reach`], asked once per folder.
 async fn reaches(
     tx: &Transaction<'_>,
@@ -948,8 +1015,9 @@ async fn check_idea(
             } else if let Some(named) = group_idea_name(kind, &asked.fields) {
                 // A VLAN for a group that is only an idea so far: its shape is checked with a
                 // stand-in id, and its group must be one that is, or is waiting to be, made.
-                let mut known =
-                    reachable_group_names(tx, auth, session, &organisation, records).await?;
+                // Only this key's own group ideas count, never a group in the plan: the
+                // placeholder can become nothing else (audit 2026-12-21).
+                let mut known = own_group_idea_names(tx, auth, &session.key.id).await?;
                 known.extend(sent_together.iter().cloned());
                 if !known.contains(&named) {
                     return Err(AiError::ChangeRefused(format!(
@@ -960,7 +1028,7 @@ async fn check_idea(
                 shaped.insert("group".into(), Json::Str(SHAPE_ID.into()));
                 ipam::validate(kind, &shaped).map_err(refusal)?;
             } else {
-                try_it(
+                if let Err(e) = try_it(
                     tx,
                     ipam::create_with(
                         tx,
@@ -973,7 +1041,23 @@ async fn check_idea(
                     ),
                 )
                 .await
-                .map_err(refusal)?;
+                {
+                    let unseen = clash_is_unseen(
+                        tx,
+                        auth,
+                        session,
+                        &organisation,
+                        records,
+                        None,
+                        kind,
+                        &asked.fields,
+                        &e,
+                    )
+                    .await?;
+                    if !unseen {
+                        return Err(refusal(e));
+                    }
+                }
             }
             let mut reader = ipam::Reader::new(tx, auth).await.map_err(refusal)?;
             let candidate = ipam::Record {
@@ -1092,7 +1176,7 @@ async fn check_idea(
                         "The IP plan would refuse it: that changes nothing".into(),
                     ));
                 }
-                try_it(
+                if let Err(e) = try_it(
                     tx,
                     ipam::update_with(
                         tx,
@@ -1105,7 +1189,23 @@ async fn check_idea(
                     ),
                 )
                 .await
-                .map_err(refusal)?;
+                {
+                    let unseen = clash_is_unseen(
+                        tx,
+                        auth,
+                        session,
+                        &organisation,
+                        records,
+                        Some(&current.id),
+                        current.kind,
+                        &after,
+                        &e,
+                    )
+                    .await?;
+                    if !unseen {
+                        return Err(refusal(e));
+                    }
+                }
                 let candidate = ipam::Record {
                     id: current.id.clone(),
                     kind: current.kind,
@@ -1725,6 +1825,40 @@ fn classify(e: IpamError, candidate: Option<(Kind, ipam::Fields)>) -> Result<Out
     }
 }
 
+/// The VLAN groups made by accepted group ideas, by (key, name): what an `idea:NAME` placeholder
+/// may become. A group is found only this way, so a name can never reach a group the AI did not
+/// itself propose (audit 2026-12-21, finding on placeholders).
+async fn accepted_groups(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    key_ids: &[String],
+) -> Result<BTreeMap<(String, String), String>, AiError> {
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {COLUMNS} FROM ai_ipam_ideas i \
+                 WHERE i.organisation_id = $1 AND i.key_id = ANY($2) AND i.kind = $3 \
+                   AND i.state = 'accepted' AND i.record_id IS NOT NULL AND i.action = $4"
+            ),
+            &[
+                &auth.ctx.tenant().to_string(),
+                &key_ids,
+                &Kind::VlanGroup.token(),
+                &Action::Add.token(),
+            ],
+        )
+        .await?;
+    let mut keys_at = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for row in &rows {
+        let g = open_row(tx, auth, &mut keys_at, row).await?;
+        if let Some(r) = g.record {
+            out.insert((g.key_id, text_of(&g.fields, "name")), r);
+        }
+    }
+    Ok(out)
+}
+
 /// Make the idea's change on the plan as it is now, in the person's name, every store check run
 /// again. A change or release first checks the record is still at the version the AI read.
 async fn apply(
@@ -1732,21 +1866,17 @@ async fn apply(
     auth: &Authority<'_>,
     keys_now: &IpamKeys,
     idea: &PlanIdea,
+    groups: &BTreeMap<(String, String), String>,
 ) -> Result<Outcome, AiError> {
     let organisation = auth.ctx.tenant().to_string();
     if idea.action == Action::Add {
         let mut fields = idea.fields.clone();
         if let Some(named) = group_idea_name(idea.kind, &fields) {
-            // The group this VLAN waits for: made first when they are accepted together.
-            let records = ipam::all_records(tx, keys_now, &organisation)
-                .await
-                .map_err(refusal_person)?;
-            match records
-                .iter()
-                .find(|r| r.kind == Kind::VlanGroup && text_of(&r.fields, "name") == named)
-            {
-                Some(g) => {
-                    fields.insert("group".into(), Json::Str(g.id.clone()));
+            // The group this VLAN waits for: only the one made by this key's own accepted group
+            // idea of that name, never a group found by name (a hidden group could share it).
+            match groups.get(&(idea.key_id.clone(), named.clone())) {
+                Some(id) => {
+                    fields.insert("group".into(), Json::Str(id.clone()));
                 }
                 None => {
                     return Ok(Outcome::Refused {
@@ -1931,7 +2061,8 @@ pub async fn decide(
     let mut record = None;
     if accept {
         let keys_now = IpamKeys::derive(auth.tenant_key, &organisation);
-        match apply(tx, auth, &keys_now, &idea).await? {
+        let groups = accepted_groups(tx, auth, std::slice::from_ref(&idea.key_id)).await?;
+        match apply(tx, auth, &keys_now, &idea, &groups).await? {
             Outcome::Applied {
                 record: made,
                 record_id,
@@ -2354,9 +2485,16 @@ pub async fn decide_many(
     let mut made: Vec<(String, String)> = Vec::new();
     let mut left: Vec<(String, ipam::Record)> = Vec::new();
     let mut moved_ids: BTreeSet<String> = BTreeSet::new();
+    let key_ids: Vec<String> = live
+        .iter()
+        .map(|i| i.key_id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut groups = accepted_groups(tx, auth, &key_ids).await?;
     for idea in &live {
         tx.batch_execute("SAVEPOINT ai_ipam_batch_one").await?;
-        match apply(tx, auth, &keys_now, idea).await? {
+        match apply(tx, auth, &keys_now, idea, &groups).await? {
             Outcome::Applied {
                 record_id,
                 record,
@@ -2369,6 +2507,12 @@ pub async fn decide_many(
                         moved_ids.insert(r.id.clone());
                     }
                     left.push((idea.id.clone(), r));
+                }
+                if idea.kind == Kind::VlanGroup && idea.action == Action::Add {
+                    groups.insert(
+                        (idea.key_id.clone(), text_of(&idea.fields, "name")),
+                        record_id.clone(),
+                    );
                 }
                 made.push((idea.id.clone(), record_id));
             }

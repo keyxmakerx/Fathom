@@ -2478,6 +2478,7 @@ pub(crate) async fn spend(
     nonce: &[u8; 32],
     forget_after_unix: i64,
 ) -> Result<(), AiError> {
+    lock_window(tx, key_id).await?;
     tx.execute(
         "DELETE FROM ai_request_nonces WHERE key_id = $1 AND expires_at < now()",
         &[&key_id],
@@ -2506,6 +2507,17 @@ pub(crate) async fn spend(
     Ok(())
 }
 
+/// Hold the key's request window for this transaction, so two requests count and add to it one
+/// after the other, never both against the same count (audit 2026-12-21, race on the batch charge).
+async fn lock_window(tx: &Transaction<'_>, key_id: &str) -> Result<(), AiError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('ai_request_window:' || $1::text, 0))",
+        &[&key_id],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Charge a batch of `ideas` ideas to the key's [`REQUESTS_PER_WINDOW`] when it starts: `ideas - 1`
 /// more requests in the window (the request itself is already one), committed on their own so a
 /// refused call, or a client that sends fifty and hangs up, is charged the same as one that waits
@@ -2520,6 +2532,23 @@ pub(crate) async fn charge_batch(pool: &Pool, key_id: &str, ideas: usize) -> Res
     let tx = client.transaction().await?;
     tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
         .await?;
+    lock_window(&tx, key_id).await?;
+    tx.execute(
+        "DELETE FROM ai_request_nonces WHERE key_id = $1 AND expires_at < now()",
+        &[&key_id],
+    )
+    .await?;
+    let recent = tx
+        .query_one(
+            "SELECT count(*) FROM ai_request_nonces WHERE key_id = $1",
+            &[&key_id],
+        )
+        .await?
+        .get::<_, i64>(0);
+    // Nothing is added to a window the batch would overfill: the window never passes its limit.
+    if recent + weight as i64 > REQUESTS_PER_WINDOW {
+        return Err(AiError::Limited);
+    }
     let forget = now_unix() + WINDOW_SECS + 1;
     for _ in 0..weight {
         let mut nonce = [0u8; 32];
