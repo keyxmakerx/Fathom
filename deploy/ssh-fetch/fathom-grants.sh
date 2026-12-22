@@ -209,17 +209,18 @@ teardown() { # grant id
 
 # One private copy of the image, verified against Fathom's hash and size, kept by that hash. The shared volume is
 # read exactly once, never followed through a link, never blocked on, and never past the recorded size; a swap
-# after this point changes nothing. It runs as a CHILD (copy_image &) so a 3 GB copy cannot hold up an end.
+# after this point changes nothing. It runs as a CHILD (copy_image &), at the lowest CPU priority (nice 19), so a 3 GB
+# copy can neither hold up an end nor starve the loops of the processor.
 copy_image() { # sha size image
   local sha=$1 size=$2 image=$3 tmp fail want pidf
   tmp=$STORE/.copy-$sha-${image%.img} fail=$STORE/.failed-$sha-${image%.img} want=$STORE/$sha.img pidf=$STORE/.pid-$sha-${image%.img}
   rm -f -- "$fail"
   failed() { printf '%s\n' "$1" >"$fail"; rm -f -- "$tmp" "$pidf"; exit 1; }
   (umask 077; : >"$tmp") || failed "store not writable"
-  timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
+  nice -n 19 timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
     bs=1M count=$((size + 1)) status=none 2>/dev/null || failed "image could not be copied"
   [[ $(stat -c %s "$tmp") == "$size" ]] || failed "image is not the size Fathom recorded"
-  [[ $(timeout "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
+  [[ $(nice -n 19 timeout "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
   chmod 0444 "$tmp"
   # The last step under the lock the sweep takes: the copy never exists for an instant with nothing holding it.
   open_lock; lock
