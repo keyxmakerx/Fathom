@@ -2445,6 +2445,7 @@ fn hint(text: &str) -> bool {
         || secret_word_then_password(text)
         || keyed_credential(text)
         || basic_credential(text)
+        || named_value(text)
 }
 
 /// A word that names a secret with a password right after it and no `:`/`=` between: `enable
@@ -3974,6 +3975,144 @@ fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
     named(r).is_some_and(|n| r.get(n..).is_some_and(ends))
 }
 
+/// A field of a name/value pair: the name's field (`name`, `key`, CloudFormation's
+/// `ParameterKey`) or the value's (`value`, `ParameterValue`), in any case.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairField {
+    Name,
+    Value,
+}
+
+/// The name and value fields written on one line, in order, each with what it holds: `name:
+/// DB_PASSWORD`, `"value": "Hunter22"`, `<property name="password" value="Px77"/>`. A field is
+/// one of [`PairField`]'s words standing alone (not the end of `username` or `sort_key`), an
+/// optional closing quote, `:` or `=`, then a value, quoted or bare. Read once along the line,
+/// each value for at most [`KEYED_VALUE_CHARS`] characters.
+fn pair_fields(line: &str) -> Vec<(PairField, String)> {
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some(c) = bytes.get(at).copied() else {
+            break;
+        };
+        let starts = at == 0
+            || bytes
+                .get(at - 1)
+                .is_some_and(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'-');
+        if !starts || !c.is_ascii_alphabetic() {
+            at += 1;
+            continue;
+        }
+        let rest = lower.get(at..).unwrap_or_default();
+        let found = [
+            ("parameterkey", PairField::Name),
+            ("parametervalue", PairField::Value),
+            ("name", PairField::Name),
+            ("key", PairField::Name),
+            ("value", PairField::Value),
+        ]
+        .into_iter()
+        .find(|(w, _)| {
+            rest.starts_with(w)
+                && rest
+                    .as_bytes()
+                    .get(w.len())
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'-')
+        });
+        let Some((word, field)) = found else {
+            at += 1;
+            continue;
+        };
+        at += word.len();
+        let tail = line.get(at..).unwrap_or_default();
+        let tail = tail.strip_prefix(['"', '\'']).unwrap_or(tail).trim_start();
+        let Some(tail) = tail.strip_prefix([':', '=']) else {
+            continue;
+        };
+        let tail = tail.trim_start();
+        let quote = tail.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let body = if quote.is_some() {
+            tail.get(1..).unwrap_or_default()
+        } else {
+            tail
+        };
+        let value: String = body
+            .chars()
+            .take(KEYED_VALUE_CHARS)
+            .take_while(|c| match quote {
+                Some(q) => *c != q,
+                None => !c.is_whitespace() && !matches!(c, ',' | '}' | ']' | '>' | '/' | '"'),
+            })
+            .collect();
+        out.push((field, value));
+    }
+    out
+}
+
+/// Whether a value field's value is one: not empty, not a gate marker or a placeholder, and
+/// with a letter or digit in it.
+fn pair_value_is_set(value: &str) -> bool {
+    !value.is_empty()
+        && marker_len(value).is_none()
+        && !placeholder_at(value)
+        && value.chars().any(char::is_alphanumeric)
+}
+
+/// Whether the name fields of a line name a credential ([`names_a_credential_key`]: `DB_PASSWORD`,
+/// `api_key`, `password`), and whether its value fields hold a value.
+fn pair_reading(line: &str) -> (bool, bool, bool) {
+    let fields = pair_fields(line);
+    let named = fields
+        .iter()
+        .any(|(f, v)| *f == PairField::Name && names_a_credential_key(v));
+    let has_name = fields.iter().any(|(f, _)| *f == PairField::Name);
+    let set = fields
+        .iter()
+        .any(|(f, v)| *f == PairField::Value && pair_value_is_set(v));
+    (named, has_name, set)
+}
+
+/// A credential written as a name/value pair on one line, its name in one field and its value
+/// in another, so no key names it: `<property name="password" value="Px77"/>`, `{"name":
+/// "api_key", "value": "Ak9q"}`, CloudFormation's `{"ParameterKey": "DbPassword",
+/// "ParameterValue": "Pw77"}`, `- {name: DB_PASSWORD, value: Hunter22}`. #525. Sources, read
+/// 2026-12-21: Kubernetes, "Define Environment Variables for a Container" (`env` "specifying a
+/// value directly for each variable that you name", `- name: …` / `value: …`); AWS
+/// CloudFormation API Reference, `Parameter` (`ParameterKey`, "The key associated with the
+/// parameter"; `ParameterValue`, "The input value associated with the parameter").
+fn named_value(text: &str) -> bool {
+    if !text.contains([':', '=']) {
+        return false;
+    }
+    let (named, _, set) = pair_reading(text);
+    named && set
+}
+
+/// A name/value pair written over two lines, as a Kubernetes `env` list and pretty-printed JSON
+/// write it: `line` holds a value field with a value and no name field, and the line before it
+/// names a credential in a name field and holds no value field. The line after it counts too
+/// when the pair goes on there, as JSON's `"value": "Ak9q",` then `"name": "client_secret"`
+/// does: `line` ends in a comma and the next does not start a YAML list item (`- name: …`),
+/// which is another pair. `prev` and `next` are the lines around it, if any. #525.
+pub fn named_value_across(prev: Option<&str>, line: &str, next: Option<&str>) -> bool {
+    if !line.contains([':', '=']) {
+        return false;
+    }
+    let (_, has_name, set) = pair_reading(line);
+    if has_name || !set {
+        return false;
+    }
+    let names = |other: &str| {
+        let (named, _, other_set) = pair_reading(other);
+        named && !other_set
+    };
+    let goes_on = line.trim_end().ends_with(',');
+    prev.is_some_and(names)
+        || next.is_some_and(|n| goes_on && !n.trim_start().starts_with('-') && names(n))
+}
+
 /// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of bytes with a `:`
 /// after a non-empty printable-ASCII user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
 /// read 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
@@ -5397,5 +5536,89 @@ mod tests {
             "four times the length took {:.1} times as long ({short:?}, then {long:?})",
             long.as_secs_f64() / short.as_secs_f64()
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod named_value_tests {
+    use super::*;
+
+    /// #525: a credential whose name is in one field and its value in another, on one line, in
+    /// XML, JSON, CloudFormation's parameters and YAML's flow form, is refused by every check.
+    #[test]
+    fn a_name_value_pair_on_one_line_is_refused_by_every_check() {
+        for line in [
+            r#"<property name="password" value="Px77"/>"#,
+            r#"<add key="ApiKey" value="Ak9qZ"/>"#,
+            r#"{"name": "api_key", "value": "Ak9q"}"#,
+            r#"{"name":"API_TOKEN","value":"Tk3m9"}"#,
+            r#"{"value": "Ak9q", "name": "client_secret"}"#,
+            r#"{"ParameterKey": "DbPassword", "ParameterValue": "Pw77"}"#,
+            "- {name: DB_PASSWORD, value: Hunter22}",
+            r#"{"Key": "SMTP_PASS", "Value": "Sm7tp"}"#,
+        ] {
+            assert!(looks_like_credential(line), "prose: {line}");
+            assert!(looks_like_credential_bare(line), "bare: {line}");
+            assert!(looks_like_credential_after_gate(line), "after gate: {line}");
+        }
+    }
+
+    /// The pairs that carry no credential: a name that only mentions one, an empty, marked,
+    /// placeholder or shell-sourced value, and the gate's own marker.
+    #[test]
+    fn a_name_value_pair_that_carries_no_credential_is_left() {
+        for line in [
+            r#"{"name": "password_policy", "value": "strict"}"#,
+            r#"{"name": "token_ttl", "value": "3600"}"#,
+            r#"{"name": "username", "value": "ops"}"#,
+            r#"{"name": "password", "value": ""}"#,
+            r#"<property name="password" value="<REDACTED:password>"/>"#,
+            r#"{"name": "DB_HOST", "value": "db.example.net"}"#,
+        ] {
+            assert!(!named_value(line), "{line}");
+        }
+    }
+
+    /// Over two lines, as a Kubernetes `env` list (Kubernetes, "Define Environment Variables
+    /// for a Container", read 2026-12-21) and pretty-printed JSON write it: the value line is
+    /// refused, in either order, and a value sourced elsewhere (`valueFrom`) or a name that
+    /// names none is not.
+    #[test]
+    fn a_name_value_pair_over_two_lines_is_read_together() {
+        let across =
+            |prev: &str, line: &str, next: &str| named_value_across(Some(prev), line, Some(next));
+        assert!(across(
+            "    - name: DB_PASSWORD",
+            "      value: Hunter22",
+            "    - name: X"
+        ));
+        // The next item's name is not this value's.
+        assert!(!across(
+            "    - name: DB_HOST",
+            "      value: db.example.net",
+            "    - name: DB_PASSWORD"
+        ));
+        assert!(across(
+            "  \"name\": \"api_key\",",
+            "  \"value\": \"Ak9q\"",
+            "}"
+        ));
+        assert!(across(
+            "{",
+            "  \"value\": \"Ak9q\",",
+            "  \"name\": \"client_secret\""
+        ));
+        assert!(!across(
+            "    - name: DEMO_GREETING",
+            "      value: \"Hello\"",
+            ""
+        ));
+        assert!(!across(
+            "    - name: DB_PASSWORD",
+            "      valueFrom:",
+            "        secretKeyRef:"
+        ));
+        assert!(!across("    - name: DB_PASSWORD", "      value: \"\"", ""));
     }
 }
