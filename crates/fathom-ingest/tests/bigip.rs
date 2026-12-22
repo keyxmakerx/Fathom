@@ -587,10 +587,11 @@ fn local_only_values_are_kept_only_in_their_types() {
 }
 
 /// The security round on #540: a self IP that names two traffic groups gave its unit two
-/// `FloatsIn` edges, where the schema allows one. The first stands and the second line is
-/// destroyed, as a VLAN's second self IP is.
+/// `FloatsIn` edges, where the schema allows one. The first stands; as for a VLAN's later self
+/// IPs, only the edge past the bound is not written, and a line naming a group the paste defines
+/// stays. One naming a group the paste never defines is destroyed: it names nothing read.
 #[test]
-fn a_second_traffic_group_on_one_self_ip_is_not_read() {
+fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\ncm traffic-group /Common/traffic-group-2 {\n    unit-id 2\n}\nnet self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group /Common/traffic-group-1\n    traffic-group /Common/traffic-group-2\n}\n");
     let floats = out
         .fragment
@@ -608,9 +609,16 @@ fn a_second_traffic_group_on_one_self_ip_is_not_read() {
         "{text}"
     );
     assert!(
-        !text.contains("traffic-group /Common/traffic-group-2\n"),
+        text.contains("traffic-group /Common/traffic-group-2\n"),
         "{text}"
     );
+    // Whichever order: an undefined group's edge does not count against the bound, so a defined
+    // one after it still floats the unit.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group S3cretPw99\n    traffic-group /Common/traffic-group-1\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    let unit = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
+    let first = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
+    assert!(edge(&out, EdgeKind::FloatsIn, unit, first));
     // A second that names a group the paste never defines is not read either.
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group /Common/traffic-group-1\n    traffic-group S3cretPw99\n}\n");
     assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
@@ -1624,16 +1632,18 @@ fn the_sixth_rounds_repros_are_destroyed() {
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
 }
 
-/// A VLAN routes through one L3 interface (`L3Interface` is `0..1` from a `Vlan`), but an HA
-/// unit gives one VLAN two self IPs: its own and the floating one. The first stands; the
-/// second's line is kept as text, not read, so the store takes the paste rather than refusing
-/// it whole.
+/// A VLAN routes through one L3 interface (`L3Interface` is `0..1` from a `Vlan`), but a VLAN
+/// often has several self IPs: an HA unit's own and the floating one, and an IPv6 one beside
+/// them. The first gets the edge; every self keeps its own `vlan` line, read and stored, and
+/// only the edge past the bound is not written, so the store takes the paste rather than
+/// refusing it whole (the security round on #540: the later lines had been destroyed).
 #[test]
-fn a_vlan_with_two_self_ips_keeps_one_l3_interface_and_the_paste_still_reads() {
+fn a_vlan_with_several_self_ips_keeps_one_l3_interface_and_every_vlan_line() {
     let out = read(
         "net vlan /Common/internal {\n    tag 20\n}\n\
          net self /Common/self_a {\n    address 10.20.0.11/24\n    vlan internal\n}\n\
-         net self /Common/self_float {\n    address 10.20.0.10/24\n    vlan internal\n}\n",
+         net self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group traffic-group-1\n    vlan internal\n}\n\
+         net self /Common/self_v6 {\n    address 2001:db8:20::11/64\n    vlan internal\n}\n",
     );
     let vlan = index_of(&out, NodeKind::Vlan, "internal");
     let routed = out
@@ -1650,14 +1660,29 @@ fn a_vlan_with_two_self_ips_keeps_one_l3_interface_and_the_paste_still_reads() {
         vlan,
         unit_of(&out, first)
     ));
-    assert!(names(&out, NodeKind::Address)
-        .join("")
-        .contains("10.20.0.10"));
-    assert!(out
+    let text = out.capture.text();
+    assert_eq!(text.matches("    vlan internal\n").count(), 3, "{text}");
+    assert!(!text.contains("REDACTED"), "{text}");
+    let addresses = names(&out, NodeKind::Address).join("");
+    for a in ["10.20.0.11", "10.20.0.10", "2001:db8:20::11"] {
+        assert!(addresses.contains(a), "{a}: {addresses}");
+    }
+    // Every `vlan` line is read: none is left on the residue list.
+    let vlan_lines: Vec<_> = out
         .ledger
         .lines
         .iter()
-        .any(|l| matches!(l.outcome, LineOutcome::Unmapped { .. })));
+        .enumerate()
+        .filter(|(at, _)| text.lines().nth(*at) == Some("    vlan internal"))
+        .map(|(_, l)| &l.outcome)
+        .collect();
+    assert_eq!(vlan_lines.len(), 3, "{vlan_lines:?}");
+    assert!(
+        vlan_lines
+            .iter()
+            .all(|o| matches!(o, LineOutcome::Bound { .. })),
+        "{vlan_lines:?}"
+    );
 }
 
 /// #524's seventh round: the checker's cases, one file each under `tests/bigip-r7/`. A
@@ -1981,6 +2006,11 @@ fn past_every_limit_the_secret_after_it_is_destroyed() {
         format!("x {{ {}}}\n", "a ".repeat(249_985)),
         // The word cap, reached on the same line.
         format!("{}\n", "a ".repeat(999_985)),
+        // Both caps again, with the words split by a control character, NBSP or VT, which the
+        // tokenizer splits at as it does at a space.
+        format!("x {{ {}}}\n", "a\u{1}".repeat(249_985)),
+        format!("{}\n", "a\u{a0}".repeat(999_985)),
+        format!("{}\n", "a\u{b}".repeat(999_985)),
         // A word over 255 bytes in a block's path.
         format!("net trunk {long} {{\n    a {{ \"open\n}}\n}}\n"),
         // More than 2 KB of names in a block's path.

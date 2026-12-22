@@ -114,10 +114,14 @@ What the reader loses by this, against the seventh round:
   under it could be kept. Every line under a block is read with the block's whole path, so a
   100,000-character name over 150 KB of lines had cost 165 s.
 - **Everything past a million words or 250,000 statements** (#540's check): the line cap does not
-  bound a list on one line (`x { a a a … }`), which gives a statement per word. Past either,
-  nothing more is read. tmsh's multi-line form gives about one statement a line, so only a paste
-  near the 250,000-line cap that is full of one-line lists reaches it. The worst case left is
-  about 10 s in a release build, against about 6 s for a real-shaped paste of 240,000 lines.
+  bound a list on one line (`x { a a a … }`), which gives a statement per word. Words are counted
+  wherever the tokenizer splits them: any whitespace, NBSP and vertical tab included, and any
+  control character (`a\x01a\x01…` is as many words as `a a …`). The first line that reaches
+  either cap, and every line after it to the end of the paste, is destroyed unread: the cap
+  latches, because a skipped line's quotes and braces are not tracked. tmsh's multi-line form gives
+  about one statement a line, so only a paste near the 250,000-line cap that is full of one-line
+  lists reaches it. The worst case left is about 10 s in a release build, against about 6 s for a
+  real-shaped paste of 240,000 lines.
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still

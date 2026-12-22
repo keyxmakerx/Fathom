@@ -397,7 +397,7 @@ pub(crate) struct Word {
 /// page or a document carries it), and any control character, so the
 /// backspaces and escape codes a pager leaves in a session log split words
 /// rather than glue them to the keyword after them.
-fn is_gap(c: char) -> bool {
+pub(crate) fn is_gap(c: char) -> bool {
     c.is_whitespace() || c.is_control()
 }
 

@@ -257,6 +257,34 @@ pub(crate) fn bind(
     dict: &Dictionary,
     outcomes: &mut [Outcome],
 ) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, false)
+}
+
+/// [`bind`] for BIG-IP, where a second edge past a bound of one keeps the first. An HA unit
+/// gives one VLAN two self IPs, its own and the floating one, and `L3Interface` is `0..1` from
+/// the VLAN: without this the store refuses the whole paste. Only the edge is not written; the
+/// line and its nodes stand. A second edge to a name the paste never defines (a second
+/// `traffic-group` on one self) is not written either, and its line is left unread. Not shared:
+/// on Junos the last value set wins, so keeping the first would be wrong there (the security
+/// round on #540).
+pub(crate) fn bind_keep_first(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, true)
+}
+
+fn bind_with(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    keep_first: bool,
+) -> Fragment {
     let mut b = Builder {
         nodes: vec![FragNode {
             kind: NodeKind::Device,
@@ -345,17 +373,7 @@ pub(crate) fn bind(
     // pinned `Fragment`, so unresolved is always Pending, never Broken.
     let mut edges: Vec<FragEdge> = Vec::new();
     for edge in std::mem::take(&mut b.local_edges) {
-        if edges.iter().any(|e| same_edge(e, &edge)) {
-            continue;
-        }
-        // A second edge where the schema allows one (a BIG-IP VLAN with two self IPs, a
-        // static and a floating one: L3Interface is `0..1` from the VLAN) would make the
-        // store refuse the whole paste. The first stands; the line that said the second is
-        // kept as text, not read.
-        if over_bound(&edges, &edge) {
-            if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
-                o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
-            }
+        if edges.iter().any(|e| same_edge(e, &edge)) || keep_first && over_bound(&edges, &edge) {
             continue;
         }
         edges.push(edge);
@@ -379,15 +397,8 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if edges.iter().any(|e| same_edge(e, &edge)) {
-                    // Said twice: one edge.
-                } else if over_bound(&edges, &edge) || out_taken(&pending, edge.kind, edge.from) {
-                    // As for a local edge above: a second traffic group on one self IP would
-                    // give its unit two `FloatsIn` edges. The first stands; the line is not read.
-                    if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
-                        o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
-                    }
-                } else {
+                let said = edges.iter().any(|e| same_edge(e, &edge));
+                if !(said || keep_first && over_bound(&edges, &edge)) {
                     edges.push(edge);
                 }
             }
@@ -435,24 +446,31 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if pending.iter().any(|e| same_pending(e, &edge)) {
-                    // Said twice: one edge.
-                } else if out_taken(&pending, edge.kind, edge.from)
-                    || out_bound_one(edge.kind)
-                        && edges
-                            .iter()
-                            .any(|e| e.kind == edge.kind && e.from == edge.from)
-                {
-                    // A second edge past a bound of one, to a name the paste never defines:
-                    // not read either.
-                    if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
-                        o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
-                    }
-                } else {
+                if !pending.iter().any(|e| same_pending(e, &edge)) {
                     pending.push(edge);
                 }
             }
         }
+    }
+    if keep_first {
+        // An edge to a name the paste never defines does not count against the bound: every
+        // resolved edge was written above. Past a bound of one, a pending edge is not kept when
+        // its `from` already has a resolved one, or an earlier pending one; its line is unread.
+        let mut kept: Vec<PendingEdge> = Vec::new();
+        for edge in pending {
+            let taken = |kind: EdgeKind, from: FragNodeId| {
+                edges.iter().any(|e| e.kind == kind && e.from == from)
+                    || kept.iter().any(|e| e.kind == kind && e.from == from)
+            };
+            if out_bound_one(edge.kind) && taken(edge.kind, edge.from) {
+                if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                    o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+                }
+                continue;
+            }
+            kept.push(edge);
+        }
+        pending = kept;
     }
 
     Fragment {
@@ -477,11 +495,6 @@ fn over_bound(edges: &[FragEdge], edge: &FragEdge) -> bool {
 
 fn out_bound_one(kind: EdgeKind) -> bool {
     kind.out_bound_l0().max == Some(1)
-}
-
-/// Whether a pending edge already gives `from` its one edge of `kind`.
-fn out_taken(pending: &[PendingEdge], kind: EdgeKind, from: FragNodeId) -> bool {
-    out_bound_one(kind) && pending.iter().any(|e| e.kind == kind && e.from == from)
 }
 
 fn same_edge(a: &FragEdge, b: &FragEdge) -> bool {

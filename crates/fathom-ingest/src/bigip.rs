@@ -1018,7 +1018,7 @@ fn allowlist(
         }
         // Bound alone, every value read as its type.
         let slot = stmt.line.0 as usize;
-        let _ = crate::bind::bind(
+        let _ = crate::bind::bind_keep_first(
             &out.tree,
             std::slice::from_ref(stmt),
             &[m],
@@ -1100,7 +1100,7 @@ fn allowlist(
     let mut joint: Vec<Outcome> = (0..line_count)
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
-    let _ = crate::bind::bind(&out.tree, &stmts, &picked, dict, &mut joint);
+    let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint);
     keep.retain(|at| {
         out.stmts
             .get(*at)
@@ -1397,9 +1397,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(Outcome::new(LineOutcome::Blank));
             continue;
         }
-        // A line gives at most a statement a word.
+        // A line gives at most a statement a word. Words are counted at every separator the
+        // tokenizer splits at, Unicode whitespace and control characters included (the
+        // security round on #540: `a\x01a\x01…`, NBSP or VT made 8 million words past an
+        // ASCII-only count, 43 s and 4.1 GB). A quoted word counts once per run inside it,
+        // which only counts more.
         let n = frame::slice(&capture, span)
-            .split_ascii_whitespace()
+            .split(crate::blockcfg::is_gap)
+            .filter(|w| !w.is_empty())
             .count();
         words_seen = words_seen.saturating_add(n);
         capped |= words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS;
@@ -1917,7 +1922,8 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         dict,
         &out.forced,
     );
-    let fragment = crate::bind::bind(&out.tree, &out.stmts, &matches, dict, &mut outcomes);
+    let fragment =
+        crate::bind::bind_keep_first(&out.tree, &out.stmts, &matches, dict, &mut outcomes);
     Ok(crate::line_read(
         capture, &lines, gated, &outcomes, fragment,
     ))
