@@ -646,6 +646,22 @@ fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
     assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
 }
 
+/// The generator on main at b2b5e592 (seed 1797971350735088162): the paste twice over, each copy
+/// with a `net self` block repeated, its second copy naming a defined traffic group and then the
+/// password. The second paste's second group repeated the first paste's, so it was folded into
+/// that edge and its line kept. Past a bound of one, a repeat is not folded now: every line past
+/// the first group is destroyed, in every copy.
+#[test]
+fn a_repeated_self_block_keeps_no_second_traffic_group() {
+    let once = "cm traffic-group /Common/tg19 {\n    unit-id 5\n}\nnet self /Common/f19 {\n    address 10.4.19.2/24\n    traffic-group /Common/tg19\n}\nnet self /Common/f19 {\n    traffic-group /Common/tg19\n    traffic-group Sq7k.X6.AXBVyeZp4w\n}\n";
+    for paste in [once.to_owned(), once.repeat(2), once.repeat(3)] {
+        let out = read(&paste);
+        assert!(!holds(&out, "Sq7k"), "{}", out.capture.text());
+        let text = out.capture.text();
+        assert!(text.contains("traffic-group /Common/tg19"), "{text}");
+    }
+}
+
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
 /// read the same, and a name in another partition keeps its path.
 #[test]
