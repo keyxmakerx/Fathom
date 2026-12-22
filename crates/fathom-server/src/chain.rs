@@ -694,6 +694,12 @@ pub enum EntryType {
     /// A cable correction dismissed (migration `0302`, #126): the `design`, `cable`, `correction`
     /// id and the `actor`. An accepted one is an ordinary design edit, already in its history.
     CorrectionDismissed,
+    /// A firmware window opened for a maintenance plan (migration `0307`): the `plan`, `window`
+    /// id, when it `expires_at_unix` and the `actor` who pressed Start.
+    FirmwareWindowOpened,
+    /// A firmware window closed (migration `0307`): the `plan`, `window` id, `reason`
+    /// (`done` or `replaced`), how many unused URLs it voided, and the `actor`.
+    FirmwareWindowClosed,
 }
 
 impl EntryType {
@@ -828,6 +834,8 @@ impl EntryType {
             Self::ViewLinkEnded => "view_link_ended",
             Self::LogShippingSet => "log_shipping_set",
             Self::TrailReadingSet => "trail_reading_set",
+            Self::FirmwareWindowOpened => "firmware_window_opened",
+            Self::FirmwareWindowClosed => "firmware_window_closed",
             Self::CorrectionSent => "correction_sent",
             Self::CorrectionDismissed => "correction_dismissed",
         }
@@ -964,6 +972,8 @@ impl EntryType {
             "view_link_ended" => Some(Self::ViewLinkEnded),
             "log_shipping_set" => Some(Self::LogShippingSet),
             "trail_reading_set" => Some(Self::TrailReadingSet),
+            "firmware_window_opened" => Some(Self::FirmwareWindowOpened),
+            "firmware_window_closed" => Some(Self::FirmwareWindowClosed),
             "correction_sent" => Some(Self::CorrectionSent),
             "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
@@ -1110,6 +1120,8 @@ impl EntryType {
             | Self::LogShippingSet
             | Self::TrailReadingSet
             | Self::CorrectionSent
+            | Self::FirmwareWindowOpened
+            | Self::FirmwareWindowClosed
             | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the

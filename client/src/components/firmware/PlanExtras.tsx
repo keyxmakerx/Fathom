@@ -68,7 +68,7 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
   const get = async (imageId: string, codes: readonly string[]): Promise<FetchLink | null> => {
     setBusy(true);
     setError(null);
-    const got = await api.issueLink(imageId, codes);
+    const got = await api.issueLink(imageId, codes, plan.id);
     setBusy(false);
     if ('refused' in got) {
       setError(got.refused);

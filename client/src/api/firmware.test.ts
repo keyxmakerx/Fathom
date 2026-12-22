@@ -9,10 +9,14 @@ import {
   declarationBody,
   declareImage,
   firmwareRefusalWords,
+  closeFirmwareWindow,
   issueFetchLink,
+  listFirmwareWindows,
+  openFirmwareWindow,
   listFirmware,
   modelsBody,
   modelsProblem,
+  parseActivity,
   parseImages,
   sendImageBytes,
   setImageModels,
@@ -257,10 +261,29 @@ describe('the commands the server writes per platform', () => {
 describe('the one-time link', () => {
   it('reads the url, the hash and when it ends', async () => {
     signed.mockResolvedValue(bytes({ image_id: 'I1', filename: 'a.tgz', byte_length: 5, sha256: HASH, fetch_url: 'https://fathom.example/firmware/fetch/abc', fetch_token_id: 't', fetch_url_expires_at_unix: 1234, issued_seq: 1, commands: COMMANDS }));
-    const link = await issueFetchLink('org', 'I1');
+    const link = await issueFetchLink('org', 'I1', 'W1');
     expect(link).toMatchObject({ url: 'https://fathom.example/firmware/fetch/abc', expiresAtUnix: 1234, sha256: HASH });
     expect(link.commands?.expectedSha256).toBe(HASH);
-    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/fetch-urls');
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/fetch-urls', expect.anything());
+  });
+});
+
+describe('firmware windows', () => {
+  it('opens one for a plan in a design, and says when it ends', async () => {
+    signed.mockResolvedValue(bytes({ window: 'W1', expires_at_unix: 99, opened_seq: 4, design: 'D1', plan: 'p' }));
+    const w = await openFirmwareWindow('org', 'D1', 'maintenance-plan:P1');
+    expect(w).toEqual({ window: 'W1', plan: 'maintenance-plan:P1', expiresAtUnix: 99 });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/windows', expect.anything());
+  });
+  it('closes it and counts the links that stopped working', async () => {
+    signed.mockResolvedValue(bytes({ closed: true, urls_voided: 2 }));
+    expect(await closeFirmwareWindow('org', 'D1', 'p')).toEqual({ closed: true, urlsVoided: 2 });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/windows/close', expect.anything());
+  });
+  it('lists the windows open in a design', async () => {
+    signed.mockResolvedValue(bytes({ windows: [{ window: 'W1', plan: 'p', expires_at_unix: 5 }] }));
+    expect(await listFirmwareWindows('org', 'D1')).toEqual([{ window: 'W1', plan: 'p', expiresAtUnix: 5 }]);
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/windows/D1');
   });
 });
 
@@ -385,5 +408,21 @@ describe('words', () => {
     expect(sizeWords(900)).toBe('900 bytes');
     expect(shortHash(HASH)).toBe('abab…abab');
     expect(shortHash(null)).toBe('');
+  });
+});
+
+describe('the activity list', () => {
+  it('reads a window entry, which has no image, beside an image entry', () => {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify([
+        { seq: 9, type: 'firmware_window_opened', at_unix: 5, by_name: 'Ana', design: 'D', plan: 'maintenance-plan:P', window: 'W', expires_at_unix: 99 },
+        { seq: 8, type: 'firmware_staged', at_unix: 4, image: 'IMG', by_name: null, filename: 'a.tgz' },
+      ]),
+    );
+    const list = parseActivity(bytes);
+    expect(list.map((a) => [a.type, a.imageId])).toEqual([
+      ['firmware_window_opened', null],
+      ['firmware_staged', 'IMG'],
+    ]);
   });
 });

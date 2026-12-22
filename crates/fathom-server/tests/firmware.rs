@@ -692,6 +692,57 @@ async fn stage_labelled(
 /// signed route allows: the signature cannot be checked until the body is read, so the cap is what
 /// an unauthenticated caller can make the server hold. (It was lost once, when the extractor was
 /// made one shared module; code structure review, H2.)
+/// Open a firmware window for a fresh plan and return its id.
+async fn a_window(addr: SocketAddr, person: &Person, organisation: OrganisationId) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let plan = format!("01P{:011}{:012}", now_ms() % 100_000_000_000, n);
+    let (status, opened) = call(
+        addr,
+        person,
+        "POST",
+        &format!("/organisations/{organisation}/firmware/windows"),
+        format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        "200",
+        "open a window: {}",
+        String::from_utf8_lossy(&opened)
+    );
+    json_str(&opened, "window")
+}
+
+/// Open a firmware window for a fresh plan, then issue a fetch URL for `image` inside it.
+async fn issue_url(
+    addr: SocketAddr,
+    person: &Person,
+    organisation: OrganisationId,
+    image: &impl std::fmt::Display,
+) -> (String, Vec<u8>) {
+    issue_url_with(addr, person, organisation, image, "").await
+}
+
+/// [`issue_url`] with extra members for the body (`"allowed_sources":[...]`).
+async fn issue_url_with(
+    addr: SocketAddr,
+    person: &Person,
+    organisation: OrganisationId,
+    image: &impl std::fmt::Display,
+    extra: &str,
+) -> (String, Vec<u8>) {
+    let window = a_window(addr, person, organisation).await;
+    call(
+        addr,
+        person,
+        "POST",
+        &format!("/organisations/{organisation}/firmware/{image}/fetch-urls"),
+        format!("{{{extra}\"window\":\"{window}\"}}\n").as_bytes(),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn a_signed_firmware_body_over_its_own_cap_is_refused_before_anything_else() {
     let _site = support::lock_the_site_chain().await;
@@ -1006,17 +1057,7 @@ async fn a_fetch_url_serves_the_staged_bytes_once_and_then_never_again() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(
         status,
         "200",
@@ -1060,6 +1101,106 @@ async fn a_fetch_url_serves_the_staged_bytes_once_and_then_never_again() {
         "a fetch URL is single use: {}",
         String::from_utf8_lossy(&body)
     );
+}
+
+/// **A fetch URL limited to named addresses refuses every other address without
+/// spending the URL, and a right address still gets it exactly once.** Written
+/// against what the server really sees: the test router believes one header from
+/// loopback, so the test chooses the source address, IPv6 and IPv4-mapped included.
+#[tokio::test]
+async fn a_fetch_url_limited_to_addresses_refuses_others_without_spending_the_url() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+
+    let bytes = an_image(50_000);
+    let image = stage(
+        addr,
+        &estate.steward,
+        estate.organisation,
+        scope,
+        "junos-install-ex-x86-64-21.4R3-S5.5.tgz",
+        &bytes,
+    )
+    .await;
+
+    let issue = |extra: &'static str| {
+        let steward = &estate.steward;
+        let organisation = estate.organisation;
+        let image = image.clone();
+        async move { issue_url_with(addr, steward, organisation, &image, extra).await }
+    };
+
+    // A limit that is not a list of addresses is refused, and nothing is issued.
+    let (status, _) = issue("\"allowed_sources\":[\"the lab\"],").await;
+    assert_eq!(status, "400");
+
+    let (status, body) = issue("\"allowed_sources\":[\"10.20.0.0/24\",\"2001:db8::7\"],").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("10.20.0.0/24"));
+    let url = json_str(&body, "fetch_url");
+    let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
+
+    // Wrong addresses: a neighbouring range, a different v6 address, no address
+    // at all (the header is unparseable), each refused as an unusable URL.
+    for wrong in [
+        "10.21.0.5",
+        "2001:db8::8",
+        "not-an-address",
+        "::ffff:10.21.0.5",
+    ] {
+        let (status, _) = raw_request(
+            addr,
+            "GET",
+            path,
+            &[(TEST_SOURCE_HEADER, wrong.to_string())],
+            b"",
+        )
+        .await;
+        assert_eq!(status, "401", "from {wrong}");
+    }
+
+    // The right address still gets it: here an IPv4-mapped IPv6 form of one in range,
+    // which a dual-stack listener reports for a v4 peer.
+    let (status, served) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "::ffff:10.20.0.9".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "the refusals above did not spend the URL");
+    assert_eq!(served, bytes);
+
+    // And only once.
+    let (status, _) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "10.20.0.9".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "401");
+
+    // A listed v6 address works on a fresh URL.
+    let (_, body) = issue("\"allowed_sources\":[\"2001:db8::7\"],").await;
+    let url = json_str(&body, "fetch_url");
+    let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
+    let (status, _) = raw_request(
+        addr,
+        "GET",
+        path,
+        &[(TEST_SOURCE_HEADER, "2001:db8::7".to_string())],
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
 }
 
 /// **The fetch streams.** The claim is not "the handler names a stream type" —
@@ -1114,17 +1255,7 @@ async fn a_large_image_streams_back_whole_and_the_server_never_holds_it() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(
         status,
         "200",
@@ -1271,17 +1402,7 @@ async fn a_device_that_hangs_up_mid_transfer_leaves_no_open_file_behind() {
     .await;
 
     for attempt in 0..12 {
-        let (status, body) = call(
-            addr,
-            &estate.steward,
-            "POST",
-            &format!(
-                "/organisations/{}/firmware/{image}/fetch-urls",
-                estate.organisation
-            ),
-            b"",
-        )
-        .await;
+        let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
         assert_eq!(
             status,
             "200",
@@ -1388,17 +1509,7 @@ async fn an_expired_fetch_url_is_refused() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200", "issue a fetch url");
     let url = json_str(&body, "fetch_url");
     let token_id = json_str(&body, "fetch_token_id");
@@ -1535,17 +1646,7 @@ async fn the_fetch_token_never_appears_in_a_log_line() {
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200");
     let url = json_str(&body, "fetch_url");
     let token_id = json_str(&body, "fetch_token_id");
@@ -1611,17 +1712,7 @@ async fn issuing_and_redeeming_a_fetch_url_both_land_on_the_organisations_chain(
     )
     .await;
 
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "200");
     let url = json_str(&body, "fetch_url");
     let path = url.strip_prefix("https://fathom.test.invalid").unwrap();
@@ -1646,10 +1737,11 @@ async fn issuing_and_redeeming_a_fetch_url_both_land_on_the_organisations_chain(
         types,
         vec![
             "firmware_staged".to_string(),
+            "firmware_window_opened".to_string(),
             "firmware_fetch_issued".to_string(),
             "firmware_fetch_redeemed".to_string(),
         ],
-        "staging, issuing and redeeming each leave one sealed entry, in that order"
+        "staging, opening a window, issuing and redeeming each leave one sealed entry, in that order"
     );
 
     // The redemption's own row records which entry it is, so an auditor can
@@ -1805,6 +1897,7 @@ async fn a_read_caller_sees_the_staged_image_and_its_real_hash_and_can_publish_n
         "a GET must not mint or reveal a fetch URL: {text}"
     );
 
+    let window = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, _) = call(
         addr,
         &reader,
@@ -1813,7 +1906,7 @@ async fn a_read_caller_sees_the_staged_image_and_its_real_hash_and_can_publish_n
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        b"",
+        format!("{{\"window\":\"{window}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "403", "a read caller may not publish the bytes");
@@ -1843,14 +1936,7 @@ async fn issue_fetch_url(
     organisation: OrganisationId,
     image: &str,
 ) -> String {
-    let (status, body) = call(
-        addr,
-        person,
-        "POST",
-        &format!("/organisations/{organisation}/firmware/{image}/fetch-urls"),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, person, organisation, &image).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     String::from_utf8(body).expect("JSON is UTF-8")
 }
@@ -2978,17 +3064,7 @@ async fn a_steward_retires_an_image_its_file_goes_its_record_stays_and_links_sto
 
     let (status, _) = raw_request(addr, "GET", &path, &[], b"").await;
     assert_eq!(status, "409", "a link issued before retiring is refused");
-    let (status, _) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, _) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     assert_eq!(status, "409", "no new link for a retired image");
     let (status, _) = call(addr, &estate.steward, "POST", &retire, b"").await;
     assert_eq!(status, "409", "retiring twice is refused");
@@ -3029,12 +3105,16 @@ async fn a_link_can_be_asked_for_past_warnings_and_an_unknown_warning_is_refused
         estate.organisation
     );
 
+    let window = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, body) = call(
         addr,
         &estate.steward,
         "POST",
         &path,
-        b"{\"warnings_passed\":[\"downgrade\",\"wrong_model\"]}\n",
+        format!(
+            "{{\"warnings_passed\":[\"downgrade\",\"wrong_model\"],\"window\":\"{window}\"}}\n"
+        )
+        .as_bytes(),
     )
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
@@ -3083,6 +3163,7 @@ async fn a_steward_reads_the_firmware_activity_from_the_sealed_chain_and_a_reade
     )
     .await;
 
+    let window2 = a_window(addr, &estate.steward, estate.organisation).await;
     let (status, body) = call(
         addr,
         &estate.steward,
@@ -3091,7 +3172,7 @@ async fn a_steward_reads_the_firmware_activity_from_the_sealed_chain_and_a_reade
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        b"{\"warnings_passed\":[\"wrong_model\"]}\n",
+        format!("{{\"warnings_passed\":[\"wrong_model\"],\"window\":\"{window2}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "200");
@@ -3268,17 +3349,7 @@ async fn with_no_address_in_the_file_a_link_waits_for_one_set_on_the_page() {
         &an_image(200_000),
     )
     .await;
-    let (status, body) = call(
-        addr,
-        &estate.steward,
-        "POST",
-        &format!(
-            "/organisations/{}/firmware/{image}/fetch-urls",
-            estate.organisation
-        ),
-        b"",
-    )
-    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
     let text = String::from_utf8_lossy(&body).into_owned();
     assert_eq!(status, "409", "{text}");
     assert!(text.contains("Admin › Firmware"), "{text}");
@@ -3490,5 +3561,654 @@ async fn a_cleaned_file_name_keeps_the_original_in_the_sealed_history() {
         text.contains("\"filename\":\"junos_install_1_.tgz\"")
             && text.contains("\"renamed_from\":\"junos install (1).tgz\""),
         "the sealed upload names both: {text}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Firmware windows (migration 0307)
+// ---------------------------------------------------------------------------
+
+/// **A URL needs an open window, closing the window spends it, and a window ends by itself.**
+/// Each claim is checked from the device's side (the fetch) or the sealed chain, not from the
+/// answer to the call that made it so.
+#[tokio::test]
+async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        estate.organisation,
+        scope,
+        "junos-install-ex-x86-64-21.4R3-S5.5.tgz",
+        &an_image(20_000),
+    )
+    .await;
+    let issue_path = format!(
+        "/organisations/{}/firmware/{image}/fetch-urls",
+        estate.organisation
+    );
+
+    // No window named, or one that does not exist: refused, nothing issued.
+    for body in [
+        &b""[..],
+        b"{\"warnings_passed\":[]}\n",
+        b"{\"window\":\"01P00000000000000000000000\"}\n",
+    ] {
+        let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body).await;
+        assert_eq!(status, "409", "{}", String::from_utf8_lossy(body));
+    }
+
+    // Open, then issue two URLs inside it.
+    let plan = "01P00000000000000000000099";
+    let open = |hours: &'static str| {
+        let steward = &estate.steward;
+        let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+        let body =
+            format!("{{\"design\":\"{plan}\",{hours}\"plan\":\"maintenance-plan:{plan}\"}}\n");
+        async move { call(addr, steward, "POST", &path, body.as_bytes()).await }
+    };
+    let (status, opened) = open("").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&opened));
+    let window = json_str(&opened, "window");
+    let status_path = format!(
+        "/organisations/{}/firmware/windows/{plan}/maintenance-plan:{plan}",
+        estate.organisation
+    );
+    let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&state).contains("\"open\":true"));
+
+    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let (status, first) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "200");
+    let (_, second) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    let first = json_str(&first, "fetch_url");
+    let second = json_str(&second, "fetch_url");
+    let first = first.strip_prefix("https://fathom.test.invalid").unwrap();
+    let second = second.strip_prefix("https://fathom.test.invalid").unwrap();
+
+    // One is used inside the window.
+    let (status, _) = raw_request(addr, "GET", first, &[], b"").await;
+    assert_eq!(status, "200");
+
+    // Done: the unused one is spent.
+    let close = format!(
+        "/organisations/{}/firmware/windows/close",
+        estate.organisation
+    );
+    let close_body = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+    let (status, closed) = call(addr, &estate.steward, "POST", &close, close_body.as_bytes()).await;
+    assert_eq!(status, "200");
+    let closed = String::from_utf8_lossy(&closed).into_owned();
+    assert!(
+        closed.contains("\"closed\":true") && closed.contains("\"urls_voided\":1"),
+        "{closed}"
+    );
+    let (status, _) = raw_request(addr, "GET", second, &[], b"").await;
+    assert_eq!(status, "401", "a URL from a closed window is spent");
+    let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "409", "a closed window issues nothing");
+    let (_, again) = call(addr, &estate.steward, "POST", &close, close_body.as_bytes()).await;
+    assert!(String::from_utf8_lossy(&again).contains("\"closed\":false"));
+
+    // A window that lapses on its own issues nothing, and reads as not open.
+    let (_, opened) = open("").await;
+    let window = json_str(&opened, "window");
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "UPDATE firmware_windows SET opened_at = now() - interval '2 hours', \
+                expires_at = now() - interval '1 hour' WHERE id = $1",
+        &[&window],
+    )
+    .await
+    .expect("lapse the window");
+    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
+    assert_eq!(status, "409", "a lapsed window issues nothing");
+    let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&state).contains("\"open\":false"));
+
+    // Opening again replaces the lapsed one, and the chain has the whole story.
+    let (status, _) = open("").await;
+    assert_eq!(status, "200");
+    let rows = su
+        .query(
+            "SELECT entry_type FROM chain_entries \
+             WHERE chain_kind = 'org' AND organisation_id = $1 \
+               AND entry_type LIKE 'firmware_window%' ORDER BY seq",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("read the chain");
+    let types: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert_eq!(
+        types,
+        [
+            "firmware_window_opened",
+            "firmware_window_closed",
+            "firmware_window_opened",
+            "firmware_window_closed",
+            "firmware_window_opened"
+        ]
+    );
+}
+
+/// **Opening a window is for a firmware holder, and only a Steward may make it longer than a day.**
+#[tokio::test]
+async fn a_window_is_opened_by_a_firmware_holder_and_a_long_one_only_by_a_steward() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let holder = a_member_with(&pool, &ring, &estate, "holder", Some(Capability::Firmware)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+    let plan = "01P00000000000000000000098";
+    let body = |extra: &str| {
+        format!("{{\"design\":\"{plan}\",{extra}\"plan\":\"maintenance-plan:{plan}\"}}\n")
+    };
+
+    let (status, _) = call(addr, &reader, "POST", &path, body("").as_bytes()).await;
+    assert_eq!(status, "403", "a reader cannot open a window");
+    let (status, _) = call(
+        addr,
+        &holder,
+        "POST",
+        &path,
+        body("\"hours\":48,").as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a firmware holder cannot ask for longer than a day"
+    );
+    for bad in ["\"hours\":0,", "\"hours\":169,", "\"hours\":\"3\","] {
+        let (status, _) = call(addr, &estate.steward, "POST", &path, body(bad).as_bytes()).await;
+        assert_eq!(status, "400", "{bad}");
+    }
+    let (status, _) = call(
+        addr,
+        &holder,
+        "POST",
+        &path,
+        body("\"hours\":24,").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &path,
+        body("\"hours\":72,").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "a Steward may ask for longer");
+}
+
+/// **A design's open windows can be listed, and a closed or foreign one is not in the list.**
+#[tokio::test]
+async fn a_designs_open_windows_are_listed() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let design = "01P00000000000000000000097";
+    let path = format!("/organisations/{}/firmware/windows", estate.organisation);
+    let open = |plan: &'static str| {
+        let steward = &estate.steward;
+        let path = path.clone();
+        async move {
+            let body = format!("{{\"design\":\"{design}\",\"plan\":\"{plan}\"}}\n");
+            call(addr, steward, "POST", &path, body.as_bytes()).await
+        }
+    };
+    open("maintenance-plan:A").await;
+    open("maintenance-plan:B").await;
+    let close = format!("{path}/close");
+    let body = format!("{{\"design\":\"{design}\",\"plan\":\"maintenance-plan:A\"}}\n");
+    call(addr, &estate.steward, "POST", &close, body.as_bytes()).await;
+    let (status, listed) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("{path}/{design}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&listed).into_owned();
+    assert!(
+        text.contains("maintenance-plan:B") && !text.contains("maintenance-plan:A"),
+        "{text}"
+    );
+}
+
+// ---- the director's security check of #532 ----
+
+/// A member holding `capability` on one folder only.
+async fn scoped_member(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    name: &str,
+    scope: ScopeId,
+    capability: Capability,
+) -> Person {
+    let person = a_member_with(pool, ring, estate, name, None).await;
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: Some(scope),
+            subject: person.account,
+            capability,
+            expires_at_unix: now_unix() + 30 * 24 * 3600,
+        },
+    )
+    .await
+    .expect("proposed");
+    let signature = estate.steward.key.sign(&proposal.bytes);
+    grants::sign_grant(&tx, &auth, &proposal, &signature)
+        .await
+        .expect("signed");
+    tx.commit().await.expect("commit");
+    person
+}
+
+fn fetch_path_of(body: &[u8]) -> String {
+    json_str(body, "fetch_url")
+        .strip_prefix("https://fathom.test.invalid")
+        .expect("the test base address")
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_firmware_holder_of_one_folder_cannot_close_open_see_or_borrow_another_folders_window() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let a = a_scope(&pool, &estate).await;
+    let b = a_scope(&pool, &estate).await;
+    let design_a = fathom_server::designs::create_design(&pool, org, estate.steward.account, a)
+        .await
+        .expect("design a")
+        .to_string();
+    let design_b = fathom_server::designs::create_design(&pool, org, estate.steward.account, b)
+        .await
+        .expect("design b")
+        .to_string();
+    let holder_a = scoped_member(&pool, &ring, &estate, "holdera", a, Capability::Firmware).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let bytes = an_image(20_000);
+    let image_a = stage(addr, &estate.steward, org, a, "a.tgz", &bytes).await;
+    let image_b = stage(addr, &estate.steward, org, b, "b.tgz", &bytes).await;
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let plan = "maintenance-plan:01P00000000000000000000532";
+    let body = |design: &str| format!("{{\"design\":\"{design}\",\"plan\":\"{plan}\"}}\n");
+
+    // The steward starts B's maintenance and takes a link.
+    let (_, opened) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &windows,
+        body(&design_b).as_bytes(),
+    )
+    .await;
+    let window_b = json_str(&opened, "window");
+    let issue = |image: &String| format!("/organisations/{org}/firmware/{image}/fetch-urls");
+    let window_body = format!("{{\"window\":\"{window_b}\"}}\n");
+    let (status, link) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &issue(&image_b),
+        window_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let url_b = fetch_path_of(&link);
+
+    // Naming B honestly is refused. Naming their own design with B's plan id reaches nothing of B.
+    for (verb, path) in [
+        ("POST", format!("{windows}/close")),
+        ("POST", windows.clone()),
+    ] {
+        let (status, _) = call(addr, &holder_a, verb, &path, body(&design_b).as_bytes()).await;
+        assert_eq!(status, "403", "{verb} {path} naming B");
+    }
+    let (status, closed) = call(
+        addr,
+        &holder_a,
+        "POST",
+        &format!("{windows}/close"),
+        body(&design_a).as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&closed).contains("\"closed\":false"),
+        "closing through design A found nothing of B's: {}",
+        String::from_utf8_lossy(&closed)
+    );
+    let (status, state) = call(
+        addr,
+        &holder_a,
+        "GET",
+        &format!("{windows}/{design_a}/{plan}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&state).contains("\"open\":false"),
+        "status through design A does not reveal B's window"
+    );
+    // Opening in A does not replace B's window.
+    let (status, _) = call(
+        addr,
+        &holder_a,
+        "POST",
+        &windows,
+        body(&design_a).as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "a window of their own folder, same plan id");
+    let su = support::superuser_client_on_test_database().await;
+    let row = su
+        .query_one(
+            "SELECT closed_at IS NULL FROM firmware_windows WHERE id = $1",
+            &[&window_b],
+        )
+        .await
+        .expect("row");
+    assert!(row.get::<_, bool>(0), "B's window is still open");
+
+    // And an A-only holder cannot issue inside B's window.
+    let (status, _) = call(
+        addr,
+        &holder_a,
+        "POST",
+        &issue(&image_a),
+        window_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, "403",
+        "a window of another folder cannot be borrowed"
+    );
+
+    // B's link still works.
+    let (status, got) = raw_request(addr, "GET", &url_b, &[], b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(got, bytes);
+}
+
+#[tokio::test]
+async fn issuing_a_url_while_done_is_pressed_never_leaves_a_live_url_on_a_closed_window() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let bytes = an_image(20_000);
+    let image = stage(addr, &estate.steward, org, scope, "a.tgz", &bytes).await;
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let issue = format!("/organisations/{org}/firmware/{image}/fetch-urls");
+    let su = support::superuser_client_on_test_database().await;
+
+    for round in 0..8 {
+        let plan = format!("01P{:011}{:012}", now_ms() % 100_000_000_000, round);
+        let design = plan.clone();
+        let open_body =
+            format!("{{\"design\":\"{design}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+        let (_, opened) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &windows,
+            open_body.as_bytes(),
+        )
+        .await;
+        let window = json_str(&opened, "window");
+        let issue_body = format!("{{\"window\":\"{window}\"}}\n");
+        let close = format!("{windows}/close");
+        let (issued, closed) = tokio::join!(
+            call(addr, &estate.steward, "POST", &issue, issue_body.as_bytes()),
+            call(addr, &estate.steward, "POST", &close, open_body.as_bytes()),
+        );
+        assert_eq!(closed.0, "200");
+        assert!(
+            issued.0 == "200" || issued.0 == "409",
+            "issue answered {}",
+            issued.0
+        );
+        let live: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_fetch_tokens \
+                 WHERE window_id = $1 AND voided_at IS NULL AND redeemed_at IS NULL",
+                &[&window],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(live, 0, "round {round}: a live URL on a closed window");
+        if issued.0 == "200" {
+            let (status, _) = raw_request(addr, "GET", &fetch_path_of(&issued.1), &[], b"").await;
+            assert_ne!(
+                status, "200",
+                "round {round}: a URL issued in a window Done closed"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_whole_internet_source_list_is_refused_and_window_entries_are_in_the_activity_list() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let bytes = an_image(20_000);
+    let image = stage(addr, &estate.steward, org, scope, "a.tgz", &bytes).await;
+    let window = a_window(addr, &estate.steward, org).await;
+    for list in [
+        "[\"0.0.0.0/0\"]",
+        "[\"::/0\"]",
+        "[\"10.0.0.5\",\"10.0.0.0/0\"]",
+    ] {
+        let (status, _) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &format!("/organisations/{org}/firmware/{image}/fetch-urls"),
+            format!("{{\"allowed_sources\":{list},\"window\":\"{window}\"}}\n").as_bytes(),
+        )
+        .await;
+        assert_eq!(status, "400", "{list}");
+    }
+    let (status, activity) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("/organisations/{org}/firmware/activity"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&activity).contains("firmware_window_opened"),
+        "{}",
+        String::from_utf8_lossy(&activity)
+    );
+}
+
+#[tokio::test]
+async fn concurrent_opens_and_dones_on_one_plan_neither_fail_nor_seal_twice() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let close = format!("{windows}/close");
+    let su = support::superuser_client_on_test_database().await;
+
+    for round in 0..4 {
+        let plan = format!("01P{:011}{:012}", now_ms() % 100_000_000_000, 500 + round);
+        let body = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+        // Four opens at once: every one answers 200, and exactly one window is left open.
+        let opens = futures_join(addr, &estate.steward, &windows, &body, 4).await;
+        assert!(
+            opens.iter().all(|s| s == "200"),
+            "round {round}: opens answered {opens:?}"
+        );
+        let open: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(open, 1, "round {round}");
+        // Four Dones at once: exactly one says it closed it, one close is sealed, none fail.
+        let dones = futures_join(addr, &estate.steward, &close, &body, 4).await;
+        assert!(
+            dones.iter().all(|s| s == "200"),
+            "round {round}: dones answered {dones:?}"
+        );
+        let closes: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NOT NULL \
+                 AND closed_seq IS NOT NULL AND closed_by IS NOT NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        let still: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(still, 0, "round {round}");
+        assert_eq!(
+            closes, 4,
+            "round {round}: four opens, each window closed once"
+        );
+        let sealed: i64 = su
+            .query_one(
+                "SELECT count(DISTINCT closed_seq) FROM firmware_windows WHERE plan_id = $1",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(sealed, 4, "round {round}: no window shares a sealed close");
+    }
+}
+
+/// Four signed POSTs of one body at once; the statuses.
+async fn futures_join(
+    addr: SocketAddr,
+    who: &Person,
+    path: &str,
+    body: &str,
+    _n: usize,
+) -> Vec<String> {
+    let one = || async { call(addr, who, "POST", path, body.as_bytes()).await.0 };
+    let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
+    vec![a, b, c, d]
+}
+
+#[tokio::test]
+async fn a_firmware_holder_opening_windows_over_and_over_cannot_crowd_out_the_stewards_download_history(
+) {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(&pool, &estate).await;
+    let holder = a_member_with(&pool, &ring, &estate, "opener", Some(Capability::Firmware)).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let bytes = an_image(20_000);
+    let image = stage(addr, &estate.steward, org, scope, "a.tgz", &bytes).await;
+    let (status, link) = issue_url(addr, &estate.steward, org, &image).await;
+    assert_eq!(status, "200");
+    let (status, got) = raw_request(addr, "GET", &fetch_path_of(&link), &[], b"").await;
+    assert_eq!((status.as_str(), got == bytes), ("200", true));
+
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let body = "{\"design\":\"01P00000000000000000000777\",\"plan\":\"maintenance-plan:X\"}\n";
+    for _ in 0..101 {
+        let (status, _) = call(addr, &holder, "POST", &windows, body.as_bytes()).await;
+        assert_eq!(status, "200");
+    }
+    let (status, activity) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("/organisations/{org}/firmware/activity"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&activity).into_owned();
+    for kept in [
+        "firmware_staged",
+        "firmware_fetch_issued",
+        "firmware_fetch_redeemed",
+        "firmware_window_opened",
+        "firmware_window_closed",
+    ] {
+        assert!(
+            text.contains(kept),
+            "{kept} is still listed after 101 opens"
+        );
+    }
+    assert!(
+        text.matches("firmware_window_").count() <= 50,
+        "window entries keep to their own limit"
     );
 }

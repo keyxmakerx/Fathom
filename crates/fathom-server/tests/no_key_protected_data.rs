@@ -928,6 +928,13 @@ const TABLES: &[TableClaim] = &[
               key-protected material either: it protects a public vendor image, it is single-use \
               and minutes long, and it wraps no key.",
     },
+    TableClaim {
+        name: "firmware_windows",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "who opened a maintenance's firmware window, when it closes, and who closed it: \
+              ids and times. It holds no credential and wraps no key; the URLs it allows are \
+              the hashed rows in `firmware_fetch_tokens`.",
+    },
     // ---- Sign-off r71: migration 0062's three firmware settings tables ----
     TableClaim {
         name: "firmware_server_settings",
