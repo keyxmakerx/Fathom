@@ -22,7 +22,8 @@ fi
 
 /usr/local/bin/fathom-grants.sh loop &
 helper=$!
-trap 'kill "$helper" 2>/dev/null || true; kill "${sshd:-0}" 2>/dev/null || true' TERM INT
+sshd=0
+trap 'kill "$helper" 2>/dev/null || true; kill "$sshd" 2>/dev/null || true; exit 0' TERM INT
 
 # What sshd logs, plus one line per password result saying which protocol that account is for:
 # a grant has an SFTP account and a legacy-SCP account, so the account that worked is the measurement
@@ -34,4 +35,11 @@ annotate() {
 
 /usr/sbin/sshd -D -e -p "$PORT" 2> >(annotate >&2) &
 sshd=$!
-wait "$sshd"
+
+# The helper is what ends a grant. If either process dies the container must not carry on without it:
+# stop the other and exit non-zero, so the restart policy brings a clean start (reset, then rebuild from
+# the spool) instead of leaving sshd serving grants nothing will ever end (review round 2, E).
+wait -n "$helper" "$sshd" || true
+echo 'fathom-ssh: the grants helper or sshd stopped; exiting so the container restarts clean' >&2
+kill "$helper" "$sshd" 2>/dev/null || true
+exit 1

@@ -599,7 +599,7 @@ services:
   #     session and no password for Fathom or the database, so reaching a port gets it nothing it can
   #     use, but "it cannot reach Fathom" is NOT something this file claims.
   # It runs as root (it makes accounts and chroots), so no `user:` and no read-only root; everything
-  # else is taken away: only the five capabilities below. CI runs the add-on's tests with exactly
+  # else is taken away: only the four capabilities below, plus two group memberships. CI runs the add-on's tests with exactly
   # these (scripts/gate-ssh-fetch.sh --build).
   ssh-fetch:
     build:
@@ -610,9 +610,14 @@ services:
     restart: unless-stopped
     network_mode: host
     cap_drop: [ALL]
-    # DAC_READ_SEARCH: read the spool files and images, owned by the server's user. SETUID, SETGID: sshd drops
-    # to the account. SYS_CHROOT: the SFTP chroot. KILL: end a grant's sessions.
-    cap_add: [DAC_READ_SEARCH, SETUID, SETGID, SYS_CHROOT, KILL]
+    # No DAC_READ_SEARCH and no CAP_CHOWN (security review 2026-12-22, round 2). DAC_READ_SEARCH lets root open
+    # any file on the host by handle, so it is not given. What root needs instead is group membership:
+    #   42      the `shadow` group, so useradd and chpasswd can read and rewrite /etc/shadow;
+    #   65532   the server's group: the spool files are mode 0640 owned by it, and the firmware volume's images
+    #           are read by group or world.
+    # SETUID, SETGID: sshd drops to the account. SYS_CHROOT: the SFTP chroot. KILL: end a grant's sessions.
+    group_add: ["42", "65532"]
+    cap_add: [SETUID, SETGID, SYS_CHROOT, KILL]
     security_opt:
       - no-new-privileges:true
     pids_limit: 256

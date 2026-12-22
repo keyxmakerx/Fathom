@@ -274,6 +274,9 @@ pub struct SpoolGrant<'a> {
     pub scp_user: &'a str,
     pub hash: &'a str,
     pub image_file: &'a str,
+    /// The image's SHA-256 as Fathom holds it, lower-case hex: the helper copies the image once and
+    /// serves the copy only if it hashes to this.
+    pub sha256: &'a str,
     pub file: &'a str,
     pub sources: &'a [String],
     pub expires_unix: i64,
@@ -282,12 +285,13 @@ pub struct SpoolGrant<'a> {
 impl SpoolGrant<'_> {
     pub fn text(&self) -> String {
         format!(
-            "grant={}\nsftp_user={}\nscp_user={}\nhash={}\nimage={}\nfile={}\nsources={}\nexpires={}\n",
+            "grant={}\nsftp_user={}\nscp_user={}\nhash={}\nimage={}\nsha256={}\nfile={}\nsources={}\nexpires={}\n",
             self.grant,
             self.sftp_user,
             self.scp_user,
             self.hash,
             self.image_file,
+            self.sha256,
             self.file,
             self.sources.join(","),
             self.expires_unix
@@ -296,7 +300,7 @@ impl SpoolGrant<'_> {
 }
 
 /// Write one grant atomically (a temporary name the helper ignores, then a rename), readable by
-/// the owner only.
+/// the owner and its group (the sidecar is in the server's group; nobody else).
 pub fn write_spool(dir: &Path, grant: &SpoolGrant<'_>) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -304,7 +308,7 @@ pub fn write_spool(dir: &Path, grant: &SpoolGrant<'_>) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .mode(0o640)
         .open(&tmp)?;
     file.write_all(grant.text().as_bytes())?;
     file.sync_all()?;
@@ -427,8 +431,8 @@ pub(super) async fn grant_handler(
 
     let row = tx
         .query_opt(
-            "SELECT filename, state FROM firmware_images WHERE id = $1 AND organisation_id = $2 \
-             FOR SHARE",
+            "SELECT filename, state, computed_sha256, changed_at IS NOT NULL FROM firmware_images \
+             WHERE id = $1 AND organisation_id = $2 FOR SHARE",
             &[&image.to_string(), &ctx.tenant().to_string()],
         )
         .await?
@@ -440,6 +444,18 @@ pub(super) async fn grant_handler(
     if state_text != "staged" {
         return Err(FirmwareError::NotStaged);
     }
+    // An image the recheck found changed is served by no door (the https fetch refuses it too), and the
+    // helper holds Fathom's hash of it to check its own copy against.
+    let changed: bool = row.get(3);
+    if changed {
+        return Err(FirmwareError::NotStaged);
+    }
+    let computed: Option<Vec<u8>> = row.get(2);
+    let sha256: String = computed
+        .ok_or(FirmwareError::NotStaged)?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     // As for a URL: the window must be open now, held against Done while this runs, and the caller
     // needs `firmware` on its folder too.
@@ -545,6 +561,7 @@ pub(super) async fn grant_handler(
         scp_user: &scp_user,
         hash: &hash,
         image_file: &image_file,
+        sha256: &sha256,
         file: &name,
         sources: &allowed_sources,
         expires_unix: expires,
@@ -698,12 +715,18 @@ pub(super) async fn end_handler(
                 &[&grant],
             )
             .await?;
+            // Inside the transaction, on purpose: a file that will not go makes this call fail and roll
+            // back, so the grant stays live AND listed and End can be pressed again (review round 2, G).
+            // If the commit then fails the file is already gone, which is the safe way round.
+            remove_spool(&cfg.spool, &grant).map_err(|e| {
+                tracing::error!(grant = %grant, error = %e, "an SCP/SFTP grant's spool file could not be removed; it is still live");
+                FirmwareError::Storage(e)
+            })?;
             true
         }
     };
     tx.commit().await?;
     if ended {
-        remove_spool_all(&cfg.spool, std::slice::from_ref(&grant));
         tracing::info!(grant = %grant, "firmware SCP/SFTP grant ended by a steward");
     }
     let mut map = BTreeMap::new();
@@ -782,7 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn the_spool_text_is_exactly_the_eight_lines_the_helper_reads() {
+    fn the_spool_text_is_exactly_the_nine_lines_the_helper_reads() {
         let sources = vec!["10.0.0.5/32".to_string(), "10.1.0.0/24".to_string()];
         let text = SpoolGrant {
             grant: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -790,12 +813,14 @@ mod tests {
             scp_user: "wmnopqrstuvwx",
             hash: "$6$s$h",
             image_file: "01ARZ3NDEKTSV4RRFFQ69G5FAW.img",
+            sha256: &"ab".repeat(32),
             file: "a.tgz",
             sources: &sources,
             expires_unix: 99,
         }
         .text();
-        assert_eq!(text.lines().count(), 8);
+        assert_eq!(text.lines().count(), 9);
+        assert!(text.contains(&format!("\nsha256={}\n", "ab".repeat(32))));
         assert!(text.contains("\nsources=10.0.0.5/32,10.1.0.0/24\n"));
         assert!(text.ends_with("expires=99\n"));
     }

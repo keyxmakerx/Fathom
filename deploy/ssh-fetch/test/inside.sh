@@ -33,7 +33,7 @@ mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f "$W/keys/host_ed25519"
 
 export FATHOM_SPOOL=$W/spool FATHOM_IMAGES=$W/images FATHOM_CONFD=$W/confd FATHOM_SFTP_ROOT=$W/sftp \
-       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto
+       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto FATHOM_STORE=$W/store
 # The helper reloads sshd by pid file; here the pid file is ours.
 sed "s#/run/sshd.pid#$W/sshd.pid#" "$GRANTS" >"$W/grants.sh"; chmod +x "$W/grants.sh"
 # And checks the config the shipped way, which is `-f /etc/ssh/sshd_config`: ours instead.
@@ -66,12 +66,13 @@ HASH=$(perl -e 'print crypt($ARGV[0], q($6$abcdefgh$))' "$PW")
 rand_user() { printf 'w%s' "$(head -c 200 /dev/urandom | tr -dc 'a-z0-9' | head -c 12)"; }
 NOW=$(date +%s)
 
+shaof() { sha256sum <"$W/images/$1" | cut -d' ' -f1; }
 # grant ID FILE SOURCES EXPIRES [IMAGE]  -> sets SFTP_U SCP_U
 grant() {
   local id=$1 file=$2 sources=$3 expires=$4 image=${5:-$IMG}
   SFTP_U=$(rand_user); SCP_U=$(rand_user)
-  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nfile=%s\nsources=%s\nexpires=%s\n' \
-    "$id" "$SFTP_U" "$SCP_U" "$HASH" "$image" "$file" "$sources" "$expires" >"$W/spool/$id.grant"
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=%s\nsources=%s\nexpires=%s\n' \
+    "$id" "$SFTP_U" "$SCP_U" "$HASH" "$image" "$(shaof "$image")" "$file" "$sources" "$expires" >"$W/spool/$id.grant"
   "$W/grants.sh" once 2>"$W/helper.log"
 }
 askpass() { printf '#!/bin/sh\necho %s\n' "$PW" >"$W/askpass"; chmod 0700 "$W/askpass"; }
@@ -90,8 +91,8 @@ sftp_run() { # sftp -b would turn passwords off, so the commands go in on stdin
 # ---- 1. the helper refuses hostile spool files -----------------------------------------------------------
 echo "# helper: hostile input"
 good_grant() { # id; makes a good file to mutate
-  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nfile=firmware.tgz\nsources=127.0.0.1/32\nexpires=%s\n' \
-    "$1" "$(rand_user)" "$(rand_user)" "$HASH" "$IMG" "$((NOW + 600))"
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=firmware.tgz\nsources=127.0.0.1/32\nexpires=%s\n' \
+    "$1" "$(rand_user)" "$(rand_user)" "$HASH" "$IMG" "$(shaof "$IMG")" "$((NOW + 600))"
 }
 refused() { # name file-contents
   local name=$1 id=$2 body=$3 before after
@@ -109,7 +110,7 @@ refused() { # name file-contents
 G=01ARZ3NDEKTSV4RRFFQ69G5FB1
 base=$(good_grant $G)
 refused "a newline in a source (Match all)" $G "${base/sources=127.0.0.1\/32/sources=127.0.0.1/32\\nMatch all\\n    PasswordAuthentication yes}\n"
-refused "a ninth line" $G "$base\nextra=1\n"
+refused "a tenth line" $G "$base\nextra=1\n"
 refused "PasswordAuthentication yes in a field" $G "${base/file=firmware.tgz/file=firmware.tgz PasswordAuthentication yes}\n"
 refused "a source with Match all after a space" $G "${base/sources=127.0.0.1\/32/sources=127.0.0.1/32 Match all}\n"
 refused "a ../ file name" $G "${base/file=firmware.tgz/file=../../etc/passwd}\n"
@@ -351,6 +352,72 @@ forged=$(fathom_annotate_line 'sshd-session[12]: Accepted password for wabcdefgh
 ! fathom_port 80 >/dev/null 2>&1 && ! fathom_port 70000 >/dev/null 2>&1 && ! fathom_port '2222;x' >/dev/null 2>&1 && ! fathom_port abc >/dev/null 2>&1; check "a port that is not 1024 to 65535 is refused" "$?"
 [[ $(sshd -T -p 2999 -f "$SSHD_CONFIG" -C user=x,host=h,addr=127.0.0.1 2>/dev/null | sed -n 's/^port //p' | head -n 1) == 2999 ]]; check "sshd -p wins over the config's Port" "$?"
 grep -q -- '-p "\$PORT"' "$ENTRY"; check "the entrypoint starts sshd with that port" "$?"
+
+# ---- 6e. one verified private copy, the ceiling, and a helper that cannot be left dead (review round 2) -------
+echo "# round 2"
+# B. The image is copied once and verified; both accounts get that copy; a swap afterwards changes nothing.
+SWAP=01ARZ3NDEKTSV4RRFFQ69G5FS1.img
+head -c 400000 /dev/urandom >"$W/images/$SWAP"; chmod 0444 "$W/images/$SWAP"
+cp "$W/images/$SWAP" "$W/swap.orig"
+SWAP_SHA=$(sha256sum <"$W/swap.orig" | cut -d' ' -f1)
+grant 01ARZ3NDEKTSV4RRFFQ69G5FG1 swap.bin 127.0.0.1/32 $(($(date +%s) + 600)) "$SWAP"
+G1S=$SFTP_U; G1C=$SCP_U
+[[ -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FG1.conf ]]; check "a grant for an image is admitted when the copy matches Fathom's hash" "$?"
+[[ $(stat -c %i "$W/sftp/$G1S/swap.bin") == "$(stat -c %i "$W/scp/$G1C/swap.bin")" && ! -L $W/scp/$G1C/swap.bin ]]; check "both accounts are served the one private copy (same inode, no link to the shared volume)" "$?"
+[[ $(stat -c %a "$W/store") == 700 && $(stat -c %u "$W/store/$SWAP_SHA.img") == 0 ]]; check "the store is root-only and its copy is root's" "$?"
+rm -f "$W/images/$SWAP"; head -c 400000 /dev/urandom >"$W/images/$SWAP"
+rm -f "$W/out"; scp_get 127.0.0.1 "$G1C" swap.bin "$W/out" >/dev/null 2>&1; cmp -s "$W/out" "$W/swap.orig"; check "an image swapped on the shared volume after admission changes what is served (nothing)" "$?"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FG1.grant"; "$W/grants.sh" once 2>/dev/null
+[[ ! -e $W/store/$SWAP_SHA.img ]]; check "the store's copy goes when the last grant using it ends" "$?"
+# The image on the volume is not what Fathom hashed: refused, nothing made.
+printf 'x' >>"$W/images/$SWAP"
+G=01ARZ3NDEKTSV4RRFFQ69G5FG2
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(printf '%064d' 7)" "$((NOW + 600))")
+refused "an image that does not hash to Fathom's value" $G "$good\n"
+grep -q 'does not match its hash' "$W/helper.log"; check "and says why" "$?"
+[[ ! -e $W/store/$(printf '%064d' 7).img ]] && ! ls -A "$W/store" | grep -q "^\.copy"; check "and keeps no copy of it" "$?"
+# A FIFO and a symlink in the image's place: no hang, no copy, refused.
+rm -f "$W/images/$SWAP"; mkfifo "$W/images/$SWAP"
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$SWAP_SHA" "$((NOW + 600))")
+printf '%b' "$good\n" >"$W/spool/$G.grant"
+FATHOM_COPY_SECONDS=8 timeout 30 "$W/grants.sh" once 2>"$W/helper.log"; rc=$?
+((rc != 124)) && [[ ! -e $W/confd/$G.conf ]]; check "a FIFO where the image was neither hangs the helper nor is admitted (exit $rc)" "$?"
+rm -f "$W/images/$SWAP" "$W/spool/$G.grant"; ln -s /etc/passwd "$W/images/$SWAP"
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(sha256sum </etc/passwd | cut -d' ' -f1)" "$((NOW + 600))")
+refused "an image that is a symlink (even to a file whose hash is right)" $G "$good\n"
+rm -f "$W/images/$SWAP"
+# I. The ceiling: no grant is admitted for longer than a window can last (4 h + slack).
+grant 01ARZ3NDEKTSV4RRFFQ69G5FH1 a.bin 127.0.0.1/32 $(($(date +%s) + 5 * 3600))
+[[ ! -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FH1.conf ]]; check "an expiry five hours off is refused" "$?"
+grep -q 'further off than a window' "$W/helper.log"; check "and logged as such" "$?"
+grant 01ARZ3NDEKTSV4RRFFQ69G5FH2 a.bin 127.0.0.1/32 $(($(date +%s) + 4 * 3600))
+[[ -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FH2.conf ]]; check "an expiry of four hours is admitted" "$?"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FH"*.grant; "$W/grants.sh" once 2>/dev/null
+# F. sshd -e ends its lines with CR LF.
+. "$LIB"
+PROTO_DIR=$W/proto
+printf 'sftp' >"$PROTO_DIR/wabcdefghijkl"
+crlf=$(fathom_annotate_line $'Accepted password for wabcdefghijkl from 10.0.0.5 port 4242 ssh2\r')
+[[ $crlf == *'fathom-ssh: result=Accepted user=wabcdefghijkl protocol=sftp source=10.0.0.5'* ]]; check "a CRLF-ended sshd line still gets its protocol line" "$?" "$crlf"
+# E. The entrypoint exits, non-zero, when either process dies, and takes the other down with it.
+fake=$W/fake; rm -rf "$fake"; mkdir -p "$fake"
+sed -e "s#/usr/local/bin/fathom-grants.sh#$fake/grants#g" -e "s#/usr/sbin/sshd#$fake/sshd#g" \
+    -e "s#/usr/local/lib/fathom-ssh-lib.sh#$LIB#" -e "s#/etc/ssh/hostkeys#$fake/hk#g" "$ENTRY" >"$fake/entry"
+mkdir -p "$fake/hk"; ssh-keygen -q -t ed25519 -N '' -f "$fake/hk/ssh_host_ed25519_key"
+entry_dies() { # which: helper | sshd
+  printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\necho $$ >%s/helper.pid\n%s\n' "$fake" "$([[ $1 == helper ]] && echo 'sleep 1; exit 3' || echo 'exec sleep 60')" >"$fake/grants"
+  printf '#!/bin/bash\necho $$ >%s/sshd.pid\n%s\n' "$fake" "$([[ $1 == sshd ]] && echo 'sleep 1; exit 4' || echo 'exec sleep 60')" >"$fake/sshd"
+  chmod +x "$fake/grants" "$fake/sshd"; rm -f "$fake"/*.pid
+  timeout 20 bash "$fake/entry" 2>"$fake/entry.log"; rc=$?
+  sleep 0.5
+  local hp sp; hp=$(cat "$fake/helper.pid" 2>/dev/null); sp=$(cat "$fake/sshd.pid" 2>/dev/null)
+  entry_rc=$rc
+  entry_left=0; for p in $hp $sp; do [[ -r /proc/$p/stat ]] && [[ $(awk '{print $3}' /proc/$p/stat) != Z ]] && { entry_left=1; kill "$p" 2>/dev/null; }; done
+}
+entry_dies helper
+((entry_rc == 1 && entry_left == 0)); check "when the grants helper dies the container exits non-zero and sshd goes with it (exit $entry_rc, left $entry_left)" "$?" "$(cat "$fake/entry.log")"
+entry_dies sshd
+((entry_rc == 1 && entry_left == 0)); check "when sshd dies the container exits non-zero and the helper goes with it (exit $entry_rc, left $entry_left)" "$?" "$(cat "$fake/entry.log")"
 
 # ---- 7. other grants are untouched, and the config stays valid ----------------------------------------------
 rm -f "$W/out"; sftp_run 127.0.0.1 "$S1" "get firmware.tgz $W/out\n" >/dev/null 2>&1

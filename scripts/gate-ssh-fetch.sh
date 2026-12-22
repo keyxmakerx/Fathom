@@ -46,6 +46,17 @@ for line in 'GSSAPIAuthentication no' 'Compression no' 'PermitTunnel no' 'Disabl
   grep -qx "$line" "$D/sshd_config" || bad "sshd_config lacks the line: $line"
 done
 
+# The container's privileges in compose.yaml (review 2026-12-22, round 2): these four capabilities, the two group
+# memberships that replace CAP_CHOWN, and no DAC_READ_SEARCH (it opens any host file by handle).
+if [ -f compose.yaml ]; then
+  block=$(awk '/^  ssh-fetch:$/ {on=1; next} on && /^  [A-Za-z0-9_-]+:$/ {exit} on && !/^ *#/ {print}' compose.yaml)
+  [ -n "$block" ] || bad "compose.yaml has no ssh-fetch service"
+  printf '%s\n' "$block" | grep -qx '    cap_add: \[SETUID, SETGID, SYS_CHROOT, KILL\]' || bad "ssh-fetch cap_add is not exactly SETUID, SETGID, SYS_CHROOT, KILL"
+  printf '%s\n' "$block" | grep -qx '    group_add: \["42", "65532"\]' || bad 'ssh-fetch group_add is not ["42", "65532"]'
+  printf '%s\n' "$block" | grep -qx '    cap_drop: \[ALL\]' || bad "ssh-fetch does not drop ALL capabilities"
+  if printf '%s\n' "$block" | grep -Eq 'DAC_READ_SEARCH|DAC_OVERRIDE|CHOWN|SYS_ADMIN|FOWNER'; then bad "ssh-fetch is given a capability it must not have"; fi
+fi
+
 # One FROM, and it is the Debian base: a second stage (an Alpine one, say) is not what is pinned above.
 [ "$(grep -c '^FROM ' "$D/Dockerfile")" = 1 ] || bad "Dockerfile has more than one FROM"
 
@@ -66,6 +77,6 @@ if [ "${1:-}" = "--build" ]; then
   got=$(docker run --rm --entrypoint dpkg-query fathom-ssh-fetch:ci -W -f '${Version}' openssh-server)
   [ "$got" = "$CLEARED_OPENSSH" ] || { echo "FAIL: the built image has openssh-server $got" >&2; exit 1; }
   # With exactly the capabilities compose.yaml gives the container, so a missing one fails here, not on a host.
-  docker run --rm --cap-drop ALL --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
+  docker run --rm --cap-drop ALL --group-add 42 --group-add 65532 --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
     -v "$PWD/$D/test:/t:ro" --entrypoint /bin/bash fathom-ssh-fetch:ci /t/inside.sh
 fi

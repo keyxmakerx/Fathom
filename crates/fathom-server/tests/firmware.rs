@@ -4422,7 +4422,7 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     // The spool file: eight lines, the hash and not the password, readable by its owner only.
     let file = spool.join(format!("{grant}.grant"));
     let text = std::fs::read_to_string(&file).expect("spool file");
-    assert_eq!(text.lines().count(), 8, "{text}");
+    assert_eq!(text.lines().count(), 9, "{text}");
     assert!(
         !text.contains(&password),
         "the password is not in the spool file"
@@ -4439,10 +4439,20 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     assert!(text.contains("sources=10.0.0.5/32,10.1.0.0/24\n"), "{text}");
     assert!(text.contains(&format!("image={image}.img\n")), "{text}");
     assert!(text.contains("file=junos-23.4R2.tgz\n"), "{text}");
+    // Fathom's own hash of the image, which the helper checks its copy against.
+    let want_sha: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(an_image(20_000))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert!(text.contains(&format!("sha256={want_sha}\n")), "{text}");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-        0o600
+        0o640,
+        "the owner and its group (the sidecar's), nobody else"
     );
     assert!(
         std::fs::read_dir(&spool).unwrap().all(|e| !e
@@ -4966,4 +4976,76 @@ async fn only_a_steward_lists_or_ends_grants() {
         spool.join(format!("{grant}.grant")).exists(),
         "and nothing was ended"
     );
+}
+
+#[tokio::test]
+async fn an_image_the_recheck_found_changed_gets_no_ssh_grant() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "UPDATE firmware_images SET changed_at = now() WHERE id = $1",
+        &[&image],
+    )
+    .await
+    .expect("mark it changed");
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&answer));
+    assert_eq!(
+        std::fs::read_dir(&spool).unwrap().count(),
+        0,
+        "no grant file was written"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_spool_removal_leaves_the_grant_live_and_listed_so_end_can_be_pressed_again() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    // A file that cannot be removed: a directory with something in it where the spool file was.
+    let file = spool.join(format!("{grant}.grant"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("stuck"), b"x").unwrap();
+    let end = format!("/organisations/{org}/firmware/ssh-grants/{grant}/end");
+    let list = format!("/organisations/{org}/firmware/ssh-grants/{window}");
+    let (status, _) = call(addr, &estate.steward, "POST", &end, b"").await;
+    assert_eq!(
+        status, "500",
+        "an end that could not take the file away says so"
+    );
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    assert!(
+        String::from_utf8_lossy(&listed).contains(&grant),
+        "and the grant is still listed, because it is still live"
+    );
+    // The file is cleared away by hand; End now works the second time.
+    std::fs::remove_dir_all(&file).unwrap();
+    let (status, ended) = call(addr, &estate.steward, "POST", &end, b"").await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&ended).contains("\"ended\":true"));
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    assert!(!String::from_utf8_lossy(&listed).contains(&grant));
 }

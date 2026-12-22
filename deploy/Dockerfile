@@ -101,7 +101,9 @@ RUN mkdir -p /firmware-seed && \
       > /firmware-seed/README
 # The SCP/SFTP add-on's spool (docs/SSH-FETCH.md): grants Fathom writes for the sidecar. Empty and unused
 # unless the `ssh-fetch` profile runs; owned by 65532 for the same reason as the two above.
-RUN mkdir -p /ssh-spool-seed
+RUN mkdir -p /ssh-spool-seed && \
+    printf '%s\n' "SCP/SFTP grants Fathom writes for the ssh-fetch sidecar. Short-lived; removed when a grant ends." \
+      > /ssh-spool-seed/README
 # The backups volume's seed (ADR-0070), for the same reason again.
 RUN mkdir -p /passbolt-seed && \
     printf '%s\n' "The Passbolt helper's socket (ADR-0071 part four). Nothing else is kept here." \

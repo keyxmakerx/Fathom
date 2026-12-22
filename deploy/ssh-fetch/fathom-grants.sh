@@ -16,8 +16,13 @@
 #   - Start-up wipes every account this helper ever made and rebuilds from the spool, so a container
 #     restart does not strand its grants.
 #
-# A grant file is exactly eight `key=value` lines, each key once, printable ASCII only:
-#   grant sftp_user scp_user hash image file sources expires
+#   - The image is copied ONCE, by `dd iflag=nofollow,nonblock` under a time limit, into a private root-owned
+#     store; the copy's SHA-256 must equal the one Fathom wrote in the grant; and BOTH accounts are served that
+#     one verified copy (hard links). Nothing is ever checked on the shared volume and then read from it.
+#   - A grant is not admitted for longer than a window can last (CEILING), which also bounds a restart.
+#
+# A grant file is exactly nine `key=value` lines, each key once, printable ASCII only:
+#   grant sftp_user scp_user hash image sha256 file sources expires
 set -u
 export LC_ALL=C
 
@@ -26,6 +31,8 @@ IMAGES="${FATHOM_IMAGES:-/srv/images}"
 CONFD="${FATHOM_CONFD:-/etc/ssh/fathom.d}"
 SFTP_ROOT="${FATHOM_SFTP_ROOT:-/srv/sftp}"
 SCP_ROOT="${FATHOM_SCP_ROOT:-/srv/fetch}"
+STORE="${FATHOM_STORE:-/srv/store}"   # root-only, on the same filesystem as the two roots (hard links)
+CEILING=$((4 * 3600 + 120))           # the server grants min(4 h, window end); slack for clocks
 PROTO_DIR="${FATHOM_PROTO_DIR:-/run/fathom-proto}"
 SESSION_CAP=5
 MAX_SOURCES=64
@@ -39,6 +46,7 @@ RE_GRANT='^[0-9A-Z]{26}$'
 RE_USER='^w[a-z0-9]{12}$'
 RE_HASH='^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$'
 RE_IMAGE='^[0-9A-Z]{26}\.img$'
+RE_SHA='^[0-9a-f]{64}$'
 RE_FILE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 RE_EXPIRES='^[0-9]{1,12}$'
 
@@ -80,7 +88,7 @@ snapshot() {
 parse_grant() {
   local f=$1 line key val n=0 seen=" " src count=0
   REJECT=
-  G_grant= G_sftp_user= G_scp_user= G_hash= G_image= G_file= G_sources= G_expires=
+  G_grant= G_sftp_user= G_scp_user= G_hash= G_image= G_sha256= G_file= G_sources= G_expires=
   snapshot "$f" || { REJECT="not a plain readable file"; return 1; }
   local snap=$SNAP
   (($(stat -c %s "$snap") <= 4096)) || { REJECT="too large"; return 1; }
@@ -88,25 +96,26 @@ parse_grant() {
   (($(LC_ALL=C tr -d '[:print:]\n' <"$snap" | wc -c) == 0)) || { REJECT="control or non-ASCII character"; return 1; }
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
-    ((n <= 8)) || { REJECT="more than 8 lines"; return 1; }
+    ((n <= 9)) || { REJECT="more than 9 lines"; return 1; }
     [[ $line == *=* ]] || { REJECT="line $n has no ="; return 1; }
     key=${line%%=*}
     val=${line#*=}
     case $key in
-      grant | sftp_user | scp_user | hash | image | file | sources | expires) ;;
+      grant | sftp_user | scp_user | hash | image | sha256 | file | sources | expires) ;;
       *) REJECT="unknown key"; return 1 ;;
     esac
     [[ $seen != *" $key "* ]] || { REJECT="repeated key $key"; return 1; }
     seen="$seen$key "
     printf -v "G_$key" '%s' "$val"
   done <"$snap"
-  ((n == 8)) || { REJECT="fewer than 8 lines"; return 1; }
+  ((n == 9)) || { REJECT="fewer than 9 lines"; return 1; }
   [[ $G_grant =~ $RE_GRANT ]] || { REJECT="bad grant id"; return 1; }
   [[ $G_sftp_user =~ $RE_USER ]] || { REJECT="bad sftp user"; return 1; }
   [[ $G_scp_user =~ $RE_USER ]] || { REJECT="bad scp user"; return 1; }
   [[ $G_sftp_user != "$G_scp_user" ]] || { REJECT="users are the same"; return 1; }
   [[ $G_hash =~ $RE_HASH ]] || { REJECT="bad hash"; return 1; }
   [[ $G_image =~ $RE_IMAGE ]] || { REJECT="bad image name"; return 1; }
+  [[ $G_sha256 =~ $RE_SHA ]] || { REJECT="bad sha256"; return 1; }
   [[ $G_file =~ $RE_FILE ]] || { REJECT="bad file name"; return 1; }
   [[ $G_expires =~ $RE_EXPIRES ]] || { REJECT="bad expiry"; return 1; }
   [[ $f == "$SPOOL/$G_grant.grant" ]] || { REJECT="file name does not match grant id"; return 1; }
@@ -152,8 +161,31 @@ teardown() { # grant id
   [[ $id =~ $RE_GRANT ]] || return 0
   for u in $(cat "$CONFD/$id.users" 2>/dev/null); do remove_account "$u"; done
   rm -f -- "${CONFD:?}/${id:?}.conf" "${CONFD:?}/${id:?}.users" "${CONFD:?}/${id:?}.state"
+  sweep_store
   log "ended grant $id"
 }
+
+# One private copy of the image, verified against Fathom's hash, kept by that hash. The shared volume is read
+# exactly once, never followed through a link and never blocked on; a swap after this point changes nothing.
+stock_image() { # uses G_image, G_sha256; non-zero with $REJECT
+  local want=$STORE/$G_sha256.img tmp
+  install -d -m 0700 -o root -g root "$STORE" || { REJECT="store not made"; return 1; }
+  [[ -f $want ]] && return 0
+  tmp=$STORE/.copy-$$
+  rm -f -- "$tmp"
+  (umask 077; : >"$tmp") || { REJECT="store not writable"; return 1; }
+  if ! timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$G_image" of="$tmp" iflag=nofollow,nonblock bs=1M status=none 2>/dev/null; then
+    rm -f -- "$tmp"; REJECT="image could not be copied"; return 1
+  fi
+  if [[ $(sha256sum <"$tmp" | cut -d' ' -f1) != "$G_sha256" ]]; then
+    rm -f -- "$tmp"; REJECT="image does not match its hash"; return 1
+  fi
+  chmod 0444 "$tmp"
+  mv -f -- "$tmp" "$want" || { rm -f -- "$tmp"; REJECT="store not written"; return 1; }
+}
+
+# Store files nothing links to any more.
+sweep_store() { find "$STORE" -maxdepth 1 -type f \( -name '*.img' -o -name '.copy-*' \) -links 1 -delete 2>/dev/null || true; }
 
 create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   local until
@@ -161,7 +193,7 @@ create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   printf 'expires=%s\n' "$G_expires" >"$CONFD/$G_grant.state" || { REJECT="state not written"; return 1; }
   chmod 0600 "$CONFD/$G_grant.state"
   if getent passwd "$G_sftp_user" >/dev/null || getent passwd "$G_scp_user" >/dev/null; then REJECT="user exists"; return 1; fi
-  [[ -f $IMAGES/$G_image && ! -L $IMAGES/$G_image ]] || { REJECT="image not found"; return 1; }
+  stock_image || return 1
   # The OS expiry is a date, so a day late: a backstop. This helper is the real expiry.
   until=$(date -u -d "@$((G_expires + 86400))" +%F)
 
@@ -173,15 +205,12 @@ create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   printf '%s:%s\n' "$G_sftp_user" "$G_hash" | chpasswd -e || { REJECT="chpasswd failed"; return 1; }
   printf '%s:%s\n' "$G_scp_user" "$G_hash" | chpasswd -e || { REJECT="chpasswd failed"; return 1; }
 
-  # SFTP: a chroot (root-owned, not writable) holding a COPY of the image: a hard link cannot cross volumes.
+  # SFTP: a chroot (root-owned, not writable) holding a hard link to the one verified copy.
   install -d -m 0755 -o root -g root "$SFTP_ROOT/$G_sftp_user" || { REJECT="mkdir failed"; return 1; }
-  cp -- "$IMAGES/$G_image" "$SFTP_ROOT/$G_sftp_user/$G_file" || { REJECT="copy failed"; return 1; }
-  chown root:root "$SFTP_ROOT/$G_sftp_user/$G_file"
-  chmod 0444 "$SFTP_ROOT/$G_sftp_user/$G_file"
-  [[ $(stat -c %s "$IMAGES/$G_image") == "$(stat -c %s "$SFTP_ROOT/$G_sftp_user/$G_file")" ]] || { REJECT="copy is the wrong size"; return 1; }
-  # SCP: a directory holding one link to the read-only image, outside any chroot.
+  ln -- "$STORE/$G_sha256.img" "$SFTP_ROOT/$G_sftp_user/$G_file" || { REJECT="link failed"; return 1; }
+  # SCP: a directory holding a link to the same copy, outside any chroot.
   install -d -m 0755 -o root -g root "$SCP_ROOT/$G_scp_user" || { REJECT="mkdir failed"; return 1; }
-  ln -s -- "$IMAGES/$G_image" "$SCP_ROOT/$G_scp_user/$G_file" || { REJECT="link failed"; return 1; }
+  ln -- "$STORE/$G_sha256.img" "$SCP_ROOT/$G_scp_user/$G_file" || { REJECT="link failed"; return 1; }
   install -d -m 0755 "$PROTO_DIR"
   printf 'sftp' >"$PROTO_DIR/$G_sftp_user"
   printf 'scp' >"$PROTO_DIR/$G_scp_user"
@@ -214,10 +243,14 @@ drop_partial() { # after a failed admit: remove whatever of this grant was made
 admit() { # file: validate, build, test, reload
   local f=$1
   parse_grant "$f" || { log "refused ${f##*/}: $REJECT"; return 1; }
-  ((G_expires > $(date +%s))) || return 1
+  local now
+  now=$(date +%s)
+  ((G_expires > now)) || return 1
+  ((G_expires <= now + CEILING)) || { log "refused $G_grant: expiry is further off than a window can be"; return 1; }
   if ! create_accounts; then
     log "refused $G_grant: $REJECT"
     drop_partial
+    sweep_store
     return 1
   fi
   write_conf
@@ -310,7 +343,7 @@ reset() {
     for u in $(getent passwd | awk -F: -v g="$uid" '$4 == g { print $1 }'); do remove_account "$u"; done
   fi
   rm -f -- "${CONFD:?}"/*.conf "${CONFD:?}"/*.users "${CONFD:?}"/*.state
-  rm -rf -- "${SFTP_ROOT:?}"/* "${SCP_ROOT:?}"/*
+  rm -rf -- "${SFTP_ROOT:?}"/* "${SCP_ROOT:?}"/* "${STORE:?}"/* "${STORE:?}"/.copy-*
   rm -f -- "${PROTO_DIR:?}"/w* "${PROTO_DIR:?}"/.refused-*
   log "reset: every account and file made earlier was removed; grants are rebuilt from the spool"
 }

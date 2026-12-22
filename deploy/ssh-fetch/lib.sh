@@ -17,6 +17,7 @@ fathom_port() {
 # inside it can never become a result line (review finding 9). $PROTO_DIR says what each account is for.
 fathom_annotate_line() {
   local line=$1 proto result user source
+  line=${line%$'\r'}   # sshd -e ends its lines with CR LF; the match below is anchored
   printf '%s\n' "$line"
   if [[ $line =~ ^(Accepted|Failed)\ password\ for\ (invalid\ user\ )?(.+)\ from\ ([0-9a-fA-F:.]+)\ port\ [0-9]+\ ssh2$ ]]; then
     result=${BASH_REMATCH[1]} user=${BASH_REMATCH[3]} source=${BASH_REMATCH[4]}
