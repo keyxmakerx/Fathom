@@ -349,14 +349,140 @@ fn pools_members_and_virtual_servers_are_read() {
 }
 
 /// A route domain (`%2`) is not read yet (#445): the member is not made up from half its address.
+/// #445: a route domain is a routing instance (an EOS VRF's shape), named by its block; a self IP
+/// and a route whose addresses say `%ID` are in it; `%0` is the default table. Written from F5's
+/// tmsh reference 17.0.0 (`net route-domain`, `net self`, `net route`) and TMOS Routing
+/// Administration 14.1.0 ("About route domain IDs"), read 2026-12-21: synthetic, as the README says.
+const ROUTE_DOMAINS: &str = "\
+net route-domain /Common/0 {
+    id 0
+    vlans {
+        external
+    }
+}
+net route-domain /Common/tenant-a {
+    description \"Tenant A\"
+    id 2
+    strict enabled
+    vlans {
+        v20
+    }
+}
+net self /Common/self-ext {
+    address 203.0.113.2%0/24
+    vlan external
+}
+net self /Common/self-v20 {
+    address 10.1.20.2%2/24
+    vlan v20
+}
+net self /Common/self-v30 {
+    address 10.1.30.2%3/24
+    vlan v30
+}
+net route /Common/tenant-a-default {
+    gw 10.1.20.1%2
+    network 0.0.0.0%2/0
+}
+net route /Common/default {
+    gw 203.0.113.1
+    network default
+}
+";
+
+fn instance(out: &IngestOutput, has: &str) -> u32 {
+    index_of(out, NodeKind::RoutingInstance, has)
+}
+
 #[test]
-fn a_route_domain_address_is_left_unread() {
+fn a_route_domain_is_a_routing_instance_and_its_addresses_are_in_it() {
+    let out = read(ROUTE_DOMAINS);
+    let instances = names(&out, NodeKind::RoutingInstance);
+    // The default table (route domain 0, and every route with no `%`) and tenant-a by its
+    // block's name. Route domain 3 has no block, so the address that names it is destroyed
+    // (#539's check: only an id a kept block defines is read).
+    assert_eq!(instances.len(), 2, "{instances:#?}");
+    let tenant = instance(&out, "tenant-a");
+    assert!(
+        !out.capture.text().contains("10.1.30.2"),
+        "{}",
+        out.capture.text()
+    );
+    assert!(
+        !instances.iter().any(|i| i.contains("\"0\"")),
+        "{instances:#?}"
+    );
+
+    let v20 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v20"));
+    let ext = unit_of(&out, index_of(&out, NodeKind::Interface, "self-ext"));
+    assert!(edge(&out, EdgeKind::InRoutingInstance, v20, tenant));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::InRoutingInstance && e.from.0 == ext));
+
+    // Every address is read without its `%ID`.
+    let addresses = names(&out, NodeKind::Address).join("\n");
+    for a in ["10.1.20.2", "203.0.113.2"] {
+        assert!(addresses.contains(a), "{a} in {addresses}");
+    }
+    assert!(!addresses.contains('%'), "{addresses}");
+
+    // Tenant A's default route is tenant A's; the other is the default table's.
+    let routes: Vec<_> = out
+        .fragment
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::StaticRoute)
+        .collect();
+    assert_eq!(routes.len(), 2, "{routes:#?}");
+    let in_tenant: Vec<_> = routes
+        .iter()
+        .filter(|n| n.owner.map(|o| o.0) == Some(tenant))
+        .collect();
+    assert_eq!(in_tenant.len(), 1, "{routes:#?}");
+    let route = format!("{:?}", in_tenant[0].fields);
+    assert!(
+        route.contains("10.1.20.1") && route.contains("len: 0"),
+        "{route}"
+    );
+}
+
+/// A pool member or a virtual server in a route domain is not read: neither kind can say which
+/// table it is in yet, and an address read without its route domain could meet another table's
+/// same address. Route domain 0 is the default table, so `%0` reads as no `%` at all.
+#[test]
+fn a_member_in_a_route_domain_is_left_unread_and_route_domain_0_is_read() {
     let out = read("ltm pool p {\n    members {\n        10.1.20.11%2:80 {\n            address 10.1.20.11%2\n        }\n    }\n}\n");
     assert!(names(&out, NodeKind::LbPoolMember).is_empty());
     assert!(out.ledger.lines.iter().any(|l| !matches!(
         l.outcome,
         LineOutcome::Bound { .. } | LineOutcome::Header { .. } | LineOutcome::Blank
     )));
+    let out = read("ltm virtual vs2 {\n    destination 203.0.113.10%2:443\n}\n");
+    assert!(!names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+
+    let out = read("ltm pool p {\n    members {\n        10.1.20.11%0:80 {\n            address 10.1.20.11%0\n        }\n    }\n}\nltm virtual vs0 {\n    destination 203.0.113.10%0:443\n}\n");
+    let member = names(&out, NodeKind::LbPoolMember).join("");
+    assert!(
+        member.contains("10.1.20.11") && member.contains("80"),
+        "{member}"
+    );
+    assert!(names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+}
+
+/// Only an IPv4 address and a short id are split: an IPv6 `%` is also a zone, and F5's pages
+/// give the form for IPv4 alone.
+#[test]
+fn only_an_ipv4_address_with_a_short_id_takes_a_route_domain() {
+    let out = read("net self s6 {\n    address 2001:db8::2%2/64\n    vlan v20\n}\nnet self s9 {\n    address 10.1.20.9%123456/24\n    vlan v20\n}\n");
+    assert!(names(&out, NodeKind::RoutingInstance).is_empty());
+    assert!(names(&out, NodeKind::Address).is_empty());
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
@@ -1558,4 +1684,71 @@ fn the_tenth_rounds_repros_are_destroyed() {
         "{}",
         out.capture.text()
     );
+}
+
+/// #539's check, 2026-12-22: a route domain's id is a number; a `%` is read only joined to its
+/// address and only for an id a kept block defines; a route-domain line inside a script or a
+/// quoted description names nothing; a quoted name makes no instance.
+#[test]
+fn route_domain_repros_from_the_check_are_destroyed() {
+    let block = "net route-domain /Common/rd2 {\n    id 2\n}\n";
+    for (paste, gone) in [
+        ("net route-domain /Common/rd {\n    id hunter22\n}\n".to_owned(), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % hunter22\n    vlan v20\n}}\n"), "hunter22"),
+        (format!("{block}net route /Common/r {{\n    gw 10.1.20.1 % hunter22\n    network 0.0.0.0 % hunter22\n}}\n"), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % 2\n    vlan v20\n}}\n"), "% 2"),
+        (
+            "ltm rule /Common/r1 {\nwhen HTTP_REQUEST {\nnet route-domain hunter22 {\n    id 7\n}\n}\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+        (
+            "net vlan /Common/v {\n    description \"net route-domain hunter22 {\n    id 7\n}\"\n    tag 20\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+    ] {
+        let out = read(&paste);
+        let text = out.capture.text();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+        let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+        assert!(!instances.contains("hunter22"), "{instances}");
+    }
+    let out = read("net route-domain \"/Common/rd x\" {\n    id 2\n}\nnet self /Common/s {\n    address 10.1.20.2%2/24\n}\n");
+    let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+    assert!(
+        !instances.contains("\\\"") && !instances.contains("rd x"),
+        "{instances}"
+    );
+    // Joined, with its block, it reads.
+    let out = read(&format!(
+        "{block}net self /Common/s {{\n    address 10.1.20.2%2/24\n    vlan v20\n}}\n"
+    ));
+    assert!(names(&out, NodeKind::RoutingInstance)
+        .join("\n")
+        .contains("rd2"));
+    assert!(
+        out.capture.text().contains("10.1.20.2%2/24"),
+        "{}",
+        out.capture.text()
+    );
+}
+
+/// #539's check: a 150 KB paste with a 100,000-character name and 5,000 `%2` addresses took 44 s
+/// and 1.47 GB. No word over 255 bytes is kept, and nothing resolves a `%ID` against the paste.
+#[test]
+fn a_long_name_and_many_route_domain_addresses_read_quickly() {
+    let name = "a".repeat(100_000);
+    let mut paste = format!("net route-domain /Common/{name} {{\n    id 2\n}}\nnet route-domain /Common/rd2 {{\n    id 2\n}}\nltm pool /Common/p {{\n    members {{\n");
+    for i in 0..5_000 {
+        paste += &format!(
+            "        1.1.{}.{}%2:80 {{ address 1.1.1.1%2 }}\n",
+            i / 250,
+            i % 250
+        );
+    }
+    paste += "    }\n}\n";
+    let started = std::time::Instant::now();
+    let out = read(&paste);
+    let took = started.elapsed();
+    assert!(!out.capture.text().contains(&name[..300]));
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
 }

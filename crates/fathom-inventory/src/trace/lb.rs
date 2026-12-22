@@ -265,11 +265,14 @@ impl Walk<'_> {
         hop.why =
             "A load balancer hands each flow for a virtual address to one member of its pool."
                 .to_owned();
-        let table = self
-            .flow_table(dev, ingress)
-            .ok()
-            .flatten()
-            .map(|t| self.table_name(Some(t)));
+        // The members are walked in the table the flow was in. On a device with VRFs the default
+        // table is named too: unnamed, each member's walk would start on the device itself and ask
+        // which table again (a BIG-IP with a route domain, #445).
+        let table = match self.flow_table(dev, ingress) {
+            Ok(Some(t)) => Some(self.table_name(Some(t))),
+            Ok(None) if self.has_vrfs(dev) => Some("default".to_owned()),
+            _ => None,
+        };
         self.pool_stop = Some(PoolStop {
             dev,
             vs,

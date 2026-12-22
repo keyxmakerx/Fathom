@@ -36,8 +36,9 @@
 //! - A leading `/Common/` is left off a name: the segment points at the bytes after it. A
 //!   name in another partition keeps its path, so it can never meet a `/Common/` name.
 //! - `ADDR:PORT` (and IPv6's `ADDR.PORT`) is two segments, each pointing at its own bytes.
-//!   A port may be a service name (`http`); the dictionary's token map reads it. An address
-//!   with a route domain (`10.1.20.11%2`) is not split, so no entry reads it (#445).
+//!   A port may be a service name (`http`); the dictionary's token map reads it. An IPv4
+//!   address in a route domain (`10.1.20.11%2`) is the address, `%` and the route domain's
+//!   name ([`segs_of`], #445); `%0` is the default table and adds nothing.
 //! - Words between a `{` and a `}` on one line are a list: one statement per word.
 //!
 //! # Secrets
@@ -589,7 +590,34 @@ fn port_split(text: &str) -> Option<usize> {
     (at > 0 && is_port(text.get(at + 1..)?)).then_some(at)
 }
 
-/// A word's segments: `/Common/` left off, and `ADDR:PORT` as two.
+/// A route domain id: digits, as `A.B.C.D%ID` writes it (F5, BIG-IP TMOS Routing
+/// Administration 14.1.0, "About route domain IDs", read 2026-12-21). Bounded, so no paste can
+/// make one long.
+fn is_route_domain_id(text: &str) -> bool {
+    (1..=5).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `A.B.C.D%ID`, `A.B.C.D%ID/LEN` or `A.B.C.D%ID:PORT`: where the `%` is, and where the id
+/// ends. IPv4 only: F5's pages give the form for IPv4 alone, and an IPv6 `%` is also a zone.
+fn route_domain_split(text: &str) -> Option<(usize, usize)> {
+    let pct = text.find('%')?;
+    text.get(..pct)?.parse::<std::net::Ipv4Addr>().ok()?;
+    let rest = text.get(pct + 1..)?;
+    let len = rest.find(['/', ':']).unwrap_or(rest.len());
+    let id = rest.get(..len)?;
+    let after = rest.get(len..)?;
+    let tail_ok = after.is_empty()
+        || after
+            .strip_prefix('/')
+            .is_some_and(|l| (1..=2).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_digit()))
+        || after.strip_prefix(':').is_some_and(is_port);
+    (is_route_domain_id(id) && tail_ok).then_some((pct, pct + 1 + len))
+}
+
+/// A word's segments: `/Common/` left off, and `ADDR:PORT` as two. An address in a route domain
+/// (`10.1.20.11%2`) is the address (with its `/LEN`, if any), then `%` and the route domain's
+/// id as written, then any port (#445); route domain 0 is the default table, so `%0` adds nothing
+/// ("The BIG-IP system includes a default route domain with an ID of 0", the same page).
 fn segs_of(w: &Word) -> Vec<Seg> {
     if w.quoted {
         return vec![(w.text.clone(), bare(w.span))];
@@ -602,18 +630,35 @@ fn segs_of(w: &Word) -> Vec<Seg> {
         start: start + from as u32,
         end: start + to as u32,
     };
+    let piece = |from: usize, to: usize| {
+        (
+            text.get(from..to).unwrap_or_default().to_owned(),
+            bare(at_span(from, to)),
+        )
+    };
+    if let Some((pct, id_end)) = route_domain_split(text) {
+        let id = text.get(pct + 1..id_end).unwrap_or_default();
+        let mut out = Vec::new();
+        match text.get(id_end..) {
+            Some(len) if len.starts_with('/') => {
+                // The address and its length are one value: its span runs over the id.
+                let addr = format!("{}{len}", text.get(..pct).unwrap_or_default());
+                out.push((addr, bare(at_span(0, text.len()))));
+            }
+            _ => out.push(piece(0, pct)),
+        }
+        if id.bytes().any(|b| b != b'0') {
+            out.push(piece(pct, pct + 1));
+            out.push(piece(pct + 1, id_end));
+        }
+        if text.get(id_end..).is_some_and(|p| p.starts_with(':')) {
+            out.push(piece(id_end + 1, text.len()));
+        }
+        return out;
+    }
     match port_split(text) {
-        Some(at) => vec![
-            (
-                text.get(..at).unwrap_or_default().to_owned(),
-                bare(at_span(0, at)),
-            ),
-            (
-                text.get(at + 1..).unwrap_or_default().to_owned(),
-                bare(at_span(at + 1, text.len())),
-            ),
-        ],
-        None => vec![(text.to_owned(), bare(at_span(0, text.len())))],
+        Some(at) => vec![piece(0, at), piece(at + 1, text.len())],
+        None => vec![piece(0, text.len())],
     }
 }
 
@@ -725,6 +770,10 @@ fn scan(quoted: bool, text: &str) -> Scan {
 /// rules, conditions and values), so 32 leaves room for deeper real ones, which no real config
 /// shared with this project could confirm: past it, a block fails closed, not open.
 const MAX_BLOCK_DEPTH: usize = 32;
+
+/// The longest word the allowlist keeps (#539's check: a 100,000-character name). BIG-IP's own
+/// limit on an object name was not established; 255 bytes is the cap the check asked for.
+const MAX_NAME: usize = 255;
 
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
@@ -886,6 +935,45 @@ fn allowlist(
         if !members {
             continue;
         }
+        // #539's check: a route domain's id, and the id after an address's `%`, only as a
+        // number; and a `%` only joined to its address (`10.1.20.2%2/24`), never a word apart.
+        let tok = |name: &str| {
+            entry
+                .capture_pos(name)
+                .and_then(|pos| stmt.tokens.get(pos))
+                .map(|t| (t.span, frame::slice(capture, t.span)))
+        };
+        let numbered = ["$id", "$rd", "id", "rd"]
+            .iter()
+            .all(|n| tok(n).is_none_or(|(_, t)| t.parse::<u16>().is_ok()));
+        if !numbered {
+            continue;
+        }
+        let pct = entry
+            .path
+            .iter()
+            .position(|seg| matches!(seg, crate::dict::PathSeg::Literal(l) if l == "%"));
+        if let Some(at) = pct {
+            let span = |i: usize| stmt.tokens.get(i).map(|t| t.span);
+            let joined = match (at.checked_sub(1).and_then(span), span(at), span(at + 1)) {
+                (Some(a), Some(p), Some(r)) => {
+                    let from = a.start.min(p.start).min(r.start);
+                    let to = a.end.max(p.end).max(r.end);
+                    !frame::slice(
+                        capture,
+                        ByteSpan {
+                            start: from,
+                            end: to,
+                        },
+                    )
+                    .contains(char::is_whitespace)
+                }
+                _ => false,
+            };
+            if !joined {
+                continue;
+            }
+        }
         // Nor a quoted word, nor one that runs over a line break: a quoted word is free text, and
         // one whose quote does not close where it opened holds text the checks never see whole.
         // An object whose name is quoted is lost whole by this (#524's ninth round).
@@ -893,6 +981,7 @@ fn allowlist(
         let whole = stmt.tokens.iter().take(m.consumed).all(|t| {
             let text = frame::slice(capture, t.span);
             t.kind != crate::lex::TokenKind::Quoted
+                && text.len() <= MAX_NAME
                 && !text.contains(['\n', '\r', '"'])
                 && !quote_at(t.span.end)
                 && !t.span.start.checked_sub(1).is_some_and(quote_at)
@@ -937,6 +1026,38 @@ fn allowlist(
         }
         keep.insert(at);
     }
+    // A `%ID` is kept only when a kept `net route-domain NAME { id ID }` defines that id: the
+    // instance then has the block's name, and no word from anywhere else names a table.
+    let entry_of = |at: &usize| {
+        matches
+            .get(*at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+    };
+    let token_of = |at: &usize, name: &str| {
+        let entry = entry_of(at)?;
+        let pos = entry.capture_pos(name)?;
+        out.stmts
+            .get(*at)
+            .and_then(|st| st.tokens.get(pos))
+            .map(|t| frame::slice(capture, t.span).to_owned())
+    };
+    let defined: BTreeSet<String> = keep
+        .iter()
+        .filter(|at| entry_of(at).is_some_and(|e| e.id == "bigip/route-domain.id"))
+        .filter_map(|at| token_of(at, "$id").or_else(|| token_of(at, "id")))
+        .collect();
+    keep.retain(|at| {
+        let in_domain = entry_of(at).is_some_and(|e| {
+            e.path
+                .iter()
+                .any(|seg| matches!(seg, crate::dict::PathSeg::Literal(l) if l == "%"))
+        });
+        !in_domain
+            || token_of(at, "$rd")
+                .or_else(|| token_of(at, "rd"))
+                .is_some_and(|id| defined.contains(&id))
+    });
     // Bound together, a statement that asserts what an earlier one already did with another value
     // (a second `hostname`, a second `tag`) is diagnosed, and the first value stands: the later
     // one is not kept, since nothing of the design reads it (#524's ninth round).
