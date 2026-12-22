@@ -62,7 +62,34 @@ The F5-3 trace runs on what this reads: a trace to a pasted virtual address list
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
 (no port is tied to hardware). `crates/fathom-wasm/tests/trace.rs` holds it.
 
-## What is not read (each line stays on the residue list, or is destroyed)
+## Only what is read is kept (#524, eighth round, 2026-12-22)
+
+The gate is an allowlist (the director's call after eight rounds of finding secrets). A statement is
+kept only when a dictionary entry that names no secret reads it, it binds with every value read as
+its type (an address, a name, a number, an enum), and neither generic credential check fires on its
+words. The words it was read from stay, with the spaces, braces and quotes around them, the
+`/Common/` before a name and the `:` between an address and its port. Every other byte is destroyed,
+and a line with nothing kept is not given the sweep's shape sketch, which keeps two words. `tests/bigip_generated.rs` checks that every word left
+after the gate came from a kept statement, and `RESIDUAL` in `tests/bigip.rs` is 0.
+
+What the reader loses by this, against the seventh round:
+
+- **Unread objects whole**, names included: monitors, profiles, policies, iRules, data-groups, iApps,
+  `ltm node`, `ltm virtual-address`, traffic groups, device groups, route domains, `sys` and `auth`
+  settings other than the hostname, GTM, APM, ASM, AFM. Before, their lines were stored with the
+  values destroyed and the names kept; now nothing of them is stored but the markers.
+- **Unread keys inside read objects** (a virtual's `profiles`, `rules`, `persist`, `vlans`; a pool's
+  `monitor` and `load-balancing-mode`; a member's `session` and `state`), and the tail of a statement
+  that says more than its entry reads.
+- **A `description`** that either credential check fires on. Others are kept.
+- **Comments and prompt lines**, always.
+- **Everything after a state the scan cannot be certain of**, to the end of the paste (before: to
+  the end of the object). A quote that never closes loses the rest of the paste.
+
+The gate change shared by every platform: overlapping edits now fold into one, where before the
+second was dropped and the bytes past the first one's end stayed in clear.
+
+## What is not read (each line is destroyed)
 
 - **Route domains** (`10.1.20.11%2`): an address with `%` is not split or read (#445).
 - **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).

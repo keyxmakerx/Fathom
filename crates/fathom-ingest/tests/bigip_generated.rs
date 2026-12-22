@@ -11,6 +11,7 @@
 //! a password field takes, never a quote, a brace, a backslash or a space (a bare value cannot
 //! hold one, and a quoted one is what the prose around it already exercises).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use fathom_ingest::bigip::ingest_bigip;
@@ -188,7 +189,7 @@ fn object(rng: &mut Rng, s: &str) -> String {
         ("ltm monitor http", &[], "recv-disable", Free),
         ("ltm monitor radius", &[], "secret", Word),
         ("ltm monitor external", &[], "args", Free),
-        ("ltm monitor external", &[], "user-defined TOKEN", Free),
+        ("ltm monitor external", &[], "user-defined HDR1", Free),
         ("ltm data-group internal", &["records", "k1"], "data", Free),
         ("ltm profile client-ssl", &[], "passphrase", Word),
         (
@@ -307,19 +308,34 @@ fn wrap(text: &str, width: usize) -> String {
 
 /// A paste: objects, now and then after a prompt or a header, around one with a planted secret;
 /// now and then typed at a prompt, wrapped by a terminal, indented with tabs or ended with CRLF.
-fn paste(rng: &mut Rng, s: &str) -> String {
+/// With it, every word of the objects the reader understands (a pool with its members, a VLAN
+/// with its tag): only these may survive the gate (#524's eighth round).
+fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
     let mut out = String::new();
+    let mut allowed: BTreeSet<String> = BTreeSet::new();
     if rng.chance(2) {
         out += "#TMSH-VERSION: 17.1.0\n";
     }
     let before = rng.below(3);
     let after = rng.below(3);
-    let filler = |rng: &mut Rng| -> String {
-        let mut t = format!("ltm pool /Common/p{} {{\n", rng.below(100));
-        if rng.chance(6) {
-            t += &noise(rng, "    ");
+    let mut filler = |rng: &mut Rng| -> String {
+        let n = rng.below(100);
+        if rng.chance(5) {
+            let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
+            allowed.extend(t.split_whitespace().map(str::to_owned));
+            return t;
         }
-        t + "}\n"
+        let addr = format!("10.1.{n}.{}", 1 + rng.below(250));
+        let known = format!(
+            "ltm pool /Common/p{n} {{\n    members {{\n        {addr}:80 {{\n            address {addr}\n        }}\n    }}\n}}\n"
+        );
+        allowed.extend(known.split_whitespace().map(str::to_owned));
+        // The same pool with a description, which is not a key the reader keeps for a pool.
+        if rng.chance(6) {
+            let (head, rest) = known.split_once('\n').unwrap_or_default();
+            return format!("{head}\n{}{rest}", noise(rng, "    "));
+        }
+        known
     };
     const PROMPT: &str = "root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# ";
     for _ in 0..before {
@@ -339,6 +355,7 @@ fn paste(rng: &mut Rng, s: &str) -> String {
     for _ in 0..after {
         out += &filler(rng);
     }
+
     if rng.chance(2) {
         out = out.replace("    ", "\t");
     }
@@ -348,7 +365,32 @@ fn paste(rng: &mut Rng, s: &str) -> String {
     if rng.chance(2) {
         out = out.replace('\n', "\r\n");
     }
-    out
+    (out, allowed)
+}
+
+/// The stored words that are not a marker, a brace or a quote, nor a word of an object the
+/// reader understands: each one is a byte kept that no allowlisted key holds.
+fn strays(stored: &str, allowed: &BTreeSet<String>) -> Vec<String> {
+    // Markers: `<REDACTED:…>` and the sweep's sketches (`<word>`, `<quoted:12>`).
+    let mut plain = String::with_capacity(stored.len());
+    let mut inside = false;
+    for c in stored.chars() {
+        match c {
+            '<' => inside = true,
+            '>' if inside => {
+                inside = false;
+                plain.push(' ');
+            }
+            _ if inside => {}
+            _ => plain.push(c),
+        }
+    }
+    plain
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| matches!(c, '{' | '}' | '"')))
+        .filter(|w| !allowed.contains(*w))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether any piece of the secret is in the stored text: its marked head, its marked tail, or
@@ -370,11 +412,14 @@ fn run(dict: &Dictionary, seeds: impl Iterator<Item = u64>) -> Vec<String> {
     for seed in seeds {
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let s = secret(&mut rng);
-        let text = paste(&mut rng, &s);
+        let (text, allowed) = paste(&mut rng, &s);
         let out = ingest_bigip(text.as_bytes(), dict).expect("within the caps");
         let stored = out.capture.text();
-        if kept(stored, &s) {
-            leaks.push(format!("seed {seed}, secret {s}\n{text}---\n{stored}"));
+        let stray = strays(stored, &allowed);
+        if kept(stored, &s) || !stray.is_empty() {
+            leaks.push(format!(
+                "seed {seed}, secret {s}, kept outside the allowlist: {stray:?}\n{text}---\n{stored}"
+            ));
             if leaks.len() >= 5 {
                 break;
             }

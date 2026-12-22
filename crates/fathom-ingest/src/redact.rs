@@ -1141,10 +1141,13 @@ pub(crate) fn gate_with_decoded(
     // several statements sharing their head tokens, so the same position can
     // be proposed twice; the first proposal stands.
     edits.sort_by_key(|e| (e.start, e.end));
-    edits.dedup_by_key(|e| e.start);
     let mut kept: Vec<Edit> = Vec::new();
     for edit in edits {
-        if kept.last().map(|k| k.end > edit.start).unwrap_or(false) {
+        // An edit that overlaps the one before is folded into it: its bytes past that one's end
+        // are destroyed too, under the first edit's marker. Dropping it whole (the rule before
+        // #524's eighth round) left those bytes in clear.
+        if let Some(last) = kept.last_mut().filter(|k| k.end > edit.start) {
+            last.end = last.end.max(edit.end);
             continue;
         }
         kept.push(edit);

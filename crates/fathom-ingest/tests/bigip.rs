@@ -508,12 +508,10 @@ net vlan /Common/v20 {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    // `API_TOKEN` is a name too, but its word names a secret, so the shared sweep takes it.
+    // #524's eighth round: none of these objects is one the reader understands, so each is
+    // destroyed whole, its names with it.
     for name in ["pool__pw", "pool__note", "alice"] {
-        assert!(
-            text.contains(name),
-            "the name `{name}` was not kept\n{text}"
-        );
+        assert!(!text.contains(name), "the name `{name}` was kept\n{text}");
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
 }
@@ -606,7 +604,9 @@ net vlan /Common/v20 {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+    // The first monitor's body holds `\"`, so nothing after it is read, the VLAN included
+    // (#524's eighth round).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 0);
 }
 
 /// R3: with its indentation lost, `net {` inside a data-group's records is a record's name,
@@ -636,7 +636,8 @@ fn an_object_line_inside_a_secret_quote_does_not_end_it() {
 /// in plain words is not a credential.
 #[test]
 fn an_escaped_quote_does_not_hide_a_credential_and_basic_alone_is_kept() {
-    let paste = "net vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\n";
+    // The plain one first: after the line holding `\"` nothing more is read (#524's eighth round).
+    let paste = "net vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\nnet vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\n";
     let text = read(paste).capture.text().to_owned();
     assert!(!text.contains("YWRtaW46UzNjcjN0"), "{text}");
     assert!(text.contains("Basic connectivity to core"), "{text}");
@@ -730,17 +731,16 @@ ltm policy /Common/p_flat { rules { r1 { actions { 0 { http-reply redirect locat
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    // A one-line policy is long enough to have been wrapped, so the reader destroys it whole, as it
-    // does every long line that holds a credential; the nested one keeps its names.
-    for kept in [
+    // #524's eighth round: a policy is not an object the reader understands, so both are
+    // destroyed whole, their names and keys with them.
+    for gone in [
         "location",
         "message",
         "expression",
         "query-string",
-        "values",
         "p_nested",
     ] {
-        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+        assert!(!text.contains(gone), "`{gone}` was kept\n{text}");
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
 }
@@ -851,7 +851,9 @@ net vlan /Common/v20 {
     for k in ["Pt4h", "Dm5n", "Ky6p", "Hunter22"] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    assert_eq!(names(&out, NodeKind::Vlan).len(), 1, "{text}");
+    // The `\"` in the last action leaves the quote state uncertain, so the VLAN after it is not
+    // read (#524's eighth round).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 0, "{text}");
 }
 
 /// #524's security round, 2: Basic credentials anywhere in a quoted value: every occurrence,
@@ -871,9 +873,10 @@ fn every_basic_credential_in_a_quoted_value_is_destroyed() {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    // v40's description holds `\"`, so from that line to the next module line everything is
-    // destroyed and the VLAN is not read (#524's fourth round, R4-2, the cost it accepts).
-    assert_eq!(names(&out, NodeKind::Vlan).len(), 3, "{text}");
+    // v40's description holds `\"`, so from that line to the end of the paste everything is
+    // destroyed and neither v40 nor v50 is read (#524's eighth round: after a state that is not
+    // certain, nothing more is read).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 2, "{text}");
 }
 
 /// #524's second round, R2-1 and R2-2: a module line inside a multi-line quoted value is part of
@@ -916,7 +919,7 @@ fn a_module_line_in_a_quote_and_a_closing_backslash_do_not_hide_what_follows() {
 /// escaped quote does not close a value that runs on (c). The clean object after each survives.
 /// Every case was read in clear at c826a85d, and the fourth round's at 7f1dd192.
 #[test]
-fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
+fn quotes_that_cannot_be_settled_fail_closed_to_the_end_of_the_paste() {
     let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
     for (paste, secret) in [
         (
@@ -971,9 +974,9 @@ fn quotes_that_cannot_be_settled_fail_closed_to_the_close_of_their_object() {
     ] {
         let text = read(&format!("{paste}{clean}")).capture.text().to_owned();
         assert!(!text.contains(secret), "`{secret}` survives\n{text}");
-        for kept in ["/Common/clean", "interval 7"] {
-            assert!(text.contains(kept), "`{kept}` was lost\n{text}");
-        }
+        // #524's eighth round: after a state that is not certain nothing more is read, so the
+        // object after it is destroyed too.
+        assert!(!text.contains("/Common/clean"), "the object after was read\n{text}");
     }
 }
 
@@ -1046,21 +1049,19 @@ fn module_lines_in_a_quote_never_end_an_unsettled_stretch() {
                     } else if leaked {
                         residual += 1;
                     }
-                    if plain {
-                        for kept in ["/Common/clean", "interval 7"] {
-                            assert!(
-                                text.contains(kept),
-                                "`{kept}` was lost\n{paste}\n---\n{text}"
-                            );
-                        }
-                    }
+                    // #524's eighth round: nothing after the stretch is read, the clean object
+                    // included.
+                    assert!(
+                        !text.contains("/Common/clean"),
+                        "the object after was read\n{paste}\n---\n{text}"
+                    );
                 }
             }
         }
     }
     assert_eq!(read_count, 6_272);
     eprintln!("residual: {residual} of 1,120 pastes opened on `\\\"` with a lone `}}` inside");
-    assert!(residual <= RESIDUAL, "the residual grew to {residual}");
+    assert_eq!(residual, RESIDUAL, "the residual moved to {residual}");
 }
 
 /// #524's last check: a quote opened plainly is tracked through every line, a lone `}` read
@@ -1207,8 +1208,10 @@ fn a_mid_word_quote_outside_a_stretch_holds_it_too() {
 }
 
 /// What the heuristic for a quote opened on a line holding `\"` reads in clear: 150 of the
-/// 1,120 such pastes, read off the run at 0c18fea8's re-check fix (2026-12-21). It may only shrink.
-const RESIDUAL: usize = 150;
+/// 1,120 such pastes at 0c18fea8's re-check fix (2026-12-21), and none since #524's eighth round,
+/// which reads nothing after a state that is not certain and keeps only what the allowlist
+/// understands (read off the run, 2026-12-22). It may only shrink.
+const RESIDUAL: usize = 0;
 
 /// #524's fifth security round (2026-12-21), each repro as the round wrote it: S is destroyed.
 #[test]
@@ -1358,6 +1361,66 @@ fn the_seventh_rounds_repros_are_destroyed() {
             .any(|p| text.contains(p))
         {
             kept.push(format!("{}\n{}", file.display(), out.capture.text()));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
+
+/// #524's eighth round, and the allowlist it brought: each case the checker read in clear at
+/// a69817d7, and the shapes behind them. The reader now keeps only statements it understands,
+/// so none of these objects keeps a byte.
+#[test]
+fn the_eighth_rounds_repros_are_destroyed() {
+    let s = "Sq7kHunter22Zp4w";
+    let to80 = |head: &str| format!("{head}{}", "n".repeat(80 - head.len()));
+    let cases = [
+        // 1. A wrap before a space: the rest is indented by one.
+        format!(
+            "{}\n {s}\n}}\n",
+            to80("ltm monitor external /Common/m {\n    user-defined ")
+                .split_once('\n')
+                .map(|(a, b)| format!("{a}\n{b}"))
+                .unwrap_or_default()
+        ),
+        format!(
+            "{} {{ records\n {{ k1 {{ data \"{s}\" }} }} }}\n",
+            to80("ltm data-group internal /Common/")
+        ),
+        format!(
+            "{}\n {{\n args {s}\n}}\n",
+            to80("ltm monitor external /Common/")
+        ),
+        // 2. A prompt's words or a comment's in wrapped text.
+        format!(
+            "ltm monitor external /Common/m {{\n    description x\n (tmos)#\n    args {s}\n}}\n"
+        ),
+        format!(
+            "ltm monitor external /Common/m {{\n    description x\n [rack] #4\n    args {s}\n}}\n"
+        ),
+        // 3. A shell prompt and a backslash continuation.
+        format!("[root@b:Active] config # tmsh modify auth user bob password \\\n{s}\n"),
+        // 4. A typed command with no prompt.
+        format!("modify ltm monitor external m args {s}\n"),
+        format!("create ltm monitor http m send \"X-Api-Key: {s}\"\n"),
+        // 5. A paste that starts inside an object.
+        format!("\"\n user-defined HDR1 {s}\n}}\n"),
+        // 6. A comment at the top level.
+        format!("# user-defined HDR1 {s}\n"),
+    ];
+    let mut kept = Vec::new();
+    for paste in &cases {
+        let out = read(paste);
+        let text: String = out
+            .capture
+            .text()
+            .chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect();
+        if ["Sq7kHunt", "Hunter22", "er22Zp4w"]
+            .iter()
+            .any(|p| text.contains(p))
+        {
+            kept.push(format!("{paste}\n---\n{}", out.capture.text()));
         }
     }
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
