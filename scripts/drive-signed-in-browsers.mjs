@@ -162,7 +162,7 @@ async function signInThroughTheDoor(page, { address, password, code }) {
 /** Opens the account menu and the credential screen, where "Signed-in
  * browsers" lives. */
 async function openAccountScreen(page) {
-  await page.click('[aria-label="Account menu"]');
+  await page.click('[aria-label$="ccount menu"]');
   await page.click('text=Your account');
   await page.waitForSelector('.account__sessions, .signin__heading:has-text("Signed-in browsers")', {
     timeout: 20000,
@@ -306,7 +306,7 @@ async function main() {
   await shot(pageA, 'one-browser-remains');
 
   // ---- 5. browser B's next authenticated action lands it at the door -----
-  await pageB.click('[aria-label="Account menu"]');
+  await pageB.click('[aria-label$="ccount menu"]');
   await pageB.click('text=Your account');
   await pageB.waitForSelector('#signin-password', { timeout: 20000 });
   const notice = ((await pageB.locator('.signin__notice').textContent()) ?? '').trim();
