@@ -76,7 +76,12 @@ pool and walks to it out of the self IP on the member's subnet, stopping where t
 The gate is an allowlist (the director's call after eight rounds of finding secrets). A statement is
 kept only when a dictionary entry that names no secret reads it, it binds with every value read as
 its type (an address, a name, a number, an enum), and neither generic credential check fires on its
-words. The words it was read from stay, with the spaces, braces and quotes around them, the
+words. Since #540's final check (2026-12-22) the rule is also the other way round: a statement is
+kept only when the binder used it, bound with every statement an entry reads, kept or not. It must
+have made a node, given its node a field it did not have, or made an edge (written, kept pending,
+or past a bound between nodes the paste makes). A line that repeats or contradicts an earlier one,
+asks for an edge to a name past a bound, or reads a key that binds nothing
+(`traffic-group traffic-group-local-only`, a virtual's `mask`) is destroyed whole. The words it was read from stay, with the spaces, braces and quotes around them, the
 `/Common/` before a name and the `:` between an address and its port. Every other byte is destroyed,
 and a line with nothing kept is not given the sweep's shape sketch, which keeps two words. `tests/bigip_generated.rs` checks that every word left
 after the gate came from a kept statement, and `RESIDUAL` in `tests/bigip.rs` is 0.
@@ -101,8 +106,12 @@ What the reader loses by this, against the seventh round:
 - **A quoted word, or one that runs over a line break**, anywhere. An object whose name is
   quoted is lost whole. (Whether tmsh ever quotes a name the reader reads was not established:
   the synthetic sample quotes none.)
-- **A second value for what an earlier line set** (a second `hostname` or `tag`): the first
-  stands and the later line is destroyed.
+- **A key that takes one value, said again on a later line of the same object** (a second
+  `hostname`, `tag`, `traffic-group` or `vlan` on one self), whatever the first line said: nothing,
+  `""`, a quoted or non-ASCII name, `{ }`, or the device's own `traffic-group-local-only`. The
+  first stands if it was read; the later lines are destroyed (#540's final check: a first line
+  that bound nothing let the second count as the first). tmsh prints each such key once per
+  object.
 - **Everything after an object that opens while a block is still open** (`ltm profile http p {`
   then `net vlan v {`, or `sys global-settings {`: a module word and one more before the `{`):
   the paste was cut, or the object is inside the other; either way nothing more is read.
@@ -126,7 +135,8 @@ What the reader loses by this, against the seventh round:
   about 6 s for a real-shaped paste of 240,000 lines. That cost predates #540; #551 tracks it.
   One self IP of 240,000 `traffic-group` lines, each naming a group the paste never defines, took
   435 s in #540's final check, because each line was compared with every earlier one; it is
-  compared with the same group alone now, and takes about 11 s (2026-12-22).
+  compared with the same group alone now, and takes 11 to 23 s in release builds (11 s in this
+  repository's container, 23 s on the director's, 2026-12-22).
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still

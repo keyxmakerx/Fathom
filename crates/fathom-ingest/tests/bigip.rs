@@ -571,8 +571,8 @@ fn a_traffic_group_is_a_redundancy_group_and_a_floating_self_ip_floats_in_it() {
 }
 
 /// The security round on #540: under traffic-group-local-only, whose lines bind no field, a value
-/// was a bare capture kept as a name. `unit-id` is kept only as a number and
-/// `auto-failback-enabled` only as `enabled` or `disabled`.
+/// was a bare capture kept as a name. Since #540's final check a line is kept only when the
+/// binder used it, so these lines, which nothing reads, are destroyed whatever they say.
 #[test]
 fn local_only_values_are_kept_only_in_their_types() {
     let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id S3cretPw99\n    auto-failback-enabled S3cretPw99\n}\n");
@@ -580,16 +580,16 @@ fn local_only_values_are_kept_only_in_their_types() {
     let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id 0\n    auto-failback-enabled disabled\n}\n");
     let text = out.capture.text();
     assert!(
-        text.contains("unit-id 0") && text.contains("auto-failback-enabled disabled"),
+        !text.contains("unit-id 0") && !text.contains("auto-failback-enabled disabled"),
         "{text}"
     );
     assert!(names(&out, NodeKind::RedundancyGroup).is_empty());
 }
 
 /// The security round on #540: a self IP that names two traffic groups gave its unit two
-/// `FloatsIn` edges, where the schema allows one. The first stands; as for a VLAN's later self
-/// IPs, only the edge past the bound is not written, and a line naming a group the paste defines
-/// stays. One naming a group the paste never defines is destroyed: it names nothing read.
+/// `FloatsIn` edges, where the schema allows one. The first stands. Since #540's final check a
+/// key that takes one value, said again on a later line of the same object, is destroyed
+/// whatever it names: tmsh prints a self IP's traffic group once.
 #[test]
 fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\ncm traffic-group /Common/traffic-group-2 {\n    unit-id 2\n}\nnet self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group /Common/traffic-group-1\n    traffic-group /Common/traffic-group-2\n}\n");
@@ -608,17 +608,17 @@ fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
         text.contains("traffic-group /Common/traffic-group-1\n"),
         "{text}"
     );
-    assert!(
-        text.contains("traffic-group /Common/traffic-group-2\n"),
-        "{text}"
-    );
-    // Whichever order: an undefined group's edge does not count against the bound, so a defined
-    // one after it still floats the unit.
+    assert!(!text.contains("traffic-group-2\n"), "{text}");
+    // Whichever order: the undefined name is not kept, and the defined one, said second, is not
+    // read either. The unit floats in no group rather than in one a hand-edited paste may have
+    // put there.
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group S3cretPw99\n    traffic-group /Common/traffic-group-1\n}\n");
     assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
-    let unit = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
-    let first = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
-    assert!(edge(&out, EdgeKind::FloatsIn, unit, first));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::FloatsIn));
     // Nor with more after the name, which its entry does not read: the whole line is destroyed,
     // the name too.
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group traffic-group-1\n    traffic-group S3cretPw99 x\n}\n");
@@ -660,6 +660,58 @@ fn a_repeated_self_block_keeps_no_second_traffic_group() {
         let text = out.capture.text();
         assert!(text.contains("traffic-group /Common/tg19"), "{text}");
     }
+}
+
+/// #540's final check: three second lines kept a secret on main, before and after #557. A line is
+/// kept now only when the binder used it, and a key that takes one value, said again on a later
+/// line of the same object, is destroyed whatever the first line said.
+#[test]
+fn the_final_checks_second_lines_are_destroyed() {
+    let secret = "Pw9Z.k2vXq7";
+    let defined = "net vlan /Common/v1 {\n    tag 10\n}\n";
+    let mut pastes: Vec<String> = Vec::new();
+    // 1. A second `vlan` on one self: the first defined or not, in one block or the block again.
+    for vlans in [defined, ""] {
+        pastes.push(format!(
+            "{vlans}net self /Common/s1 {{\n    address 10.0.0.2/24\n    vlan /Common/v1\n    vlan {secret}\n}}\n"
+        ));
+        pastes.push(format!(
+            "{vlans}net self /Common/s1 {{\n    address 10.0.0.2/24\n    vlan /Common/v1\n}}\nnet self /Common/s1 {{\n    vlan {secret}\n}}\n"
+        ));
+    }
+    // 2. A first traffic group that claims no edge: the device's default, a quoted name with a
+    //    space, an empty one, a block, a name outside ASCII, and no value at all.
+    for first in [
+        "traffic-group-local-only",
+        "\"my group\"",
+        "\"\"",
+        "{ }",
+        "tg-é",
+        "",
+    ] {
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {first}\n    traffic-group {secret}\n}}\n"
+        ));
+    }
+    // 3. A quoted hostname, then another: the second contradicts the first.
+    for first in ["\"a.b\"", "\"\"", ""] {
+        pastes.push(format!(
+            "sys global-settings {{\n    hostname {first}\n    hostname {secret}\n}}\n"
+        ));
+    }
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, secret), "{paste}---\n{}", out.capture.text());
+    }
+    // What a device prints is still read: one VLAN and one traffic group per self.
+    let out = read(&format!(
+        "{defined}cm traffic-group /Common/tg1 {{\n    unit-id 1\n}}\nnet self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group /Common/tg1\n    vlan /Common/v1\n}}\n"
+    ));
+    let text = out.capture.text();
+    assert!(
+        text.contains("vlan /Common/v1") && text.contains("traffic-group /Common/tg1"),
+        "{text}"
+    );
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
