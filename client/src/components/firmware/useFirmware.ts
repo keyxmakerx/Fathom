@@ -154,14 +154,14 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
           return { refused: firmwareRefusalWords(e) };
         }
       },
-      issueLink: async (imageId, warningsPassed = [], planId) => {
+      issueLink: async (imageId, sources, warningsPassed = [], planId) => {
         try {
           // A link is only given inside a maintenance that has been started.
           const open = await listFirmwareWindows(organisationId, designId);
           const mine = planId === undefined ? open : open.filter((w) => w.plan === planId);
           if (mine.length === 0) return { refused: planId === undefined ? 'Start a maintenance first. A firmware link only works while one is under way.' : 'Start this maintenance first. A firmware link only works while it is under way.' };
           if (mine.length > 1 || mine[0] === undefined) return { refused: 'More than one maintenance is under way. Get the link from the plan it is for.' };
-          return await issueFetchLink(organisationId, imageId, mine[0].window, warningsPassed);
+          return await issueFetchLink(organisationId, imageId, mine[0].window, sources, warningsPassed);
         } catch (e) {
           return { refused: firmwareRefusalWords(e, 'link') };
         }

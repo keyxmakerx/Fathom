@@ -733,6 +733,13 @@ async fn issue_url_with(
     extra: &str,
 ) -> (String, Vec<u8>) {
     let window = a_window(addr, person, organisation).await;
+    // A link with no list is refused, so the default is this machine's own address (the tests'
+    // devices fetch from it); a test passing its own list replaces it.
+    let extra = if extra.is_empty() {
+        "\"allowed_sources\":[\"127.0.0.1\"],"
+    } else {
+        extra
+    };
     call(
         addr,
         person,
@@ -1906,7 +1913,7 @@ async fn a_read_caller_sees_the_staged_image_and_its_real_hash_and_can_publish_n
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        format!("{{\"window\":\"{window}\"}}\n").as_bytes(),
+        format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "403", "a read caller may not publish the bytes");
@@ -3112,7 +3119,7 @@ async fn a_link_can_be_asked_for_past_warnings_and_an_unknown_warning_is_refused
         "POST",
         &path,
         format!(
-            "{{\"warnings_passed\":[\"downgrade\",\"wrong_model\"],\"window\":\"{window}\"}}\n"
+            "{{\"allowed_sources\":[\"203.0.113.9\"],\"warnings_passed\":[\"downgrade\",\"wrong_model\"],\"window\":\"{window}\"}}\n"
         )
         .as_bytes(),
     )
@@ -3172,7 +3179,7 @@ async fn a_steward_reads_the_firmware_activity_from_the_sealed_chain_and_a_reade
             "/organisations/{}/firmware/{image}/fetch-urls",
             estate.organisation
         ),
-        format!("{{\"warnings_passed\":[\"wrong_model\"],\"window\":\"{window2}\"}}\n").as_bytes(),
+        format!("{{\"allowed_sources\":[\"203.0.113.9\"],\"warnings_passed\":[\"wrong_model\"],\"window\":\"{window2}\"}}\n").as_bytes(),
     )
     .await;
     assert_eq!(status, "200");
@@ -3623,7 +3630,7 @@ async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls()
     let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
     assert!(String::from_utf8_lossy(&state).contains("\"open\":true"));
 
-    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let body = format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window}\"}}\n");
     let (status, first) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
     assert_eq!(status, "200");
     let (_, second) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
@@ -3667,7 +3674,7 @@ async fn a_fetch_url_needs_an_open_window_and_closing_it_voids_the_unused_urls()
     )
     .await
     .expect("lapse the window");
-    let body = format!("{{\"window\":\"{window}\"}}\n");
+    let body = format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window}\"}}\n");
     let (status, _) = call(addr, &estate.steward, "POST", &issue_path, body.as_bytes()).await;
     assert_eq!(status, "409", "a lapsed window issues nothing");
     let (_, state) = call(addr, &estate.steward, "GET", &status_path, b"").await;
@@ -3883,7 +3890,8 @@ async fn a_firmware_holder_of_one_folder_cannot_close_open_see_or_borrow_another
     .await;
     let window_b = json_str(&opened, "window");
     let issue = |image: &String| format!("/organisations/{org}/firmware/{image}/fetch-urls");
-    let window_body = format!("{{\"window\":\"{window_b}\"}}\n");
+    let window_body =
+        format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window_b}\"}}\n");
     let (status, link) = call(
         addr,
         &estate.steward,
@@ -3931,7 +3939,7 @@ async fn a_firmware_holder_of_one_folder_cannot_close_open_see_or_borrow_another
         "status through design A does not reveal B's window"
     );
     // Opening in A does not replace B's window.
-    let (status, _) = call(
+    let (status, own) = call(
         addr,
         &holder_a,
         "POST",
@@ -3940,6 +3948,7 @@ async fn a_firmware_holder_of_one_folder_cannot_close_open_see_or_borrow_another
     )
     .await;
     assert_eq!(status, "200", "a window of their own folder, same plan id");
+    let window_a = json_str(&own, "window");
     let su = support::superuser_client_on_test_database().await;
     let row = su
         .query_one(
@@ -3949,6 +3958,30 @@ async fn a_firmware_holder_of_one_folder_cannot_close_open_see_or_borrow_another
         .await
         .expect("row");
     assert!(row.get::<_, bool>(0), "B's window is still open");
+
+    // The holder of A can get a link for A's image inside A's own window. Without this the
+    // refusals below would prove nothing: the folder check once refused them every link (audit of
+    // #532, finding 3).
+    let own_body = format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window_a}\"}}\n");
+    let (status, mine) = call(
+        addr,
+        &holder_a,
+        "POST",
+        &issue(&image_a),
+        own_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&mine));
+    // And they cannot issue a link for B's image, even in their own window.
+    let (status, _) = call(
+        addr,
+        &holder_a,
+        "POST",
+        &issue(&image_b),
+        own_body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "403", "another folder's image");
 
     // And an A-only holder cannot issue inside B's window.
     let (status, _) = call(
@@ -4000,7 +4033,8 @@ async fn issuing_a_url_while_done_is_pressed_never_leaves_a_live_url_on_a_closed
         )
         .await;
         let window = json_str(&opened, "window");
-        let issue_body = format!("{{\"window\":\"{window}\"}}\n");
+        let issue_body =
+            format!("{{\"allowed_sources\":[\"127.0.0.1\"],\"window\":\"{window}\"}}\n");
         let close = format!("{windows}/close");
         let (issued, closed) = tokio::join!(
             call(addr, &estate.steward, "POST", &issue, issue_body.as_bytes()),
@@ -4210,5 +4244,87 @@ async fn a_firmware_holder_opening_windows_over_and_over_cannot_crowd_out_the_st
     assert!(
         text.matches("firmware_window_").count() <= 50,
         "window entries keep to their own limit"
+    );
+}
+
+#[tokio::test]
+async fn a_link_needs_a_list_no_range_is_everyone_and_a_refused_fetch_is_logged_with_its_reason() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        org,
+        scope,
+        "a.tgz",
+        &an_image(20_000),
+    )
+    .await;
+    let window = a_window(addr, &estate.steward, org).await;
+    let path = format!("/organisations/{org}/firmware/{image}/fetch-urls");
+    let post = |extra: &str| {
+        let body = format!("{{{extra}\"window\":\"{window}\"}}\n");
+        let path = path.clone();
+        let steward = &estate.steward;
+        async move { call(addr, steward, "POST", &path, body.as_bytes()).await }
+    };
+    for (what, extra) in [
+        ("no list", ""),
+        ("an empty list", "\"allowed_sources\":[],"),
+        ("0.0.0.0/0", "\"allowed_sources\":[\"0.0.0.0/0\"],"),
+        (
+            "two halves",
+            "\"allowed_sources\":[\"0.0.0.0/1\",\"128.0.0.0/1\"],",
+        ),
+        ("a /15", "\"allowed_sources\":[\"10.0.0.0/15\"],"),
+        ("an IPv6 /47", "\"allowed_sources\":[\"2001:db8::/47\"],"),
+        ("a mapped range", "\"allowed_sources\":[\"::ffff:0:0/96\"],"),
+    ] {
+        let (status, _) = post(extra).await;
+        assert_eq!(status, "400", "{what}");
+    }
+    for (what, extra) in [
+        ("a /16", "\"allowed_sources\":[\"10.0.0.0/16\"],"),
+        ("an IPv6 /48", "\"allowed_sources\":[\"2001:db8:1::/48\"],"),
+    ] {
+        let (status, _) = post(extra).await;
+        assert_eq!(status, "200", "{what}");
+    }
+
+    // A fetch from another address is the same 401 as ever, and the operator's log says why.
+    let (_, link) = post("\"allowed_sources\":[\"203.0.113.7\"],").await;
+    let fetch = fetch_path_of(&link);
+    let token_id = json_str(&link, "fetch_token_id");
+    let from = [(TEST_SOURCE_HEADER, "198.51.100.9".to_string())];
+    let (status, refused) = raw_request(addr, "GET", &fetch, &from, b"").await;
+    assert_eq!(status, "401");
+    let (_, unknown) = raw_request(
+        addr,
+        "GET",
+        &format!("/firmware/fetch/{}", "ab".repeat(32)),
+        &[],
+        b"",
+    )
+    .await;
+    assert_eq!(
+        refused, unknown,
+        "the caller is told nothing that tells the causes apart"
+    );
+    let logged = logs().text();
+    let line = logged
+        .lines()
+        .find(|l| l.contains("firmware fetch refused") && l.contains(&token_id))
+        .unwrap_or_else(|| panic!("a refusal line naming the link in:\n{logged}"));
+    assert!(line.contains("198.51.100.9"), "{line}");
+    assert!(line.contains("not on the link's list"), "{line}");
+    assert!(
+        !logged.contains(fetch.rsplit('/').next().unwrap()),
+        "the token is never logged"
     );
 }

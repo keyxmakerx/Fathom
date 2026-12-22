@@ -174,8 +174,8 @@ export interface PlansController {
   firmwareWindowTick: number;
   /** Why Start, Done or call-off could not open or close the window, said in words; null when nothing is refused. */
   firmwareWindowNote: string | null;
-  /** Clears or sets that note (the window line's own buttons use it). */
-  setFirmwareWindowNote(note: string | null): void;
+  /** Sets that note for a plan (the window line's own buttons use it); dropped if that plan is no longer the one shown. */
+  setFirmwareWindowNote(planId: string, note: string | null): void;
   /** Other open work on the devices this plan could touch, at an overlapping time (sign-off r105); [] when over.
    * The engine decides it (`OP_WORK_CLASHES`), over the design as it is now. */
   clashes: WorkClash[];
@@ -666,7 +666,7 @@ export function usePlansController({
     firmwareWindow: firmwareWindow ?? null,
     firmwareWindowTick: windowTick,
     firmwareWindowNote: windowNote,
-    setFirmwareWindowNote: setWindowNote,
+    setFirmwareWindowNote: noteFor,
     clashes,
     unseen: elsewhere.unseen,
     mineFree: work.mineFree,

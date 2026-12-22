@@ -791,10 +791,9 @@ impl IntoResponse for FirmwareError {
             }
 
             Self::TokenNotFresh => {
-                // No detail, no token in the log, one message for all three causes.
-                tracing::info!(
-                    "a firmware token was refused: not issued, already spent, or expired"
-                );
+                // No detail to the caller, one message for every cause. The real cause is logged
+                // where it is known (`fetch_handler`, by link id), never here: a line here only
+                // contradicted it.
                 (StatusCode::UNAUTHORIZED, "not authenticated\n").into_response()
             }
 
@@ -1241,8 +1240,9 @@ fn parse_declaration(body: &[u8]) -> Result<Declaration, FirmwareError> {
 
 const WARNINGS_SHAPE: &str = "warnings_passed (each of downgrade, not_chosen, wrong_model at \
                               most once, sorted) and/or allowed_sources (at most 64 addresses \
-                              or ranges, such as 10.0.0.5 or 10.1.0.0/24) and window (the id \
-                              of an open firmware window, required)";
+                              or ranges, such as 10.0.0.5 or 10.1.0.0/24; none wider than /16 for IPv4 or /48 for \
+                              IPv6; required) and window (the id of an open firmware window, \
+                              required)";
 
 /// Most addresses or ranges one fetch URL may be limited to.
 pub const MAX_ALLOWED_SOURCES: usize = 64;
@@ -1752,7 +1752,6 @@ async fn issue_fetch_url_handler(
     let tenant = parse_organisation(&organisation)?;
     let image = parse_image(&image)?;
     let (warnings_passed, allowed_sources, window) = parse_issue_body(&signed.body)?;
-
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
@@ -1760,8 +1759,7 @@ async fn issue_fetch_url_handler(
     // Authorised against the image's own scope when it exists, else the
     // ORGANISATION's (`design_api`'s "absent, not forbidden" rule), so a caller
     // without `firmware` cannot learn which image ids are real.
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let row = tx
         .query_opt(
@@ -1821,6 +1819,12 @@ async fn issue_fetch_url_handler(
         Capability::Firmware,
     )
     .await?;
+    // A link with no list works from anywhere. Fathom's own page always sends one; a caller that
+    // sends none is refused rather than handed an unlimited link (audit of #532, finding 1).
+    // After the caller's authority and the window, so those refusals read as they always did.
+    if allowed_sources.is_empty() {
+        return Err(FirmwareError::Malformed(WARNINGS_SHAPE));
+    }
 
     let token = fresh_token()?;
     let token_id = FirmwareImageId::new();
@@ -1911,31 +1915,48 @@ async fn issue_fetch_url_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
-/// The image's own scope, or `None` if no such image exists in this tenant; see
-/// [`issue_fetch_url_handler`].
-async fn image_scope(
+/// Authorise against the image's own folder, or against the whole organisation when there is no
+/// such image (`design_api`'s "absent, not forbidden" rule), so a caller without `firmware` cannot
+/// learn which image ids are real.
+///
+/// **The folder is read after the tenant context is open.** Row security hides every image until
+/// it is, so looking it up first (as this once did) always found nothing and sent a holder of
+/// `firmware` on one folder to the organisation-wide check, which refused them for their own
+/// folder's images (audit of #532, 2026-12-22, finding 3).
+async fn authorise_image(
     tx: &Transaction<'_>,
+    state: &FirmwareState,
+    session: &VerifiedSession,
     tenant: OrganisationId,
     image: FirmwareImageId,
-) -> Result<Option<ScopeId>, FirmwareError> {
-    // Runs before a tenant context is open, so under `FORCE ROW LEVEL SECURITY` it
-    // always sees zero rows. That is the safe direction: `None` means "authorise
-    // against the organisation", the stricter choice.
-    let row = tx
+    needed: Capability,
+) -> Result<repo::TenantContext, FirmwareError> {
+    let ctx = sessions::open_tenant_context(tx, tenant, session).await?;
+    let scope = match tx
         .query_opt(
             "SELECT scope_id FROM firmware_images WHERE id = $1 AND organisation_id = $2",
-            &[&image.to_string(), &tenant.to_string()],
+            &[&image.to_string(), &ctx.tenant().to_string()],
         )
-        .await?;
-    match row {
-        None => Ok(None),
+        .await?
+    {
+        None => None,
         Some(row) => {
             let text: String = row.get(0);
-            Ok(Some(text.parse().map_err(|_| {
-                FirmwareError::Session(SessionError::Corrupt("image scope id"))
-            })?))
+            Some(
+                text.parse()
+                    .map_err(|_| FirmwareError::Session(SessionError::Corrupt("image scope id")))?,
+            )
         }
-    }
+    };
+    let tenant_key = keys::tenant_key(tx, &state.ring, &ctx).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    grants::authorise_account(tx, &auth, scope, needed).await?;
+    Ok(ctx)
 }
 
 // ---- 4. The device's fetch ----
@@ -1997,8 +2018,34 @@ async fn fetch_handler(
              RETURNING id, image_id, organisation_id, issued_by",
             &[&token_hash(&token).to_vec(), &source, &source_ip],
         )
-        .await?
-        .ok_or(FirmwareError::TokenNotFresh)?;
+        .await?;
+    let Some(spent) = spent else {
+        // The caller is told only "not fresh", the same for every cause. The operator is told
+        // the real one, by the link's id (never the token) and the address it came from, when
+        // the hash is one this server issued: a leaked link tried from elsewhere, or a device
+        // refused by a wrong list, is otherwise invisible (audit of #532, finding 4).
+        if let Some(row) = tx
+            .query_opt(
+                "SELECT id, redeemed_at IS NOT NULL, voided_at IS NOT NULL, expires_at <= now() \
+                 FROM firmware_fetch_tokens WHERE token_hash = $1",
+                &[&token_hash(&token).to_vec()],
+            )
+            .await?
+        {
+            let id: String = row.get(0);
+            let reason = if row.get::<_, bool>(1) {
+                "the link was already used"
+            } else if row.get::<_, bool>(2) {
+                "the link was voided when its firmware window closed"
+            } else if row.get::<_, bool>(3) {
+                "the link had expired"
+            } else {
+                "the request came from an address that is not on the link's list"
+            };
+            tracing::warn!(fetch_token_id = %id, source = %source, reason, "firmware fetch refused");
+        }
+        return Err(FirmwareError::TokenNotFresh);
+    };
     let token_id: String = spent.get(0);
     let image_text: String = spent.get(1);
     let organisation: String = spent.get(2);
@@ -2535,8 +2582,7 @@ async fn models_handler(
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     // Authorised against the image's own scope when it exists, else the
     // organisation's, as in `issue_fetch_url_handler`.
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let current: Vec<String> = tx
         .query_opt(
@@ -2888,8 +2934,7 @@ async fn retire_handler(
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let row = tx
         .query_opt(
@@ -3021,9 +3066,10 @@ fn parse_issue_body(body: &[u8]) -> Result<IssueBody, FirmwareError> {
             let mut out = items
                 .into_iter()
                 .map(|item| match item {
-                    // A /0 is "everyone", which is no limit at all: refused.
+                    // Ranges wider than /16 (IPv4) or /48 (IPv6) are no limit at all, and two halves
+                    // are everyone: refused. So is an IPv4-mapped IPv6 range, which matches nothing.
                     Json::Str(s) => crate::client_address::Cidr::parse(&s)
-                        .filter(|c| c.prefix() != 0 && !c.is_ipv4_mapped_range())
+                        .filter(|c| !c.is_too_wide() && !c.is_ipv4_mapped_range())
                         .map(|c| c.to_string())
                         .ok_or_else(bad),
                     _ => Err(bad()),

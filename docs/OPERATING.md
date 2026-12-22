@@ -968,6 +968,8 @@ then deletes the file. The record and every fetch of it stay. If the file can't 
 log says so and the image still serves nothing, but its bytes count against the totals until you
 remove the file named `<image id>.img` from the firmware volume.
 
+**One-time links and addresses.** A firmware link is limited to the addresses listed when it is made (the plan's devices' management addresses, edited by the person). The server compares the address it sees. Behind a reverse proxy without `FATHOM_TRUSTED_PROXIES`, every device arrives as the proxy: a list of the devices' addresses then refuses all of them, and a list that covers the proxy admits everyone. Name the proxy in `FATHOM_TRUSTED_PROXIES` before relying on the list. A refused fetch is logged at warn level (`firmware fetch refused`) with the link's id, the address and the reason. **Done does not stop a download already under way:** it voids links not yet used, and an image being sent finishes.
+
 ## Engines
 
 **Installing an engine changes what the redaction gate destroys in a paste.** It does not make

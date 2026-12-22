@@ -56,6 +56,15 @@ impl Cidr {
         self.prefix
     }
 
+    /// Wider than a fetch link may be limited to: IPv4 shorter than /16 or IPv6 shorter than /48.
+    /// A list that wide is no limit, and two halves (`0.0.0.0/1` and `128.0.0.0/1`) are everyone.
+    pub fn is_too_wide(&self) -> bool {
+        match self.network {
+            IpAddr::V4(_) => self.prefix < 16,
+            IpAddr::V6(_) => self.prefix < 48,
+        }
+    }
+
     /// An IPv6 range written inside the IPv4-mapped block (`::ffff:a.b.c.d/n`, n of 96 or more).
     /// A client's mapped address is read as plain IPv4 before it is compared, so such a range can
     /// never match anything; it is refused where a list is written, not accepted and dead.

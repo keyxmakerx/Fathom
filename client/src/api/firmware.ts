@@ -120,6 +120,8 @@ export interface FetchLink {
   sha256: string;
   url: string;
   expiresAtUnix: number;
+  /** The addresses it works from, as the server read them. */
+  allowedSources: string[];
   commands: FirmwareCommands | null;
 }
 
@@ -425,9 +427,9 @@ export async function listFirmwareWindows(organisationId: string, designId: stri
  * `warningsPassed` are the codes of the warnings the person was shown and went past; the server seals
  * them with the link's history entry. None sends no body, as before.
  */
-export async function issueFetchLink(organisationId: string, imageId: string, window: string, warningsPassed: readonly string[] = []): Promise<FetchLink> {
+export async function issueFetchLink(organisationId: string, imageId: string, window: string, allowedSources: readonly string[], warningsPassed: readonly string[] = []): Promise<FetchLink> {
   const path = `${base(organisationId)}/firmware/${encodeURIComponent(imageId)}/fetch-urls`;
-  const bytes = await signedFetch('POST', path, canonicalBody(warningsPassed.length === 0 ? { window } : { warnings_passed: [...new Set(warningsPassed)].sort(), window }));
+  const bytes = await signedFetch('POST', path, canonicalBody(warningsPassed.length === 0 ? { allowed_sources: [...new Set(allowedSources)].sort(), window } : { allowed_sources: [...new Set(allowedSources)].sort(), warnings_passed: [...new Set(warningsPassed)].sort(), window }));
   const o = obj(json(bytes, 'the link'), 'the link');
   return {
     imageId: strField(o, 'image_id', 'the link'),
@@ -435,6 +437,7 @@ export async function issueFetchLink(organisationId: string, imageId: string, wi
     sha256: strField(o, 'sha256', 'the link'),
     url: strField(o, 'fetch_url', 'the link'),
     expiresAtUnix: numField(o, 'fetch_url_expires_at_unix', 'the link'),
+    allowedSources: strings(o.allowed_sources),
     commands: parseCommands(o.commands),
   };
 }
