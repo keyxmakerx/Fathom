@@ -51,7 +51,7 @@
 # costs nothing extra an awk pass over the same file was not already paying
 # for.
 #
-# WHAT THIS DOES NOT DO. It does not run `npm audit`, verify licences, check
+# WHAT THIS DOES NOT DO. It does not run `npm audit` (ci.yml's next step does, for what ships), verify licences, check
 # for install scripts, or look at what a package's own dependencies pull in —
 # those are read and recorded by hand in each deps/decisions/npm/<name>.md,
 # same as ADR-0032 §5 makes them a written, dated, sourced claim rather than
