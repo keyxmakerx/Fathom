@@ -43,7 +43,7 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
         </button>
       )}
       {controller.firmwareWindowNote != null && (
-        <span className="plans-fwwin__note" role="alert" data-testid="plans-firmware-window-note">
+        <span className="plans-fwwin__note" role="status" data-testid="plans-firmware-window-note">
           {controller.firmwareWindowNote}
         </span>
       )}
