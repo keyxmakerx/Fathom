@@ -1414,3 +1414,38 @@ fn the_fifth_rounds_repros_are_destroyed() {
         out.capture.text()
     );
 }
+
+/// #524's sixth security round (2026-12-22), each repro as the round wrote it, at the lengths it
+/// named: Sq7k is destroyed. L is a line long enough to have wrapped.
+#[test]
+fn the_sixth_rounds_repros_are_destroyed() {
+    let m = "ltm monitor http m {";
+    let mut cases: Vec<String> = Vec::new();
+    for n in [79, 80, 90] {
+        let l = "x".repeat(n);
+        // 1. A quote that a line read as a possible wrapped rest closes.
+        cases.push(format!(
+            "{m}\n    password \"{l}\nend\"\n    recv \"first\nSq7k\n\"\n}}\n"
+        ));
+        // 3. A `}` inside a quoted value does not end its block.
+        cases.push(format!(
+            "{m}\n    description \"Authorization: Bearer {l}\n}}\n\"\n    recv \"Sq7k\"\n}}\n"
+        ));
+        cases.push(format!("ltm data-group internal dg {{\n    description \"Authorization: Bearer {l}\n}}\n\"\n    records {{\n        k1 {{\n            data Sq7k\n        }}\n    }}\n}}\n"));
+    }
+    // 2. Plain prose, with no secret.
+    let prose = "Restart the pool members one at a time and wait for each health check to pass before the next one";
+    cases.push(format!("{m}\n    description \"Reset steps:\n{prose}\nend\"\n    user-defined U \"first\nSq7k\n\"\n}}\n"));
+    cases.push(format!("ltm monitor external m {{\n    description \"Reset steps:\n{prose}\nend\"\n    user-defined U \"first\nSq7k\n\"\n}}\n"));
+    // 4. A prompt's words in a value are not a prompt.
+    cases.push("ltm monitor external m {\n    description (tmos)#\n    args Sq7k\n}\n".to_owned());
+    let mut kept = Vec::new();
+    for paste in &cases {
+        let out = read(paste);
+        let text = out.capture.text();
+        if text.contains("Sq7k") {
+            kept.push(format!("{paste}\n---\n{text}"));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
