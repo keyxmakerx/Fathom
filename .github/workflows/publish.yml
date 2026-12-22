@@ -79,6 +79,8 @@ permissions:
   packages: write
   id-token: write
   attestations: write
+  # Read ci.yml's run for this commit (scripts/ci/wait-for-gates.sh).
+  actions: read
 
 env:
   # Hardcoded lowercase on purpose. The repository is `keyxmakerx/Fathom` with a
@@ -162,6 +164,18 @@ jobs:
       # passed. This step creates a `docker-container` builder, which can. It is
       # needed even though the inline attestations are turned off below, because
       # `provenance: false` is itself expressed to buildx as an attestation flag.
+      # ---- every gate of ci.yml, on this commit, before anything is pushed ----
+      # The floor above is this workflow's own copy of the Rust gates. ci.yml also runs the drives, the
+      # compose stack, the reader, Termix and the estate drawing check, and `needs:` cannot reach across
+      # workflow files, so without this an image was published from a commit whose drive job was red
+      # (50410b55, 2026-12-20). Waits (fail closed) for the whole `gates` run to finish and to succeed.
+      - name: Wait for every gate of ci.yml on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: scripts/ci/wait-for-gates.sh
+
       - name: Set up buildx (the default `docker` driver cannot attest)
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
 

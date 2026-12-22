@@ -33,6 +33,12 @@ describe('Steward › Device reading (ADR-0082 §4.4)', () => {
     expect(out).toContain('Last changed');
     expect(out).not.toMatch(/data-testid="device-reading-on"[^>]*disabled/);
   });
+
+  it('says who can use a range’s login', () => {
+    const out = view({ ...base, on: true, usable: true });
+    expect(out).toContain('anyone with Draw on a design');
+    expect(out).toContain('refused when the same address is also drawn in a design they can’t open');
+  });
 });
 
 describe('ranges as typed', () => {

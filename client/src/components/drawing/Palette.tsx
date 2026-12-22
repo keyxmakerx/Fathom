@@ -39,13 +39,13 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
   const [query, setQuery] = useState('');
   const [describing, setDescribing] = useState(false);
 
-  function handleDragStart(event: DragEvent<HTMLLIElement>, item: PaletteItem) {
+  function handleDragStart(event: DragEvent<HTMLDivElement>, item: PaletteItem) {
     event.dataTransfer.effectAllowed = 'copy';
     event.dataTransfer.setData(PALETTE_DRAG_MIME, encodePaletteDrag(item));
     setDraggedUnits(item.rackUnits);
   }
 
-  function handleKeyDown(event: KeyboardEvent<HTMLLIElement>, item: PaletteItem) {
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>, item: PaletteItem) {
     if (onPick && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
       onPick(item);
@@ -95,12 +95,12 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
         onChange={(event) => setQuery(event.target.value)}
       />
       {yoursShown.length > 0 ? (
-        <ul className="drawing-palette">
-          <li className="drawing-palette__group" role="presentation">
+        <div className="drawing-palette" role="group" aria-label="Your models">
+          <div className="drawing-palette__group" role="presentation">
             Your models
-          </li>
+          </div>
           {yoursShown.map((m) => (
-            <li
+            <div
               key={m.id}
               className="drawing-palette__item drawing-palette__item--yours"
               role="button"
@@ -118,23 +118,23 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
                 <span className="drawing-palette__model">{m.name}</span>
               </div>
               <div className="drawing-palette__summary">{m.summary}</div>
-            </li>
+            </div>
           ))}
-        </ul>
+        </div>
       ) : null}
       {shown.length === 0 && yoursShown.length === 0 ? (
         <div className="drawing-palette drawing-palette--empty">Nothing matches "{query.trim()}".</div>
       ) : shown.length === 0 ? null : (
-        <ul className="drawing-palette">
+        <div className="drawing-palette" role="group" aria-label="Equipment models">
           {shown.map((item, i) => (
             <Fragment key={`${item.vendor}/${item.model}/${item.role ?? ''}`}>
               {item.group !== undefined && item.group !== shown[i - 1]?.group ? (
-                <li className="drawing-palette__group" role="presentation">
+                <div className="drawing-palette__group" role="presentation">
                   {item.group}
                   {item.group === 'Common' && <span className="drawing-palette__group-note">Named for you; choose a model or type its ports later.</span>}
-                </li>
+                </div>
               ) : null}
-              <li
+              <div
                 className={item.vendor !== '' ? 'drawing-palette__item drawing-palette__item--model' : 'drawing-palette__item'}
                 draggable
                 onDragStart={(event) => handleDragStart(event, item)}
@@ -151,10 +151,10 @@ export function Palette({ palette, onPick, yours = [], onPickYours, onDescribe }
                   <span className="drawing-palette__units">{item.rackUnits}U</span>
                 </div>
                 {item.summary !== '' && <div className="drawing-palette__summary">{item.summary}</div>}
-              </li>
+              </div>
             </Fragment>
           ))}
-        </ul>
+        </div>
       )}
       {describeButton}
     </div>

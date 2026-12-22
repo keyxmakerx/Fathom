@@ -25,7 +25,8 @@
 //!   designs the caller may open that hold an address inside what a waiting release would remove.
 //! - `POST /organisations/{organisation}/ipam/ideas/batch`, body
 //!   `{"items": [{"id", "version"}], "confirm"}`: accept several at once, all or nothing; without
-//!   `confirm` it is the preview (`ai_ipam_ideas::decide_many`).
+//!   `confirm` it is the preview (`ai_ipam_ideas::decide_many`). With `"dismiss": true` it
+//!   dismisses them instead, all or nothing (`ai_ipam_ideas::dismiss_many`).
 //!
 //! Every answer is JSON; a refusal says why in a sentence (`{"error": text}`), so the browser
 //! can show it as it is.
@@ -494,7 +495,12 @@ async fn batch_ideas_handler(
     PathExtractor(organisation): PathExtractor<String>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    let mut body = object_body(&signed.body, &["items", "confirm"])?;
+    let mut body = object_body(&signed.body, &["items", "confirm", "dismiss"])?;
+    let dismiss = match body.remove("dismiss") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => b,
+        Some(_) => return Err(SessionError::Malformed("dismiss").into()),
+    };
     let confirm = match body.remove("confirm") {
         None | Some(Json::Null) => false,
         Some(Json::Bool(b)) => b,
@@ -530,7 +536,11 @@ async fn batch_ideas_handler(
             tenant_key: &tenant_key,
             watch: &state.watch,
         };
-        crate::ai_ipam_ideas::decide_many(&tx, &auth, &items, confirm).await?
+        if dismiss {
+            crate::ai_ipam_ideas::dismiss_many(&tx, &auth, &items, confirm).await?
+        } else {
+            crate::ai_ipam_ideas::decide_many(&tx, &auth, &items, confirm).await?
+        }
     };
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(report.to_json()))

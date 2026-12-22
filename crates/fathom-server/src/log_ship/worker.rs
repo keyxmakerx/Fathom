@@ -8,6 +8,10 @@
 //! normal and say nothing; it orders entries, it is not tamper evidence (the organisation's own
 //! chain is). Past the operator's bound an entry is removed unsent and counted (`dropped`).
 //!
+//! A log server shipping was turned off for, or moved away from, is still sent the entries that
+//! waited for it, for at most [`super::LEAVING_FOR`] (`log_ship_leaving`, migration 0308). The last
+//! of them says `off` or `moved`. The settings in force go first, each pass.
+//!
 //! The HTTPS token is the sealed copy the Steward's save made, used only while the vault login it
 //! came from still lets Fathom use it at the same epoch: turning Mode B off in the vault stops it.
 
@@ -18,7 +22,7 @@ use deadpool_postgres::{Pool, Transaction};
 use fathom_canon::Json;
 use tokio::io::AsyncWriteExt;
 
-use super::{load, open, ship_key, LogShipConfig, Settings, Transport};
+use super::{load, open, ship_key, Leaving, LogShipConfig, Settings, Transport};
 use crate::invitations::InviteError;
 use crate::keys::KeyRing;
 
@@ -264,8 +268,31 @@ async fn custody(tx: &Transaction<'_>) -> Result<(), tokio_postgres::Error> {
     .map(|_| ())
 }
 
-/// Remove entries past the bound, counting them on the organisation's row.
+/// Remove entries past the bound, and log servers left past their time with what still waited for
+/// them, counting the entries on the organisation's row. A log server left stays listed until its
+/// time is up, even with nothing waiting: an act that began before the change may still commit an
+/// entry meant for it.
 async fn prune(tx: &Transaction<'_>, config: &LogShipConfig) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "WITH ended AS ( \
+             SELECT * FROM ( \
+               SELECT organisation_id, last_seq, until_at, \
+                      COALESCE(lag(last_seq) OVER \
+                        (PARTITION BY organisation_id ORDER BY last_seq), 0) AS after \
+                 FROM log_ship_leaving) l WHERE l.until_at < now()), \
+           gone AS ( \
+             DELETE FROM log_ship_spool s USING ended e \
+              WHERE s.organisation_id = e.organisation_id \
+                AND s.spool_seq > e.after AND s.spool_seq <= e.last_seq \
+             RETURNING s.organisation_id), \
+           unlisted AS ( \
+             DELETE FROM log_ship_leaving l USING ended e WHERE l.last_seq = e.last_seq), \
+           counted AS (SELECT organisation_id, count(*) AS n FROM gone GROUP BY organisation_id) \
+         UPDATE organisation_log_shipping o SET dropped = o.dropped + c.n \
+           FROM counted c WHERE o.organisation_id = c.organisation_id",
+        &[],
+    )
+    .await?;
     let age = config.max_age.as_secs() as f64;
     tx.execute(
         "WITH gone AS ( \
@@ -286,22 +313,25 @@ async fn prune(tx: &Transaction<'_>, config: &LogShipConfig) -> Result<(), tokio
     .map(|_| ())
 }
 
-/// The next batch of one organisation, opened. A row that does not open is removed and counted:
-/// left, it would stop everything behind it.
+/// The next batch of one organisation with a `spool_seq` above `after` and up to `last`, opened. A
+/// row that does not open is removed and counted: left, it would stop everything behind it.
 async fn batch(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     organisation: &str,
+    after: i64,
+    last: i64,
 ) -> Result<Vec<Ready>, String> {
     let rows = tx
         .query(
             &format!(
                 "SELECT spool_seq, body_ct, body_nonce, \
                         to_char(queued_at AT TIME ZONE 'UTC', '{TIMESTAMP_FORMAT}') \
-                   FROM log_ship_spool WHERE organisation_id = $1 \
+                   FROM log_ship_spool \
+                  WHERE organisation_id = $1 AND spool_seq > $3 AND spool_seq <= $4 \
                   ORDER BY spool_seq LIMIT $2"
             ),
-            &[&organisation, &BATCH],
+            &[&organisation, &BATCH, &after, &last],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -368,26 +398,45 @@ async fn note(
     .map(|_| ())
 }
 
-/// One organisation's next batch, sent. Read in one transaction and settled in another, so no
-/// transaction is held while the log server answers; a batch a Steward cleared meanwhile is
-/// simply gone when the second one deletes it.
+/// One organisation's next batch, sent: to the log server in force, or to `left`, one shipping no
+/// longer goes to. Read in one transaction and settled in another, so no transaction is held while
+/// the log server answers; a batch removed meanwhile is simply gone when the second one deletes it.
 async fn send_one(
     pool: &Pool,
     ring: &KeyRing,
     config: &LogShipConfig,
     fathom_key: Option<&crate::vault_fathom::FathomKey>,
     organisation: &str,
+    left: Option<&Leaving>,
 ) -> Result<usize, String> {
     let mut client = pool.get().await.map_err(|e| e.to_string())?;
     let (settings, entries, token) = {
         let tx = client.transaction().await.map_err(|e| e.to_string())?;
         custody(&tx).await.map_err(|e| e.to_string())?;
-        let settings = load(&tx, organisation).await.map_err(|e| e.to_string())?;
-        let Some(settings) = settings.filter(|s| s.on && s.pin.is_some()) else {
-            return Ok(0);
+        let (settings, after, last) = match left {
+            Some(l) => {
+                // Noted before the try, so one that stalls goes behind the others next time.
+                tx.execute(
+                    "UPDATE log_ship_leaving SET last_try_at = now() WHERE last_seq = $1",
+                    &[&l.last_seq],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                (l.settings.clone(), l.after, l.last_seq)
+            }
+            None => {
+                let settings = load(&tx, organisation).await.map_err(|e| e.to_string())?;
+                let Some(settings) = settings.filter(|s| s.on && s.pin.is_some()) else {
+                    return Ok(0);
+                };
+                let after = super::last_leaving_seq(&tx, organisation)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                (settings, after, i64::MAX)
+            }
         };
         // Each entry at no more than the level chosen now, whatever it was when it was spooled.
-        let entries: Vec<Ready> = batch(&tx, ring, organisation)
+        let entries: Vec<Ready> = batch(&tx, ring, organisation, after, last)
             .await?
             .into_iter()
             .map(|mut e| {
@@ -439,19 +488,57 @@ async fn send_one(
         .await
         .map_err(|e| e.to_string())?;
     }
-    note(&tx, organisation, &result)
-        .await
-        .map_err(|e| e.to_string())?;
+    // The page's last result is the log server in force's.
+    if left.is_none() {
+        note(&tx, organisation, &result)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
     result.map(|()| entries.len())
 }
 
+/// One batch for each log server the organisation has left, so one that is down does not hold up
+/// another.
+async fn send_left(
+    pool: &Pool,
+    ring: &KeyRing,
+    config: &LogShipConfig,
+    fathom_key: Option<&crate::vault_fathom::FathomKey>,
+    organisation: &str,
+) -> Result<usize, String> {
+    let left = {
+        let mut client = pool.get().await.map_err(|e| e.to_string())?;
+        let tx = client.transaction().await.map_err(|e| e.to_string())?;
+        custody(&tx).await.map_err(|e| e.to_string())?;
+        let left = super::leaving(&tx, organisation)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        left
+    };
+    let mut sent = 0;
+    for l in &left {
+        match send_one(pool, ring, config, fathom_key, organisation, Some(l)).await {
+            Ok(n) => sent += n,
+            Err(why) => tracing::info!(
+                organisation,
+                %why,
+                "a batch for a log server shipping has left was not sent"
+            ),
+        }
+    }
+    Ok(sent)
+}
+
 /// How long one organisation's batch may take, the log server's answer included, before the
 /// pass moves on to the next organisation; what it held waits for the next pass. A log server
-/// that accepts and then stalls holds up only its own organisation (director's check, minor).
+/// that accepts and then stalls holds up only its own organisation (director's check, minor). The
+/// log servers an organisation has left share a second budget, so they never use up the first.
 const ORGANISATION_BUDGET: Duration = Duration::from_secs(30);
 
-/// One pass: prune, then one batch for each organisation with entries waiting.
+/// One pass: prune, then one batch for each organisation with entries waiting, and one for each
+/// log server it has left.
 pub async fn tick(
     pool: &Pool,
     ring: &KeyRing,
@@ -472,16 +559,21 @@ pub async fn tick(
     };
     let mut sent = 0;
     for organisation in organisations {
-        let round = send_one(pool, ring, config, fathom_key, &organisation);
-        match tokio::time::timeout(ORGANISATION_BUDGET, round).await {
-            Ok(Ok(n)) => sent += n,
-            Ok(Err(why)) => {
-                tracing::info!(%organisation, %why, "a log shipping batch was not sent")
+        let now = send_one(pool, ring, config, fathom_key, &organisation, None);
+        let now = tokio::time::timeout(ORGANISATION_BUDGET, now).await;
+        let left = send_left(pool, ring, config, fathom_key, &organisation);
+        let left = tokio::time::timeout(ORGANISATION_BUDGET, left).await;
+        for round in [now, left] {
+            match round {
+                Ok(Ok(n)) => sent += n,
+                Ok(Err(why)) => {
+                    tracing::info!(%organisation, %why, "a log shipping batch was not sent")
+                }
+                Err(_) => tracing::info!(
+                    %organisation,
+                    "a log shipping batch took longer than its budget; it waits for the next pass"
+                ),
             }
-            Err(_) => tracing::info!(
-                %organisation,
-                "a log shipping batch took longer than its budget; it waits for the next pass"
-            ),
         }
     }
     Ok(sent)

@@ -190,6 +190,9 @@ async fn read_handler(
         };
         let tenant = auth.ctx.tenant().to_string();
         let mut known = reading::identity_at(&tx, &keys, &tenant, protocol, target.address).await?;
+        if login.is_some() {
+            reading::withhold_range_login(&tx, &auth, Some(&state.live.heads), &mut target).await?;
+        }
         // A range's login goes over SSH only to a host key a Steward confirmed.
         let by_range = login.is_some() && target.range.login == login;
         let steward =
@@ -223,10 +226,20 @@ async fn read_handler(
                 };
                 // A login the device refused waits before it is sent there again (r117, finding
                 // 10). Nothing is opened, sent or filed while it waits.
+                // Only for a login that may be used here: the wait says someone tried it.
                 if let Some(w) =
                     reading::login_waiting(&tx, &keys, &tenant, protocol, &target, &login).await?
                 {
-                    return Ok(json_response(waiting_answer(&w)));
+                    let marked = crate::vault_fathom::marked_on(
+                        &tx,
+                        &auth,
+                        &login,
+                        &target.design,
+                        &target.element,
+                    );
+                    if by_range || marked.await? {
+                        return Ok(json_response(waiting_answer(&w)));
+                    }
                 }
                 let fk = fk.as_ref().ok_or(VaultError::NoServerKey)?;
                 let (used, auth_name) =

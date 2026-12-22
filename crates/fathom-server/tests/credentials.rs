@@ -3177,3 +3177,85 @@ async fn sessions_of(client: &tokio_postgres::Client, account: &str) -> i64 {
         .expect("count sessions")
         .get(0)
 }
+
+/// **Every change to how an account signs in is mailed to its person**, in the transaction that
+/// makes it, and a first password is not (NIST SP 800-63B-4 §4.1.2.1 and §4.6).
+#[tokio::test]
+async fn each_credential_change_is_mailed_to_its_person() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = passkey_sessions(&pool, Arc::clone(&ring)).await;
+    let creds = credential_store(&pool, Arc::clone(&ring)).await;
+    let store = passkey_store(&pool, Arc::clone(&ring)).await;
+    let enrolled = an_enrolled_account(&pool, &ring, &sessions, &creds, "sam@example.org").await;
+    let address = enrolled.person.address.clone();
+    let mailed = || async {
+        fathom_server::mail::outbox::claim_due(&pool, &ring, 1000)
+            .await
+            .expect("claim")
+            .into_iter()
+            .filter(|m| m.to == address)
+            .map(|m| (m.subject, m.text))
+            .collect::<Vec<_>>()
+    };
+    let one = |mails: Vec<(String, String)>, subject: &str| {
+        assert_eq!(mails.len(), 1, "one mail, {subject}: {mails:?}");
+        assert_eq!(mails[0].0, subject);
+        for secret in [A_REAL_PASSWORD, ANOTHER_REAL_PASSWORD] {
+            assert!(!mails[0].1.contains(secret), "{}", mails[0].1);
+        }
+    };
+    one(
+        mailed().await,
+        "An authenticator app was added to your Fathom account",
+    );
+
+    let session = signed_in_with_code(&sessions, &enrolled).await;
+    let device = SoftAuthenticator::new(77, b"credential-mailed", authenticator::UV);
+    let added = add_passkey(&sessions, &store, &session, &device)
+        .await
+        .expect("a passkey is added");
+    one(mailed().await, "A passkey was added to your Fathom account");
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/passkeys/remove",
+        b"",
+    )
+    .await;
+    store.remove(&verified, &added.id).await.expect("removed");
+    one(
+        mailed().await,
+        "A passkey was removed from your Fathom account",
+    );
+
+    let verified = verify(
+        &sessions,
+        &session.0,
+        &session.1,
+        "POST",
+        "/credentials/password",
+        b"",
+    )
+    .await;
+    let refused = creds
+        .set_password(&verified, "not the password", ANOTHER_REAL_PASSWORD, false)
+        .await;
+    assert!(refused.is_err());
+    assert!(mailed().await.is_empty(), "a refused change mails nothing");
+    creds
+        .set_password(&verified, A_REAL_PASSWORD, ANOTHER_REAL_PASSWORD, false)
+        .await
+        .expect("changed");
+    one(mailed().await, "Your Fathom password was changed");
+
+    let token = a_reset_token(&pool, &ring, &creds, &enrolled.person).await;
+    creds
+        .redeem_reset(&token, A_REAL_PASSWORD)
+        .await
+        .expect("reset");
+    one(mailed().await, "Your Fathom password was reset");
+}

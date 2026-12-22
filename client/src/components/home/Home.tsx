@@ -664,7 +664,7 @@ export function Home({
 
   return (
     <div className="home" data-tab={shownTab}>
-      <aside className="home__rail">
+      <aside className="home__rail" aria-label="Organisations">
         {/* Sign-off ui-r1-narrow: below 1000 wide the lists below give way to this one picker (home.css). */}
         {organisations.status === 'ready' && organisations.value.length > 0 && (
           <label className="home__org-picker">
@@ -768,11 +768,11 @@ export function Home({
       </aside>
 
       {aboutOpen ? (
-        <main className="home__centre">
+        <div className="home__centre">
           <About onBack={() => setAboutOpen(false)} />
-        </main>
+        </div>
       ) : (
-      <main className="home__centre">
+      <div className="home__centre">
         {notice && (
           <p className="home__error" role="alert">
             {notice}
@@ -950,10 +950,10 @@ export function Home({
             onContinue={(run) => continueLesson(selectedOrganisation, run)}
           />
         )}
-      </main>
+      </div>
       )}
 
-      <aside className="home__panel">
+      <aside className="home__panel" aria-label="Getting started and you">
         {!firstSteps.hidden && !waitingInvitee && (
           <GettingStarted done={firstSteps.done} fresh={stepsJustTicked} startsWith={startsWith} onHide={() => hideFirstSteps(true)} />
         )}

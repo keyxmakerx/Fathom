@@ -15,7 +15,10 @@ export interface SentMail {
   id: string;
   kind: MailKind;
   state: MailState;
-  to: string;
+  /** Null when it went to an address the person added for their notices, which stays theirs. */
+  to: string | null;
+  /** That person's name; null when `to` is given. */
+  toName: string | null;
   what: string;
   attempts: number;
   createdAtUnix: number;
@@ -51,7 +54,8 @@ export function parseMailPage(bytes: Uint8Array): MailPageData {
         id: str(m, 'id', 'mail'),
         kind: oneOf(m, 'kind', MAIL_KINDS, 'mail'),
         state: oneOf(m, 'state', ['queued', 'sent', 'failed'] as const, 'mail'),
-        to: str(m, 'to', 'mail'),
+        to: optStr(m, 'to', 'mail'),
+        toName: optStr(m, 'to_name', 'mail'),
         what: str(m, 'what', 'mail'),
         attempts: int(m, 'attempts', 'mail'),
         createdAtUnix: int(m, 'created_at_unix', 'mail'),
