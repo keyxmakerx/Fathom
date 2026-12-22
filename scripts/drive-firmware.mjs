@@ -609,6 +609,12 @@ try {
     check('[ssh] the control is there, with the add-on\'s host key to compare, and no password yet', (await ssh.count()) === 1 && (await ssh.innerText()).includes(SSH_HOSTKEY) && !(await ssh.innerText()).includes(SSH_PASSWORD));
     await ssh.scrollIntoViewIfNeeded();
     await shot(page, '14c-plan-ssh-ask');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14h-plan-ssh-ask-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
     await ssh.getByRole('button', { name: 'Get SCP/SFTP access' }).click();
     await settle(page, 600);
     const sshText = (await ssh.innerText()).replace(/\s+/g, ' ');
@@ -626,7 +632,14 @@ try {
     check('[gate] the SCP/SFTP password is never written to the design', savedBeforeDone.every((b) => !b.includes(SSH_PASSWORD)), `${savedBeforeDone.length} saves`);
     const live = T(page, 'plans-firmware').locator('[data-testid=fw-ssh-live]');
     check('[ssh] a Steward sees the access in use, with no secret', (await live.count()) === 1 && /in use · 1/i.test(await live.innerText()) && !(await live.innerText()).includes(SSH_PASSWORD), (await live.count()) === 1 ? await live.innerText() : 'no list');
+    await live.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await shot(page, '14f-plan-ssh-live');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await live.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14g-plan-ssh-live-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
     await ssh.getByRole('button', { name: 'I have copied it' }).click();
     await settle(page, 300);
     check('[ssh] closing it drops the password from the page', !(await T(page, 'plans-firmware').innerText()).includes(SSH_PASSWORD));
