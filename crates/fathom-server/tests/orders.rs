@@ -1766,3 +1766,72 @@ async fn order_jobs_are_shown_only_to_every_folder_notes_connections_and_a_damag
     );
     assert_eq!(field(&seen.notices[0], "order"), &Json::Str(ids[1].clone()));
 }
+
+async fn rows(su: &tokio_postgres::Client, org: &Org, order: &str) -> Vec<(String, String)> {
+    su.query(
+        "SELECT job_id, holder FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &order],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+    .collect()
+}
+
+#[tokio::test]
+async fn an_order_from_before_the_holds_index_is_found_and_then_indexed() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(53);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let su = support::superuser_client_on_test_database().await;
+    // Picking up wrote the plain row.
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Make it look as an order stored before the index: no row, not marked.
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    // An AI reading still finds it, through the pick-up events, and indexes it.
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Finishing the job takes the row away.
+    finish(&pool, &ring, org, desk, &view.id, "check").await;
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+}

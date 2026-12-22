@@ -690,6 +690,13 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0303_ai_work_docs.sql",
         sql: include_str!("../migrations/0303_ai_work_docs.sql"),
     },
+    // Who holds which order job, in the clear, so an AI's my_work finds a person's held jobs in
+    // SQL instead of replaying every order they ever touched (issue #513).
+    Migration {
+        version: 304,
+        name: "0304_order_job_holds.sql",
+        sql: include_str!("../migrations/0304_order_job_holds.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

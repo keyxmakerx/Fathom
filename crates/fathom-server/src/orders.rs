@@ -1102,6 +1102,48 @@ async fn store_standing(
         ],
     )
     .await?;
+    index_holds(tx, auth, view).await
+}
+
+/// Rewrite the plain rows saying which account holds which job of this order (0304), from the
+/// order as it now stands. A job is held while it is ready and picked up.
+async fn index_holds(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    view: &OrderView,
+) -> Result<(), OrderError> {
+    let tenant = auth.ctx.tenant().to_string();
+    tx.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&tenant, &view.id],
+    )
+    .await?;
+    if view.order.status() != OrderStatus::Open {
+        return Ok(());
+    }
+    for job in view.order.definition().jobs() {
+        let Some(js) = view.order.job(&job.id) else {
+            continue;
+        };
+        if js.status != JobStatus::Ready {
+            continue;
+        }
+        let Some(holder) = js.picked_by.as_deref() else {
+            continue;
+        };
+        tx.execute(
+            "INSERT INTO order_job_holds (organisation_id, order_id, job_id, holder) \
+             VALUES ($1, $2, $3, $4)",
+            &[&tenant, &view.id, &job.id, &holder],
+        )
+        .await?;
+    }
+    tx.execute(
+        "UPDATE orders SET holds_indexed = true \
+         WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+        &[&tenant, &view.id],
+    )
+    .await?;
     Ok(())
 }
 
@@ -1411,13 +1453,11 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
     Ok(out)
 }
 
-/// The most open orders an AI's `my_work` replays. Each is a replay of its sealed history. The
-/// orders are first narrowed in SQL to those the person has picked a job up on, newest first.
-/// Whether the job is still held lives only inside the sealed history (a job's id is not a
-/// plain column), so it cannot be asked in SQL; the ceiling is wide enough that an ordinary
-/// person's held jobs are never hidden, and past it the reading says so with a notice rather
-/// than going quiet. A plain "who holds what" column is the real fix (issue #513).
-const AI_ORDERS: i64 = 1000;
+/// The most orders an AI's `my_work` replays: orders the person holds a job on right now, found
+/// in SQL from the plain `order_job_holds` rows (0304), newest first. An order stored before
+/// 0304 is found through the person's pick-up events until it is next read here or acted on, which
+/// indexes it; past the cap the reading says so with a notice rather than going quiet.
+const AI_ORDERS: i64 = 200;
 
 /// What an AI is shown of the order jobs: the jobs, and notices about what could not be read.
 pub struct AiJobs {
@@ -1478,10 +1518,14 @@ pub async fn ai_jobs(
         None => tx
             .query(
                 "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
-                   AND EXISTS (SELECT 1 FROM order_events e \
-                               WHERE e.organisation_id = o.organisation_id \
-                                 AND e.order_id = o.id AND e.action = 'pick_up' \
-                                 AND e.by_account = $2) \
+                   AND (EXISTS (SELECT 1 FROM order_job_holds h \
+                                WHERE h.organisation_id = o.organisation_id \
+                                  AND h.order_id = o.id AND h.holder = $2) \
+                        OR (NOT o.holds_indexed \
+                            AND EXISTS (SELECT 1 FROM order_events e \
+                                        WHERE e.organisation_id = o.organisation_id \
+                                          AND e.order_id = o.id AND e.action = 'pick_up' \
+                                          AND e.by_account = $2))) \
                  ORDER BY o.number DESC LIMIT $3",
                 &[&tenant, &owner, &(AI_ORDERS + 1)],
             )
@@ -1519,6 +1563,19 @@ pub async fn ai_jobs(
                 continue;
             }
         };
+        // An order from before 0304 is indexed the first time an AI reads it.
+        if only.is_none() {
+            let indexed: bool = tx
+                .query_one(
+                    "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+                    &[&tenant, &order_id],
+                )
+                .await?
+                .get(0);
+            if !indexed {
+                index_holds(tx, auth, &view).await?;
+            }
+        }
         let o = &view.order;
         let def = o.definition();
         for job in def.jobs() {
