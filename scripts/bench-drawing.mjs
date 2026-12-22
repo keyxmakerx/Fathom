@@ -272,20 +272,45 @@ try {
   }
 
   // A one-device edit: rename a device in view, timed from the Enter that saves it.
-  const names = await page.evaluate(() => {
-    const out = [];
-    for (const el of document.querySelectorAll('.drawing-chassis__hostname')) {
-      const r = el.getBoundingClientRect();
-      if (r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.width > 4) out.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-      if (out.length >= 12) break;
-    }
-    return out;
-  });
+  // The pointer is parked off the drawing first (it was left over a cable by the hover just above, and over the last
+  // device renamed after), and each double-click aims at a name read from the page just then and shown to be the
+  // topmost thing at that point, so a band fanned by the pointer's last place, or a cable's hit path over a name, cannot
+  // take the click: a double-click that opens no field is tried on the next name, and only the field never opening
+  // on any of three ends the edit run.
+  const namesInView = () =>
+    page.evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('.drawing-chassis__hostname')) {
+        const r = el.getBoundingClientRect();
+        if (!(r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.width > 4)) continue;
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        if (document.elementFromPoint(x, y)?.closest('.drawing-chassis__hostname') !== el) continue;
+        out.push({ x, y, text: el.textContent });
+        if (out.length >= 12) break;
+      }
+      return out;
+    });
   await profileStart('edit');
-  for (let i = 0; i < Math.min(RUNS, names.length); i += 1) {
-    await page.mouse.dblclick(names[i].x, names[i].y);
-    const field = page.locator('input.inline-name');
-    if (!(await field.waitFor({ timeout: 10_000 }).then(() => true, () => false))) break;
+  const renamed = new Set();
+  for (let i = 0; i < RUNS; i += 1) {
+    await page.mouse.move(pane.x + 20, pane.y + 20);
+    await page.waitForTimeout(300);
+    const candidates = (await namesInView()).filter((n) => !renamed.has(n.text) && !n.text.startsWith('bench-')).slice(0, 3);
+    let field = null;
+    for (const at of candidates) {
+      await page.mouse.dblclick(at.x, at.y);
+      const found = page.locator('input.inline-name');
+      if (await found.waitFor({ timeout: 4_000 }).then(() => true, () => false)) {
+        field = found;
+        renamed.add(at.text);
+        break;
+      }
+      await page.keyboard.press('Escape');
+      await page.mouse.move(pane.x + 20, pane.y + 20);
+      await page.waitForTimeout(300);
+    }
+    if (field == null) break;
     await field.fill(`bench-${i}`);
     const saves = await page.evaluate(() => window.__saveCount__ ?? 0);
     // --profile save: only from the Enter to the frame that shows the new name, each rename's profile added up.

@@ -437,6 +437,54 @@ try {
   }
   console.log(`    ${stopsChecked} stops compared`);
 
+  // A band that hangs below its two devices (the patch-panel bands of the scene dip up to 187 px) is on screen
+  // when only its dip is: React Flow's own test is the box around the two devices, so it must hang on its racks'
+  // reaches (`rackReach.ts`). Each such band: the camera's top edge 14 px under its devices' box, the devices off
+  // screen above, and the page that draws only what is on screen must hold the band the other page shows there.
+  const store = `(() => { const el = document.querySelector('.react-flow'); const key = Object.keys(el).find((k) => k.startsWith('__reactFiber')); let f = el[key]; for (let i = 0; i < 80 && f; i += 1) { const c = f.memoizedProps && f.memoizedProps.value; if (c && c.getState && c.getState().nodeLookup) return c; f = f.return; } })()`;
+  const dips = await all.page.evaluate((getStore) => {
+    // eslint-disable-next-line no-eval
+    const state = eval(getStore).getState();
+    const out = [];
+    for (const e of state.edges) {
+      if (e.type !== 'bundle') continue;
+      const a = state.nodeLookup.get(e.source);
+      const b = state.nodeLookup.get(e.target);
+      const el = document.querySelector(`.react-flow__edge[data-id="${CSS.escape(e.id)}"]`);
+      const path = el?.querySelector('path.drawing-bundle__band');
+      if (!a || !b || !path) continue;
+      const box = (n) => [n.internals.positionAbsolute.x, n.internals.positionAbsolute.y, n.internals.positionAbsolute.x + n.measured.width, n.internals.positionAbsolute.y + n.measured.height];
+      const [ba, bb] = [box(a), box(b)];
+      const bottom = Math.max(ba[3], bb[3]);
+      const bbox = path.getBBox();
+      if (bbox.y + bbox.height - bottom > 40) out.push({ says: e.ariaLabel, top: bottom + 14, cx: bbox.x + bbox.width / 2 });
+    }
+    return out;
+  }, store);
+  const setCamera = (pg, v) =>
+    pg.evaluate(([getStore, view]) => {
+      // eslint-disable-next-line no-eval
+      eval(getStore).getState().panZoom.setViewport(view, { duration: 0 });
+    }, [store, v]);
+  const hasBand = (pg, says) => pg.evaluate((label) => [...document.querySelectorAll('.react-flow__edge')].some((x) => x.getAttribute('aria-label') === label), says);
+  const dipZoom = 0.78;
+  const lost = [];
+  for (const d of dips) {
+    const v = { zoom: dipZoom, x: pane.width / 2 - d.cx * dipZoom, y: -d.top * dipZoom };
+    await Promise.all([setCamera(all.page, v), setCamera(cam.page, v)]);
+    let drawn = false;
+    for (let i = 0; i < 12 && !drawn; i += 1) {
+      await cam.page.waitForTimeout(500);
+      drawn = await hasBand(cam.page, d.says);
+    }
+    if (!drawn) lost.push(d.says);
+  }
+  check(
+    'a band that hangs below its devices is drawn when only its dip is on screen',
+    dips.length > 0 && lost.length === 0,
+    `${dips.length} bands dip below their devices` + (lost.length ? `; ${lost.length} not drawn, e.g. ${lost.slice(0, 2).join('; ')}` : ''),
+  );
+
   check('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } finally {
   await h.close();
