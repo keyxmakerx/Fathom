@@ -12,7 +12,7 @@ This page records what exists. It is not a changelog — history lives in `docs/
 fragment-to-store weld, the finder, emitters, layout. Zero external dependencies on the client side,
 deliberately. The schema is real and enforced; read counts off `fathom-schema-check`.
 
-**Paste, eight platforms (engine).** The wasm shell holds every dictionary at once, keyed by platform (Junos SRX, Junos EX, EdgeOS, OPNsense, and the four below with front ends of their own).
+**Paste, eleven platforms (engine).** The wasm shell holds every dictionary at once, keyed by platform (Junos SRX, Junos EX, EdgeOS, OPNsense, and the seven below with front ends of their own: MikroTik RouterOS, pfSense, Linux host, TP-Link, UniFi, Arista EOS and F5 BIG-IP).
 
 **Paste: MikroTik RouterOS (engine, 2026-10-10).** A RouterOS `/export` (v6 or v7) has its own front end,
 `fathom-ingest/src/routeros.rs`, picked by an exact sniff; set-form detection never reads it. Secrets go by
