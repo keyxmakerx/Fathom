@@ -94,6 +94,9 @@ ltm pool /Common/web_pool {{
         /Common/web1:{pool_port} {{
             address 10.20.0.21
         }}
+        /Common/web2:80 {{
+            address 10.20.0.22
+        }}
     }}
 }}
 "
@@ -269,4 +272,42 @@ fn a_second_paste_outside_a_pair_is_still_refused() {
         ReplyView::Error(e) => assert_eq!(e.code, ERR_WELD_REFUSED),
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+/// The group a unit names must be the pair's exactly: case and partition included. `lb-pair1`
+/// printed inside `/Common` and `/Common/lb-pair1` are the same object (tmsh drops the partition
+/// it lists from), but a look-alike in another case or another partition is another pair.
+#[test]
+fn a_look_alike_group_name_joins_no_pair() {
+    let first = unit("bigip-a.example.net", "10.20.0.11", "80", "Mq7vR2pX9kLw");
+    for other in [
+        "/Common/LB-PAIR1",
+        "/Common/Lb-pair1",
+        "/Tenant1/lb-pair1",
+        "/Common/lb-pair10",
+    ] {
+        let mut shell = common::all_booted_shell();
+        let device = place(&mut shell);
+        shell.handle(OP_PASTE_INTO, &into_frame(&device, &first));
+        let b = unit("bigip-b.example.net", "10.20.0.12", "80", "Zt4nB8qY1cHs").replace(
+            "cm device-group /Common/lb-pair1 {",
+            &format!("cm device-group {} {{", other),
+        );
+        match decode_reply(&shell.handle(OP_PASTE_INTO, &into_frame(&device, &b)))
+            .expect("well-formed")
+        {
+            ReplyView::Error(e) => assert_eq!(e.code, ERR_WELD_REFUSED, "{other}"),
+            ReplyView::FaceRows(_) => panic!("{other:?} joined the pair named /Common/lb-pair1"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // The same group, printed without its partition, is the same pair.
+    let mut shell = common::all_booted_shell();
+    let device = place(&mut shell);
+    shell.handle(OP_PASTE_INTO, &into_frame(&device, &first));
+    let b = unit("bigip-b.example.net", "10.20.0.12", "80", "Zt4nB8qY1cHs").replace(
+        "cm device-group /Common/lb-pair1 {",
+        "cm device-group lb-pair1 {",
+    );
+    assert!(!join_of(&shell.handle(OP_PASTE_INTO, &into_frame(&device, &b))).is_empty());
 }

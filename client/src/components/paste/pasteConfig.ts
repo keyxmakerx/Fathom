@@ -11,7 +11,7 @@ import { addSketchPort } from '../../document/commands';
 import { setDeviceField } from '../../document/edit';
 import { createFreeBox, foldFrom } from '../../document/freeform';
 import { edgesOut, findNode, parseNodeId, type Document, type GraphNode } from '../../document/model';
-import { EngineError, ERRORS } from '../../engine/engine';
+import { EngineError, ERRORS, type JoinRow } from '../../engine/engine';
 import { PASTE_PLATFORMS, type PastePlatform } from '../../engine/frames';
 import type { Mirror } from '../../engine/mirror';
 import { captureOf } from '../../document/capture';
@@ -34,6 +34,25 @@ export interface PasteMatch {
   ambiguous: boolean;
 }
 
+/** #444: an HA pair this paste is the next unit of. BIG-IP pairs are one device whose units each
+ * paste their own config; a unit's paste names the pair's sync-failover group (`Device.ha_group`). */
+export interface PastePair {
+  deviceId: string;
+  /** The group, exactly as both units name it. */
+  group: string;
+  /** The unit already pasted: its chassis's name, or the device's. */
+  firstUnit: string;
+  /** How each object of this paste stands against the pair, from the gated text only. */
+  rows: JoinRow[];
+  /** The design with this unit joined; null when the engine refused the join. */
+  joinDoc: Document | null;
+  /** This unit's new chassis, once joined. */
+  chassisId: string | null;
+}
+
+/** One choice on the card. */
+export type PasteChoice = 'attach' | 'add' | 'join';
+
 export interface PastePreview {
   hostname: string;
   platform: string;
@@ -51,6 +70,8 @@ export interface PastePreview {
   addDoc: Document;
   /** The design with the config attached to `match`; null with no usable match. */
   attachDoc: Document | null;
+  /** The HA pair this paste joins as its next unit, when there is exactly one (#444). */
+  pair: PastePair | null;
 }
 
 type Actor = { actor?: string };
@@ -130,6 +151,14 @@ function deviceNodes(doc: Document): GraphNode[] {
   return doc.nodes.filter((n) => n.absentSince === undefined && parseNodeId(n.id).kind === 'Device');
 }
 
+/** The one live device that already carries a config and names `group` as its HA group, exactly
+ * (case and partition included: a look-alike is another pair). Null for none, or for more than one. */
+export function sameGroup(doc: Document, group: string): GraphNode | null {
+  if (group === '') return null;
+  const hits = deviceNodes(doc).filter((d) => str(d, 'Device.ha_group') === group && captureOf(doc, d.id) !== null);
+  return hits.length === 1 ? hits[0] : null;
+}
+
 /** The live device already named `hostname` (case-blind), if any. */
 export function sameNamed(doc: Document, hostname: string): PasteMatch | null {
   const want = hostname.trim().toLowerCase();
@@ -197,6 +226,7 @@ export function previewPaste(
     // A paste into a device reads as that device's own platform when it has one.
     attachDoc = mirror.pasteInto(match.deviceId, text, devicePlatform(doc, match.deviceId) ?? platform, opts?.actor).doc;
   }
+  const pair = pairOf(mirror, doc, node ? str(node, 'Device.ha_group') : null, text, platform, opts);
 
   return {
     hostname,
@@ -210,7 +240,38 @@ export function previewPaste(
     addChassisId: made.chassisId,
     addDoc,
     attachDoc,
+    pair,
   };
+}
+
+/** The pair a unit's paste joins, read by the engine's own join (the same gate runs on the text again,
+ * exactly as on the first reading). Null when the paste names no group, no one pair holds it, or the
+ * engine refuses. */
+function pairOf(
+  mirror: Mirror,
+  doc: Document,
+  group: string | null,
+  text: string,
+  platform: PastePlatform | undefined,
+  opts?: Actor,
+): PastePair | null {
+  if (group === null) return null;
+  const device = sameGroup(doc, group);
+  if (device === null) return null;
+  const chassis = edgesOut(doc, device.id, 'HasChassis')
+    .map((e) => findNode(doc, e.to))
+    .filter((c): c is GraphNode => c !== undefined && c.absentSince === undefined);
+  const firstUnit = chassis.map((c) => str(c, 'Chassis.hostname')).find((n): n is string => n !== null) ?? str(device, 'Device.hostname') ?? '';
+  mirror.load(doc);
+  try {
+    const { doc: joined, result } = mirror.pasteInto(device.id, text, devicePlatform(doc, device.id) ?? platform, opts?.actor);
+    const before = new Set(chassis.map((c) => c.id));
+    const made = edgesOut(joined, device.id, 'HasChassis').find((e) => !before.has(e.to));
+    return { deviceId: device.id, group, firstUnit, rows: result.join, joinDoc: joined, chassisId: made?.to ?? null };
+  } catch (e) {
+    if (e instanceof EngineError) return null;
+    throw e;
+  }
 }
 
 /** A config is several lines; one pasted word or sentence is left alone. */

@@ -4,7 +4,11 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, describe, expect, it } from 'vitest';
+
+import { PasteCard } from './PasteCard';
 
 import { captureOf } from '../../document/capture';
 import { changesOf } from '../../document/change';
@@ -219,5 +223,85 @@ describe('worthReading', () => {
   it('leaves a single line alone', () => {
     expect(worthReading('hello')).toBe(false);
     expect(worthReading('a\nb')).toBe(true);
+  });
+});
+
+// #444: a BIG-IP HA pair. Each unit pastes its own config; the second joins the first's device.
+const UNIT = (host: string, own: string, secret: string) => `sys global-settings {
+    hostname ${host}
+}
+cm device-group /Common/lb-pair1 {
+    devices {
+        /Common/bigip-a.example.net { }
+        /Common/bigip-b.example.net { }
+    }
+    type sync-failover
+}
+cm traffic-group /Common/traffic-group-1 {
+    unit-id 1
+}
+net vlan /Common/internal {
+    tag 20
+}
+net self /Common/self_${host.slice(0, 7)} {
+    address ${own}/24
+    traffic-group /Common/traffic-group-local-only
+    vlan internal
+}
+net self /Common/self_float {
+    address 10.20.0.10/24
+    traffic-group /Common/traffic-group-1
+    vlan internal
+}
+ltm monitor http /Common/m1 {
+    password ${secret}
+}
+`;
+
+describe('previewPaste, a second unit of an HA pair', () => {
+  const A = 'Mq7vR2pX9kLwT4'; // a monitor password as long as a person types
+  const B = 'Zt4nB8qY1cHsV6';
+  const first = (): ReturnType<typeof previewPaste> => previewPaste(mirror, emptyDocument(), UNIT('bigip-a.example.net', '10.20.0.11', A), { x: 0, y: 0 });
+
+  it('offers to join the pair, and the join holds neither unit\'s password', () => {
+    const a = first();
+    expect(a.pair).toBeNull();
+    const second = previewPaste(mirror, a.addDoc, UNIT('bigip-b.example.net', '10.20.0.12', B), { x: 0, y: 0 });
+    expect(second.pair).not.toBeNull();
+    const pair = second.pair!;
+    expect(pair.group).toBe('lb-pair1');
+    expect(pair.firstUnit).toBe('bigip-a.example.net');
+    expect(pair.rows.some((r) => r.outcome === 'own' && r.name.includes('self_bigip-b'))).toBe(true);
+    expect(pair.rows.some((r) => r.outcome === 'agrees' && r.kind === 'Vlan')).toBe(true);
+    expect(pair.joinDoc).not.toBeNull();
+    const chassis = pair.joinDoc!.nodes.filter((n) => parseNodeId(n.id).kind === 'Chassis' && n.absentSince === undefined);
+    expect(chassis.map((c) => c.fields['Chassis.hostname']?.value).sort()).toEqual(['bigip-a.example.net', 'bigip-b.example.net']);
+    for (const s of [A, B]) {
+      expect(JSON.stringify(second)).not.toContain(s);
+      expect(bytesInclude(writePlain(pair.joinDoc!), s)).toBe(false);
+    }
+  });
+
+  it('draws the join on the card: the pair, what agrees, what is the unit\'s own, and the gate line', () => {
+    const a = first();
+    const b = UNIT('bigip-b.example.net', '10.20.0.12', B).replace('    unit-id 1\n', '    unit-id 1\n    auto-failback-enabled enabled\n');
+    const preview = previewPaste(mirror, a.addDoc, b, { x: 0, y: 0 });
+    const html = renderToStaticMarkup(
+      createElement(PasteCard, { state: { kind: 'card', preview, base: a.addDoc }, onText: () => {}, onPlatform: () => {}, onChoose: () => {}, onCancel: () => {} }),
+    );
+    expect(html).toContain('Join lb-pair1 as its second unit, beside bigip-a.example.net');
+    expect(html).toContain('Same as bigip-a.example.net');
+    expect(html).toContain('self_bigip-b');
+    expect(html).toContain('Reads differently');
+    expect(html).toContain('traffic-group-1');
+    expect(html).toContain('The gate destroyed');
+    expect(html).not.toContain(B);
+    expect(html).not.toContain(A);
+  });
+
+  it('names no pair for a look-alike group', () => {
+    const a = first();
+    const other = UNIT('bigip-b.example.net', '10.20.0.12', B).replace('/Common/lb-pair1', '/Common/LB-Pair1');
+    expect(previewPaste(mirror, a.addDoc, other, { x: 0, y: 0 }).pair).toBeNull();
   });
 });

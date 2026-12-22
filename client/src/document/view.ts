@@ -895,12 +895,13 @@ function chassisView(
   const hasChassis = edgesIn(doc, chassisId, 'HasChassis')[0];
   const deviceId = hasChassis?.from ?? '';
   const deviceNode = deviceId ? findNode(doc, deviceId) : undefined;
-  const hostname = deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '';
+  const chassisFields = readChassisFields(chassisNode);
+  // A unit of an HA pair (#444) carries its own hostname; one chassis goes by its device's.
+  const hostname = chassisFields.hostname || (deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '');
   const role = fieldString(deviceNode, 'Device.role');
   const managementAddress = fieldString(deviceNode, 'Device.management_address');
   const serial = fieldString(chassisNode, 'Chassis.serial');
 
-  const chassisFields = readChassisFields(chassisNode);
   const model = chassisFields.model ?? '';
   const catalogueModel = catalogueMatch(catalogue, model);
 

@@ -77,7 +77,7 @@ pub struct UnitJoin {
 }
 
 /// The fields that name a node, in the order tried: the first the fragment asserts is the one
-/// it is matched by.
+/// it is matched by. A node with none is matched by every field it asserts.
 const NAMING: [&str; 4] = ["name", "value", "index", "number"];
 
 fn naming_key(kind: NodeKind, node: &fathom_ingest::bind::FragNode) -> Option<FieldKey> {
@@ -234,8 +234,29 @@ pub fn apply_as_unit(
                     want.is_some() && have == want
                 })
             }
-            None if children.len() == 1 => children.first().copied(),
-            None => None,
+            // A node with no naming field (a pool member: its address and port) is the pair's
+            // one whose every field the paste asserts reads the same.
+            None => {
+                let same: Vec<NodeId> = children
+                    .into_iter()
+                    .filter(|c| {
+                        let held = graph.node(*c);
+                        node.fields.iter().all(|a| {
+                            let want = plan::bound_any(ElementId::Node(device), a, &placeholder)
+                                .ok()
+                                .and_then(|v| canon_of(a.key, v.as_ref()));
+                            let have = held
+                                .and_then(|n| n.field(a.key))
+                                .and_then(|v| canon_of(a.key, v));
+                            want.is_some() && want == have
+                        })
+                    })
+                    .collect();
+                match same.as_slice() {
+                    [one] => Some(*one),
+                    _ => None,
+                }
+            }
         };
     }
 
@@ -315,11 +336,29 @@ pub fn apply_as_unit(
     // paste gave; its self IPs that do not float are tied to it.
     let hostname = field_key("Device.hostname");
     let chassis_name = field_key("Chassis.hostname");
-    let first: Vec<NodeId> = graph
+    let mut first: Vec<NodeId> = graph
         .out(device, EdgeKind::HasChassis)
         .filter(|e| e.absent_since.is_none())
         .map(|e| e.to)
         .collect();
+    let mut containment: Vec<EdgeId> = Vec::new();
+    if first.is_empty() {
+        // A device placed with no box of its own (a bare device, not a drawn one): the first
+        // unit gets one now, so each unit has its chassis.
+        let record = prov::derived(&mut mint, manifest, capture, whole)?;
+        let ulid = mint.next()?;
+        let made = graph
+            .insert_node(NodeKind::Chassis, ulid, record)
+            .map_err(WeldError::Store)?;
+        let record = prov::derived(&mut mint, manifest, capture, whole)?;
+        let ulid = mint.next()?;
+        containment.push(
+            graph
+                .insert_edge(EdgeKind::HasChassis, ulid, device, made, record)
+                .map_err(WeldError::Store)?,
+        );
+        first.push(made);
+    }
     if let [first] = first.as_slice() {
         let named = graph
             .node(*first)
@@ -360,9 +399,11 @@ pub fn apply_as_unit(
         .map_err(WeldError::Store)?;
     let record = prov::existence(&mut mint, manifest, capture, whole)?;
     let ulid = mint.next()?;
-    let mut containment: Vec<EdgeId> = vec![graph
-        .insert_edge(EdgeKind::HasChassis, ulid, device, chassis, record)
-        .map_err(WeldError::Store)?];
+    containment.push(
+        graph
+            .insert_edge(EdgeKind::HasChassis, ulid, device, chassis, record)
+            .map_err(WeldError::Store)?,
+    );
     if let Some(a) = root.fields.iter().find(|a| a.key == hostname) {
         let value = plan::bound_any(ElementId::Node(chassis), a, &ids).map_err(field_error)?;
         let record = prov::field(&mut mint, manifest, capture, span_of(a.prov.span))?;
