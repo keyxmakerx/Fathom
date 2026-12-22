@@ -1,0 +1,28 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ApiRefusal } from '../../api/errors';
+
+const api = vi.hoisted(() => ({ openFirmwareWindow: vi.fn(), closeFirmwareWindow: vi.fn(), listFirmwareWindows: vi.fn() }));
+vi.mock('../../api/firmware', () => api);
+
+import { firmwareWindowCalls } from './usePlanLoaders';
+
+describe('the firmware window calls', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('say so when a person without firmware access presses Done, instead of swallowing the refusal', async () => {
+    api.closeFirmwareWindow.mockRejectedValue(new ApiRefusal(403, 'forbidden', null));
+    const note = await firmwareWindowCalls('org', 'design').close('plan');
+    expect(note).toMatch(/could not be closed/);
+    expect(note).toMatch(/stays open/);
+  });
+
+  it('say so when opening is refused, and say nothing when it worked or the server keeps no windows', async () => {
+    api.openFirmwareWindow.mockRejectedValueOnce(new ApiRefusal(403, 'forbidden', null));
+    expect(await firmwareWindowCalls('org', 'design').open('plan')).toMatch(/could not be opened/);
+    api.openFirmwareWindow.mockResolvedValueOnce({});
+    expect(await firmwareWindowCalls('org', 'design').open('plan')).toBeNull();
+    api.closeFirmwareWindow.mockRejectedValueOnce(new ApiRefusal(404, 'not found', null));
+    expect(await firmwareWindowCalls('org', 'design').close('plan')).toBeNull();
+  });
+});

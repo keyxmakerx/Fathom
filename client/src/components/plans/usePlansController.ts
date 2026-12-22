@@ -172,6 +172,10 @@ export interface PlansController {
   firmwareWindow: FirmwareWindowCalls | null;
   /** Counts every time Start, Done or call-off changed the window, so a line showing it asks again. */
   firmwareWindowTick: number;
+  /** Why Start, Done or call-off could not open or close the window, said in words; null when nothing is refused. */
+  firmwareWindowNote: string | null;
+  /** Clears or sets that note (the window line's own buttons use it). */
+  setFirmwareWindowNote(note: string | null): void;
   /** Other open work on the devices this plan could touch, at an overlapping time (sign-off r105); [] when over.
    * The engine decides it (`OP_WORK_CLASHES`), over the design as it is now. */
   clashes: WorkClash[];
@@ -314,6 +318,7 @@ export function usePlansController({
   const stage = plan?.stage ?? null;
   const planId = plan?.id ?? null;
   const [windowTick, setWindowTick] = useState(0);
+  const [windowNote, setWindowNote] = useState<string | null>(null);
   const elsewhere = useElsewhereClashes(loadElsewhere, planId, stage, doc);
   const clashes = useMemo(() => [...work.clashes, ...elsewhere.clashes.map(fromElsewhere)], [work.clashes, elsewhere.clashes]);
   const touchedFindings = useMemo(() => {
@@ -644,13 +649,15 @@ export function usePlansController({
       });
       // Start also opens the firmware window, so a link can be issued for this maintenance.
       if (ok && plan != null && firmwareWindow != null) {
-        await firmwareWindow.open(plan.id);
+        setWindowNote(await firmwareWindow.open(plan.id));
         setWindowTick((n) => n + 1);
       }
       return ok;
     },
     firmwareWindow: firmwareWindow ?? null,
     firmwareWindowTick: windowTick,
+    firmwareWindowNote: windowNote,
+    setFirmwareWindowNote: setWindowNote,
     clashes,
     unseen: elsewhere.unseen,
     mineFree: work.mineFree,
@@ -707,14 +714,17 @@ export function usePlansController({
       const ok = await run((doc0, gate) => (plan ? recordPlan(doc0, plan.id, { outcome, text, gate, ...stamp() }) : null), howOf(pasted));
       // Done: nothing more may be fetched for this maintenance.
       if (ok && plan != null && firmwareWindow != null) {
-        await firmwareWindow.close(plan.id);
+        setWindowNote(await firmwareWindow.close(plan.id));
         setWindowTick((n) => n + 1);
       }
       return ok;
     },
     callOff: async (reason, note, pasted = false) => {
       const ok = await run((doc0, gate) => (plan ? callOff(doc0, plan.id, { reason, note, gate, ...stamp() }) : null), howOf(pasted));
-      if (ok && plan != null && firmwareWindow != null) await firmwareWindow.close(plan.id);
+      if (ok && plan != null && firmwareWindow != null) {
+        setWindowNote(await firmwareWindow.close(plan.id));
+        setWindowTick((n) => n + 1);
+      }
       if (ok && reason === 'troubleshoot' && plan != null && onTroubleshoot != null && troubleDevice != null) {
         // A pasted note reaches It's down only through the gate, as it reached the plan.
         const gate = pasted ? redact() : TYPED_AS_WRITTEN;

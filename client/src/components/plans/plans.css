@@ -130,6 +130,14 @@
   color: var(--ink);
 }
 
+/* A refusal to open or close the window, said under the line: a window left open must not go unnoticed. */
+.plans-fwwin__note {
+  flex-basis: 100%;
+  padding-left: var(--s2);
+  border-left: var(--rule-mast) solid var(--danger);
+  color: var(--ink);
+}
+
 /* ---- the band ------------------------------------------------------- */
 
 .plans-band {

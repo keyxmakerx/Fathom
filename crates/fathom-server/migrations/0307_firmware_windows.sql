@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS firmware_windows (
 -- One open window per plan at a time. An expired but never closed window still holds the slot
 -- until the next open closes it (the server does that in one transaction).
 CREATE UNIQUE INDEX IF NOT EXISTS firmware_windows_one_open_per_plan
-    ON firmware_windows (organisation_id, plan_id) WHERE closed_at IS NULL;
+    ON firmware_windows (organisation_id, design_id, plan_id) WHERE closed_at IS NULL;
 
 ALTER TABLE firmware_windows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE firmware_windows FORCE  ROW LEVEL SECURITY;

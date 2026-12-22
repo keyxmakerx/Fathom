@@ -1799,16 +1799,28 @@ async fn issue_fetch_url_handler(
     // The window must be open now, and the URL never outlives it. Checked after the
     // caller's authority, so a refusal for lack of it is the same with or without one.
     let window = window.ok_or(FirmwareError::NoOpenWindow)?;
-    let window_ends: i64 = tx
+    let window_row = tx
         .query_opt(
-            "SELECT extract(epoch FROM expires_at)::bigint FROM firmware_windows \
+            "SELECT extract(epoch FROM expires_at)::bigint, design_id FROM firmware_windows \
              WHERE id = $1 AND organisation_id = $2 AND closed_at IS NULL \
-               AND expires_at > now()",
+               AND expires_at > now() FOR SHARE",
             &[&window, &ctx.tenant().to_string()],
         )
         .await?
-        .ok_or(FirmwareError::NoOpenWindow)?
-        .get(0);
+        .ok_or(FirmwareError::NoOpenWindow)?;
+    // The window belongs to a plan in a design; the caller needs `firmware` on that plan's
+    // folder too, not only on the image's, or a window of another folder could be borrowed.
+    let window_design: String = window_row.get(1);
+    let window_ends: i64 = window_row.get(0);
+    windows::authorise_on_plan(
+        &tx,
+        &state,
+        &session,
+        tenant,
+        &window_design,
+        Capability::Firmware,
+    )
+    .await?;
 
     let token = fresh_token()?;
     let token_id = FirmwareImageId::new();
@@ -2584,7 +2596,9 @@ async fn models_handler(
 // ---- 7. Activity ----
 
 /// The firmware entry types an activity list shows.
-const ACTIVITY_TYPES: [EntryType; 5] = [
+const ACTIVITY_TYPES: [EntryType; 7] = [
+    EntryType::FirmwareWindowOpened,
+    EntryType::FirmwareWindowClosed,
     EntryType::FirmwareStaged,
     EntryType::FirmwareFetchIssued,
     EntryType::FirmwareFetchRedeemed,
@@ -2989,7 +3003,9 @@ fn parse_issue_body(body: &[u8]) -> Result<IssueBody, FirmwareError> {
             let mut out = items
                 .into_iter()
                 .map(|item| match item {
+                    // A /0 is "everyone", which is no limit at all: refused.
                     Json::Str(s) => crate::client_address::Cidr::parse(&s)
+                        .filter(|c| c.prefix() != 0)
                         .map(|c| c.to_string())
                         .ok_or_else(bad),
                     _ => Err(bad()),
@@ -3756,6 +3772,12 @@ mod tests {
             br#"{"allowed_sources":["not an address"]}
 "#,
             br#"{"allowed_sources":["10.0.0.0/33"]}
+"#,
+            br#"{"allowed_sources":["0.0.0.0/0"]}
+"#,
+            br#"{"allowed_sources":["::/0"]}
+"#,
+            br#"{"allowed_sources":["10.0.0.5","10.0.0.0/0"]}
 "#,
             br#"{"allowed_sources":"10.0.0.5"}
 "#,

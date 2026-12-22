@@ -541,7 +541,7 @@ export function PlanPanel({ controller, plan, besideChecks }: { controller: Plan
         <Notice controller={controller} />
         <WhySlot controller={controller} />
         <PlanRoute plan={plan} />
-        {plan.stage === 'doing' && <FirmwareWindowLine controller={controller} />}
+        {(plan.stage === 'doing' || controller.firmwareWindowNote != null) && <FirmwareWindowLine controller={controller} />}
         {mode !== 'plan' && <EmergencyFlag state={approval} />}
         <UpgradeLinkScope plan={plan}>
           {mode === 'plan' && <PlanMode controller={controller} plan={plan} approval={approval} />}

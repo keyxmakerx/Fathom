@@ -95,7 +95,7 @@ fn parse_body(
 /// Open a tenant context, find the design's own folder, and check `needed` there. A design the
 /// caller cannot see is authorised against the organisation instead (the stricter check), so
 /// the answer does not say whether it exists.
-async fn authorise_on_plan(
+pub(super) async fn authorise_on_plan(
     tx: &Transaction<'_>,
     state: &FirmwareState,
     session: &sessions::VerifiedSession,
@@ -168,6 +168,11 @@ async fn close_window(
     window: &str,
     reason: &str,
 ) -> Result<i64, FirmwareError> {
+    tx.query_opt(
+        "SELECT id FROM firmware_windows WHERE id = $1 AND closed_at IS NULL FOR UPDATE",
+        &[&window],
+    )
+    .await?;
     let voided = tx
         .execute(
             "UPDATE firmware_fetch_tokens SET voided_at = now() \
@@ -231,8 +236,9 @@ pub(super) async fn open_handler(
     let earlier: Option<String> = tx
         .query_opt(
             "SELECT id FROM firmware_windows \
-             WHERE organisation_id = $1 AND plan_id = $2 AND closed_at IS NULL",
-            &[&ctx.tenant().to_string(), &plan],
+             WHERE organisation_id = $1 AND design_id = $3 AND plan_id = $2 \
+               AND closed_at IS NULL",
+            &[&ctx.tenant().to_string(), &plan, &design],
         )
         .await?
         .map(|r| r.get(0));
@@ -307,8 +313,9 @@ pub(super) async fn close_handler(
     let open: Option<String> = tx
         .query_opt(
             "SELECT id FROM firmware_windows \
-             WHERE organisation_id = $1 AND plan_id = $2 AND closed_at IS NULL",
-            &[&ctx.tenant().to_string(), &plan],
+             WHERE organisation_id = $1 AND design_id = $3 AND plan_id = $2 \
+               AND closed_at IS NULL",
+            &[&ctx.tenant().to_string(), &plan, &design],
         )
         .await?
         .map(|r| r.get(0));
@@ -347,9 +354,9 @@ pub(super) async fn status_handler(
     let row = tx
         .query_opt(
             "SELECT id, extract(epoch FROM expires_at)::bigint FROM firmware_windows \
-             WHERE organisation_id = $1 AND plan_id = $2 AND closed_at IS NULL \
-               AND expires_at > now()",
-            &[&ctx.tenant().to_string(), &plan],
+             WHERE organisation_id = $1 AND design_id = $3 AND plan_id = $2 \
+               AND closed_at IS NULL AND expires_at > now()",
+            &[&ctx.tenant().to_string(), &plan, &design],
         )
         .await?;
     tx.commit().await?;

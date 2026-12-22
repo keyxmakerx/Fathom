@@ -32,10 +32,20 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
         <button
           type="button"
           className="plans-link"
-          onClick={() => void (open ? calls.close(planId) : calls.open(planId)).then(refresh)}
+          onClick={() =>
+            void (open ? calls.close(planId) : calls.open(planId)).then((note) => {
+              controller.setFirmwareWindowNote(note);
+              refresh();
+            })
+          }
         >
           {open ? 'Close it now' : 'Open for 24 hours'}
         </button>
+      )}
+      {controller.firmwareWindowNote != null && (
+        <span className="plans-fwwin__note" role="alert" data-testid="plans-firmware-window-note">
+          {controller.firmwareWindowNote}
+        </span>
       )}
     </p>
   );
