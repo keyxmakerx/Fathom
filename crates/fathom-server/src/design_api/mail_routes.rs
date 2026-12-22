@@ -147,7 +147,8 @@ async fn mail_page_handler(
             m.insert("id".to_string(), Json::Str(r.id));
             m.insert("kind".to_string(), Json::Str(r.kind.as_str().to_string()));
             m.insert("state".to_string(), Json::Str(r.state.to_string()));
-            m.insert("to".to_string(), Json::Str(r.to));
+            m.insert("to".to_string(), str_or_null(r.to.as_deref()));
+            m.insert("to_name".to_string(), str_or_null(r.to_name.as_deref()));
             m.insert("what".to_string(), Json::Str(r.what));
             m.insert("attempts".to_string(), Json::Int(r.attempts as i64));
             m.insert("created_at_unix".to_string(), Json::Int(r.created_at_unix));

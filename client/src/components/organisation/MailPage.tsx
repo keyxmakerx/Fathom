@@ -89,8 +89,8 @@ export function MailView({
               <strong>Security notices</strong>
             </td>
             <td>
-              A sign-in from a new place, a changed mail address, an AI key stopped by someone else. Always on, to the person
-              themselves.
+              A sign-in from a new place, a changed password, authenticator app, passkey or mail address, an AI key stopped by someone
+              else. Always on, to the person themselves.
             </td>
           </tr>
         </tbody>
@@ -141,7 +141,11 @@ export function MailView({
                   <td className="org-mail__when">{dateTimeLabel(m.createdAtUnix)}</td>
                   <td className="org-mail__what">
                     {m.what}
-                    <span className="org-mono org-mail__to">{m.to}</span>
+                    {m.to === null ? (
+                      <span className="org-mail__to">{m.toName ? `${m.toName}, a notice address is set` : 'A notice address is set'}</span>
+                    ) : (
+                      <span className="org-mono org-mail__to">{m.to}</span>
+                    )}
                   </td>
                   <td className="org-mail__how">
                     <span className={`org-mail__state org-mail__state--${m.state}`}>{howItWent(m)}</span>
@@ -153,7 +157,8 @@ export function MailView({
           </table>
         </div>
       )}
-      <p className="org-field__hint">Kept for 90 days. What each mail said is not kept once it is sent.</p>
+      <p className="org-field__hint">Kept for 90 days. What each mail said is not kept once it is sent. An address someone added for their own notices is theirs, so it
+        is not shown here.</p>
     </section>
   );
 }

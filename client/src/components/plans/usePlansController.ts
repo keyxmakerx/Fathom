@@ -8,6 +8,7 @@ import { FIELD_KEYS } from '../../../../schema/generated/ir_types';
 import { IncompatibleConnectorError, PortAlreadyTerminatedError } from '../../document/cables';
 import { parseNodeId, type Document } from '../../document/model';
 import { foldFrom } from '../../document/freeform';
+import type { FirmwareWindowCalls } from './usePlanLoaders';
 import { addNote } from '../../document/notes';
 import { reserve } from '../../document/stock';
 import {
@@ -167,6 +168,14 @@ export interface PlansController {
   moveStep(stepId: string, index: number): Promise<boolean>;
   /** Planning to doing. With `note`, the note goes on the plan in the same undo step (r105: Start anyway). */
   start(note?: string): Promise<boolean>;
+  /** This plan's firmware window, when the server keeps them; null when it does not. */
+  firmwareWindow: FirmwareWindowCalls | null;
+  /** Counts every time Start, Done or call-off changed the window, so a line showing it asks again. */
+  firmwareWindowTick: number;
+  /** Why Start, Done or call-off could not open or close the window, said in words; null when nothing is refused. */
+  firmwareWindowNote: string | null;
+  /** Clears or sets that note (the window line's own buttons use it). */
+  setFirmwareWindowNote(note: string | null): void;
   /** Other open work on the devices this plan could touch, at an overlapping time (sign-off r105); [] when over.
    * The engine decides it (`OP_WORK_CLASHES`), over the design as it is now. */
   clashes: WorkClash[];
@@ -246,6 +255,8 @@ interface Inputs {
   onOpenIssue?: (issueId: string) => void;
   /** What open orders hold (ADR-0084 decision 18), asked each time a plan opens; left out, orders are not shown. */
   loadHolds?: () => Promise<readonly OrderHold[]>;
+  /** Start opens the plan's firmware window and Done closes it (best effort; see `usePlanLoaders`). */
+  firmwareWindow?: FirmwareWindowCalls;
   /** The design this page shows: a hold on another design is not this plan's. */
   designId?: string;
   /** Open work in other designs on the plan's devices (sign-off r105 part 2); left out, only this design is checked. */
@@ -271,6 +282,7 @@ export function usePlansController({
   loadHolds,
   designId = '',
   loadElsewhere,
+  firmwareWindow,
   trailShow = null,
 }: Inputs): PlansController {
   const [store] = useState(createPlansStore);
@@ -305,6 +317,17 @@ export function usePlansController({
   }, [doc, openId]);
   const stage = plan?.stage ?? null;
   const planId = plan?.id ?? null;
+  const [windowTick, setWindowTick] = useState(0);
+  const [windowNote, setWindowNote] = useState<string | null>(null);
+  // A refusal belongs to the plan it happened on.
+  const windowPlanId = plan?.id ?? null;
+  const windowPlanRef = useRef(windowPlanId);
+  windowPlanRef.current = windowPlanId;
+  useEffect(() => setWindowNote(null), [windowPlanId]);
+  // A late answer for a plan that is no longer the one shown is dropped, not put on the new plan.
+  const noteFor = (planId: string, note: string | null) => {
+    if (windowPlanRef.current === planId) setWindowNote(note);
+  };
   const elsewhere = useElsewhereClashes(loadElsewhere, planId, stage, doc);
   const clashes = useMemo(() => [...work.clashes, ...elsewhere.clashes.map(fromElsewhere)], [work.clashes, elsewhere.clashes]);
   const touchedFindings = useMemo(() => {
@@ -627,12 +650,23 @@ export function usePlansController({
       }, howOf(pasted)),
     removeStep: (stepId) => run((doc0) => removeStep(doc0, stepId, stamp())),
     moveStep: (stepId, index) => run((doc0) => moveStep(doc0, stepId, index, stamp())),
-    start: (note) =>
-      run((doc0) => {
+    start: async (note) => {
+      const ok = await run((doc0) => {
         if (plan == null) return null;
         const started = startPlan(doc0, plan.id, stamp());
         return note ? foldFrom(addNote(started, plan.id, { text: note, how: 'typed', ...stamp() }), doc0.batches.length) : started;
-      }),
+      });
+      // Start also opens the firmware window, so a link can be issued for this maintenance.
+      if (ok && plan != null && firmwareWindow != null) {
+        noteFor(plan.id, await firmwareWindow.open(plan.id));
+        setWindowTick((n) => n + 1);
+      }
+      return ok;
+    },
+    firmwareWindow: firmwareWindow ?? null,
+    firmwareWindowTick: windowTick,
+    firmwareWindowNote: windowNote,
+    setFirmwareWindowNote: setWindowNote,
     clashes,
     unseen: elsewhere.unseen,
     mineFree: work.mineFree,
@@ -685,10 +719,21 @@ export function usePlansController({
     },
     // The comparison reads the paste before the gate (a hash does not survive it); only gated text is kept.
     saveSeen: (stepId, seen, compare) => run((doc0, gate) => setSeen(doc0, stepId, { seen, compared: compare(seen), gate, ...stamp() }), 'pasted'),
-    record: (outcome, text, pasted = false) =>
-      run((doc0, gate) => (plan ? recordPlan(doc0, plan.id, { outcome, text, gate, ...stamp() }) : null), howOf(pasted)),
+    record: async (outcome, text, pasted = false) => {
+      const ok = await run((doc0, gate) => (plan ? recordPlan(doc0, plan.id, { outcome, text, gate, ...stamp() }) : null), howOf(pasted));
+      // Done: nothing more may be fetched for this maintenance.
+      if (ok && plan != null && firmwareWindow != null) {
+        noteFor(plan.id, await firmwareWindow.close(plan.id));
+        setWindowTick((n) => n + 1);
+      }
+      return ok;
+    },
     callOff: async (reason, note, pasted = false) => {
       const ok = await run((doc0, gate) => (plan ? callOff(doc0, plan.id, { reason, note, gate, ...stamp() }) : null), howOf(pasted));
+      if (ok && plan != null && firmwareWindow != null) {
+        noteFor(plan.id, await firmwareWindow.close(plan.id));
+        setWindowTick((n) => n + 1);
+      }
       if (ok && reason === 'troubleshoot' && plan != null && onTroubleshoot != null && troubleDevice != null) {
         // A pasted note reaches It's down only through the gate, as it reached the plan.
         const gate = pasted ? redact() : TYPED_AS_WRITTEN;

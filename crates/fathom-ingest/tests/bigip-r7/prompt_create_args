@@ -1,0 +1,1 @@
+root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# create ltm monitor external m { args Sq7kHunter22Zp4w }

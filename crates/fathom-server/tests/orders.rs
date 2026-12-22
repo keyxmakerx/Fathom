@@ -1473,3 +1473,555 @@ async fn a_stage_is_sent_back_in_place_of_its_sign_off_and_two_orders_on_one_por
     assert_eq!(meeting[0], vec![at(&order)]);
     assert_eq!(meeting[1].len(), 2);
 }
+
+#[tokio::test]
+async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or_free_text() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(48);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    let who = |a: AccountId| a.to_string();
+    let jobs = |owner: String, only: Option<String>| {
+        let (pool, ring) = (&pool, &ring);
+        async move {
+            as_who!(pool, ring, org, desk, |tx, auth| orders::ai_jobs(
+                &tx,
+                &auth,
+                &owner,
+                only.as_deref()
+            )
+            .await)
+            .expect("reads")
+            .items
+        }
+    };
+    // Nothing is picked up yet: nothing is shown, to anyone.
+    assert!(jobs(who(desk), None).await.is_empty());
+
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let mine = jobs(who(desk), None).await;
+    assert_eq!(mine.len(), 1);
+    let text = String::from_utf8(mine[0].to_canonical_bytes()).unwrap();
+    // The customer's name, contact and site are free text or a reference: none of them leave.
+    for banned in ["Riverside Council", "J. Okafor", "site:riverside", "okafor"] {
+        assert!(!text.contains(banned), "{banned} left in {text}");
+    }
+    assert_eq!(
+        field(field(&mine[0], "answers"), "bandwidth"),
+        &Json::Str("10G".into())
+    );
+    assert_eq!(field(&mine[0], "kind"), &Json::Str("OrderJob".into()));
+    assert_eq!(
+        field(&mine[0], "id"),
+        &Json::Str(format!("order:{}:check", view.id))
+    );
+    // Someone else sees nothing of it, and one item is found by its id alone.
+    assert!(jobs(who(steward), None).await.is_empty());
+    assert_eq!(
+        jobs(who(desk), Some(format!("order:{}:check", view.id)))
+            .await
+            .len(),
+        1
+    );
+    assert!(jobs(who(desk), Some("order:nothing:check".into()))
+        .await
+        .is_empty());
+}
+
+async fn seen(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    acting_as: AccountId,
+    owner: AccountId,
+    only: Option<String>,
+) -> Vec<Json> {
+    let owner = owner.to_string();
+    as_who!(pool, ring, org, acting_as, |tx, auth| orders::ai_jobs(
+        &tx,
+        &auth,
+        &owner,
+        only.as_deref()
+    )
+    .await)
+    .expect("reads")
+    .items
+}
+
+#[tokio::test]
+async fn an_ai_sees_a_job_only_while_its_person_holds_it_in_their_own_organisation() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(50);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let id = format!("order:{}:check", view.id);
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+
+    // Another organisation, asking for the first one's person and the first one's order by id,
+    // reads nothing of it.
+    let other = an_org(&pool, &ring, 2).await;
+    let outsider = other.stewards[0].account;
+    assert!(seen(&pool, &ring, &other, outsider, desk, None)
+        .await
+        .is_empty());
+    assert!(seen(&pool, &ring, &other, outsider, desk, Some(id.clone()))
+        .await
+        .is_empty());
+
+    // A colleague on the same team takes the job over: it leaves the first person's reading.
+    let desk2 = a_member(&pool, &ring, org, "desk-two").await;
+    add(
+        &pool,
+        &ring,
+        org,
+        &org.stewards[0],
+        teams::BY_STEWARD,
+        &e.teams["order-desk"],
+        desk2.account,
+    )
+    .await
+    .expect("a steward adds a member");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk2.account,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("takes it over");
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, Some(id.clone()))
+        .await
+        .is_empty());
+    assert_eq!(
+        seen(&pool, &ring, org, desk, desk2.account, None)
+            .await
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_job_held_on_the_oldest_order_is_not_hidden_behind_two_hundred_newer_ones() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(51);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let first = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &first.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    // Two hundred newer orders on which the person picked the job up and finished it: still
+    // open orders, so they are candidates, but nothing there is held.
+    for _ in 0..201 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        finish(&pool, &ring, org, desk, &v.id, "check").await;
+    }
+    let owner = desk.to_string();
+    let found = as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+        &tx, &auth, &owner, None
+    )
+    .await)
+    .expect("reads")
+    .items;
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        field(&found[0], "id"),
+        &Json::Str(format!("order:{}:check", first.id))
+    );
+}
+
+#[tokio::test]
+async fn a_job_held_on_an_order_from_before_the_index_is_found_by_the_first_read() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(54);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let first = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &first.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    for _ in 0..201 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        finish(&pool, &ring, org, desk, &v.id, "check").await;
+    }
+    // Make every order look as it did before 0304: no rows, nothing marked.
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    // One read indexes a batch of the newest orders and says plainly that it is not done; the
+    // next call finishes and finds the oldest order's held job.
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let one = read().await;
+    assert!(one.items.is_empty());
+    assert_eq!(one.notices.len(), 1, "{:?}", one.notices);
+    assert_eq!(
+        field(&one.notices[0], "what"),
+        &Json::Str("still_indexing".into())
+    );
+    assert_eq!(field(&one.notices[0], "orders_left"), &Json::Int(2));
+    let two = read().await;
+    assert!(two.notices.is_empty(), "{:?}", two.notices);
+    assert_eq!(two.items.len(), 1);
+    assert_eq!(
+        field(&two.items[0], "id"),
+        &Json::Str(format!("order:{}:check", first.id))
+    );
+}
+
+#[tokio::test]
+async fn an_open_row_whose_history_was_cancelled_is_indexed_once_and_not_forever() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(56);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+        .await
+        .expect("picks up");
+    doing(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &v.id,
+        "cancel_order",
+        &[("reason", Json::Str("not needed".into()))],
+    )
+    .await
+    .expect("cancels");
+    // The row says open while the history says cancelled, and nothing is marked indexed.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE orders SET status = 'open', holds_indexed = false \
+         WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &v.id],
+    )
+    .await
+    .unwrap();
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let seen = read().await;
+    assert!(seen.items.is_empty());
+    assert!(seen.notices.is_empty(), "{:?}", seen.notices);
+    let marked: bool = su
+        .query_one(
+            "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+            &[&org.id.to_string(), &v.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(marked);
+}
+
+#[tokio::test]
+async fn two_first_reads_of_old_orders_at_once_both_succeed_and_a_tick_is_not_a_deadlock() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(55);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let mut ids = Vec::new();
+    for _ in 0..6 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        ids.push(v.id);
+    }
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+    };
+    let (a, b, ()) = tokio::join!(
+        read(),
+        read(),
+        finish(&pool, &ring, org, desk, &ids[2], "check")
+    );
+    assert!(a.is_ok(), "{:?}", a.err());
+    assert!(b.is_ok(), "{:?}", b.err());
+    // Whatever the order of events, the index agrees with the orders afterwards.
+    let after = read().await.expect("reads");
+    assert_eq!(after.items.len(), 5);
+}
+
+#[tokio::test]
+async fn order_jobs_are_shown_only_to_every_folder_notes_connections_and_a_damaged_order_is_named()
+{
+    use fathom_server::ai::order_jobs_for;
+    use fathom_server::ai_reading::Tier;
+    use std::collections::BTreeSet;
+    let pool = support::migrated_pool().await;
+    let ring = keyring(52);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        ids.push(v.id);
+    }
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |scopes: Vec<String>, tiers: BTreeSet<Tier>, no_ai: Vec<String>| {
+        let (pool, ring) = (&pool, &ring);
+        let owner = desk.to_string();
+        async move {
+            as_who!(pool, ring, org, desk, |tx, auth| order_jobs_for(
+                &tx, &auth, &owner, &scopes, &tiers, &no_ai, None
+            )
+            .await)
+            .expect("reads")
+        }
+    };
+    let notes = tiers(&[Tier::Layout, Tier::Notes]);
+    assert_eq!(read(vec![], notes.clone(), vec![]).await.items.len(), 2);
+    // A connection limited to some folders, one below the notes level, and one in an
+    // organisation with a no-AI folder are each shown nothing, and no notice.
+    for (scopes, t, no_ai) in [
+        (vec!["place:a".to_string()], notes.clone(), vec![]),
+        (vec![], tiers(&[Tier::Layout]), vec![]),
+        (vec![], tiers(&[Tier::Layout, Tier::Addresses]), vec![]),
+        (vec![], notes.clone(), vec!["place:b".to_string()]),
+    ] {
+        let none = read(scopes, t, no_ai).await;
+        assert!(none.items.is_empty() && none.notices.is_empty());
+    }
+    // One damaged order is named, logged and skipped; the other is still read.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE order_events SET ciphertext = decode(repeat('00', 40), 'hex') \
+         WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &ids[1]],
+    )
+    .await
+    .expect("damages one order");
+    let seen = read(vec![], notes, vec![]).await;
+    assert_eq!(seen.items.len(), 1);
+    assert_eq!(
+        field(&seen.items[0], "id"),
+        &Json::Str(format!("order:{}:check", ids[0]))
+    );
+    assert_eq!(seen.notices.len(), 1);
+    assert_eq!(
+        field(&seen.notices[0], "what"),
+        &Json::Str("unreadable_order".into())
+    );
+    assert_eq!(field(&seen.notices[0], "order"), &Json::Str(ids[1].clone()));
+}
+
+async fn rows(su: &tokio_postgres::Client, org: &Org, order: &str) -> Vec<(String, String)> {
+    su.query(
+        "SELECT job_id, holder FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &order],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+    .collect()
+}
+
+#[tokio::test]
+async fn an_order_from_before_the_holds_index_is_found_and_then_indexed() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(53);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let su = support::superuser_client_on_test_database().await;
+    // Picking up wrote the plain row.
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Make it look as an order stored before the index: no row, not marked.
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    // An AI reading still finds it, through the pick-up events, and indexes it.
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Finishing the job takes the row away.
+    finish(&pool, &ring, org, desk, &view.id, "check").await;
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+}

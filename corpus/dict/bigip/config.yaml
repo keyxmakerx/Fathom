@@ -60,14 +60,6 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  - id: bigip/interface.description
-    path: [net, interface, "$i", description, "$d"]
-    binds:
-      nodes:
-        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName }, { field: description, from: "$d", scalar: Text } ] }
-    versions: "*"
-    reviewed_by: <named human>
-
   - id: bigip/interface.disabled
     path: [net, interface, "$i", disabled]
     binds:
@@ -94,17 +86,6 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  - id: bigip/vlan.description
-    path: [net, vlan, "$v", description, "$d"]
-    binds:
-      nodes:
-        - { as: n0, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: description, from: "$d", scalar: Text } ] }
-    versions: "*"
-    reviewed_by: <named human>
-
-  # A member: an interface (`1.2`) or a trunk. The VLAN's list holds both (net vlan,
-  # "interfaces"); a trunk is read as an interface of its name (README, "Not read").
-  # Tagged and untagged are both memberships; which is which is not kept.
   - id: bigip/vlan.interface
     path: [net, vlan, "$v", interfaces, "$i"]
     partial: true

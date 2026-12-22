@@ -5,6 +5,7 @@
 //! next try fifteen minutes on before anything is sent, so two servers sharing a database do not
 //! both send it, and a server that dies mid-send tries again later rather than never.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use deadpool_postgres::{Pool, Transaction};
@@ -111,13 +112,17 @@ pub struct Due {
     pub unsubscribe: Option<String>,
 }
 
-/// One row as Admin › Mail shows it.
+/// One row as Steward › Mail shows it.
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub id: String,
     pub kind: Kind,
     pub state: &'static str,
-    pub to: String,
+    /// None when it went to an address the person added for their notices, which is theirs and
+    /// not a Steward's to read.
+    pub to: Option<String>,
+    /// The person's name, when `to` is None, so a Steward still knows who the mail was for.
+    pub to_name: Option<String>,
     pub what: String,
     pub attempts: i32,
     pub created_at_unix: i64,
@@ -299,7 +304,13 @@ pub async fn claim_due(
 /// How one try ended.
 pub enum Outcome {
     Sent(String),
-    Refused { reply: String, permanent: bool },
+    Refused {
+        reply: String,
+        permanent: bool,
+    },
+    /// Nothing was sent because of this server, not the mail: it waits a minute and the try is
+    /// not counted. It stops waiting when it expires.
+    NotTried(String),
 }
 
 /// Record one try. A refusal that is worth another try waits [`RETRY_SECONDS`]; the sixth, or
@@ -330,6 +341,15 @@ pub async fn finish(
                         attempts = $2, finished_at = now(), last_reply = $3 \
                   WHERE id = $1 AND state = 'queued'",
                 &[&id, &attempts, &truncate(&reply)],
+            )
+            .await?;
+        }
+        Outcome::NotTried(reply) => {
+            tx.execute(
+                "UPDATE mail_outbox SET last_reply = $2, \
+                        next_attempt_at = now() + make_interval(secs => $3) \
+                  WHERE id = $1 AND state = 'queued'",
+                &[&id, &truncate(&reply), &(RETRY_SECONDS[0] as f64)],
             )
             .await?;
         }
@@ -399,7 +419,7 @@ pub async fn list_for_organisation(
             "SELECT id, kind, state, summary_ct, summary_nonce, attempts, \
                     EXTRACT(EPOCH FROM created_at)::bigint, \
                     CASE WHEN state = 'queued' THEN EXTRACT(EPOCH FROM next_attempt_at)::bigint END, \
-                    EXTRACT(EPOCH FROM finished_at)::bigint, last_reply \
+                    EXTRACT(EPOCH FROM finished_at)::bigint, last_reply, account_id \
                FROM mail_outbox WHERE organisation_id = $1 \
               ORDER BY created_at DESC, id DESC LIMIT $2",
             &[&organisation, &limit],
@@ -411,23 +431,51 @@ pub async fn list_for_organisation(
         Some(sealer(tx, ring).await?)
     };
     let mut out = Vec::with_capacity(rows.len());
+    let mut people: BTreeMap<String, super::people::Who> = BTreeMap::new();
     for row in rows {
         let id: String = row.get(0);
         let kind: String = row.get(1);
         let state: String = row.get(2);
         let ct: Vec<u8> = row.get(3);
         let nonce: Vec<u8> = row.get(4);
-        let (to, what) = match sealer
+        let opened = sealer
             .as_ref()
             .ok_or(MailError::Corrupt("mail key"))
             .and_then(|k| k.open(&id, "summary", &ct, &nonce))
-            .and_then(|b| sealed::unpack(&b, 2, 2))
-        {
+            .and_then(|b| sealed::unpack(&b, 2, 2));
+        let unreadable = opened.is_err();
+        let (to, what) = match opened {
             Ok(mut f) => {
                 let what = f.pop().unwrap_or_default();
                 (f.pop().unwrap_or_default(), what)
             }
             Err(_) => (String::new(), "A mail Fathom could not open".to_string()),
+        };
+        // A mail to a person's account is shown with its address only when that is the address
+        // they sign in with, as it is now. A mail with no account went where a Steward typed.
+        let last_reply: Option<String> = row.get(9);
+        let account: Option<String> = row.get(10);
+        let (to, to_name, last_reply) = match &account {
+            Some(account) if !to.is_empty() => {
+                if !people.contains_key(account) {
+                    let who = super::people::who(tx, account).await?;
+                    people.insert(account.clone(), who);
+                }
+                let who = &people[account];
+                if who
+                    .sign_in
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&to))
+                {
+                    (Some(to), None, last_reply)
+                } else {
+                    let reply = last_reply.map(|r| without_words(&r));
+                    (None, who.name.clone(), reply)
+                }
+            }
+            // Nothing says whose address the reply may repeat.
+            _ if unreadable => (Some(to), None, last_reply.map(|_| UNREADABLE.to_string())),
+            _ => (Some(to), None, last_reply),
         };
         out.push(Listed {
             id,
@@ -438,16 +486,49 @@ pub async fn list_for_organisation(
                 _ => "failed",
             },
             to,
+            to_name,
             what,
             attempts: row.get(5),
             created_at_unix: row.get(6),
             next_attempt_at_unix: row.get(7),
             finished_at_unix: row.get(8),
-            last_reply: row.get(9),
+            last_reply,
         });
     }
     custody(tx, false).await?;
     Ok(out)
+}
+
+/// What went wrong or right without a word that could name the address: a relay's reply cut to
+/// its codes ("550 5.1.1"), and a sentence of Fathom's own (`smtp.rs`; it starts with a letter)
+/// cut before the colon, where it starts to quote.
+fn without_words(reply: &str) -> String {
+    if !reply.starts_with(|c: char| c.is_ascii_digit()) {
+        return reply.split(':').next().unwrap_or_default().to_string();
+    }
+    let mut words = reply.split([' ', '-']);
+    let Some(code) = words.next().filter(|w| w.len() == 3 && all_digits(w)) else {
+        return UNREADABLE.to_string();
+    };
+    match words.next().filter(|w| is_enhanced_code(w)) {
+        Some(enhanced) => format!("{code} {enhanced}"),
+        None => code.to_string(),
+    }
+}
+
+/// Shown in place of a mail server's reply that cannot be shown safely.
+const UNREADABLE: &str = "Reply unreadable";
+
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `5.1.1`: a class of 2, 4 or 5, then two numbers of one to three digits (RFC 3463 §2).
+fn is_enhanced_code(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('.').collect();
+    parts.len() == 3
+        && matches!(parts[0], "2" | "4" | "5")
+        && parts[1..].iter().all(|p| p.len() <= 3 && all_digits(p))
 }
 
 fn truncate(s: &str) -> String {
@@ -457,6 +538,29 @@ fn truncate(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_without_its_words_keeps_the_codes_and_our_own_sentences() {
+        for (reply, kept) in [
+            ("550 5.1.1 <sam@home.example>: no such user", "550 5.1.1"),
+            ("550 sam@home.example unknown", "550"),
+            ("250-2.0.0 Ok: queued", "250 2.0.0"),
+            ("550 5551234567 no such user", "550"),
+            ("550 5.1.5551234567 no such user", "550"),
+            ("550 10.20.0.9 refused", "550"),
+            ("5551234567 no such user", "Reply unreadable"),
+            (
+                "The mail server did not answer in time.",
+                "The mail server did not answer in time.",
+            ),
+            (
+                "Fathom could not send this mail: sam@home.example",
+                "Fathom could not send this mail",
+            ),
+        ] {
+            assert_eq!(without_words(reply), kept);
+        }
+    }
 
     #[test]
     fn the_retry_schedule_is_the_decided_one() {

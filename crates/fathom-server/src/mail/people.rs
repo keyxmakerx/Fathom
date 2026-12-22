@@ -141,12 +141,17 @@ async fn sealer(tx: &Transaction<'_>, ring: &KeyRing) -> Result<Sealer, MailErro
     Sealer::open_with(tx, ring, KDF_PEOPLE, AAD_PEOPLE).await
 }
 
-/// The sign-in of `account`, when it is an address. Read by setting `app.account_id` to that
-/// account for one statement (`accounts_readable`'s own-row clause) and putting it back.
-pub async fn sign_in_address(
-    tx: &Transaction<'_>,
-    account: &str,
-) -> Result<Option<String>, MailError> {
+/// An account's name, and its sign-in when that is an address.
+#[derive(Debug, Clone, Default)]
+pub struct Who {
+    pub name: Option<String>,
+    pub sign_in: Option<String>,
+    pub disabled: bool,
+}
+
+/// Who `account` is. Read by setting `app.account_id` to that account for one statement
+/// (`accounts_readable`'s own-row clause) and putting it back.
+pub async fn who(tx: &Transaction<'_>, account: &str) -> Result<Who, MailError> {
     let prior: String = tx
         .query_one(
             "SELECT coalesce(current_setting('app.account_id', true), '')",
@@ -158,15 +163,28 @@ pub async fn sign_in_address(
         .await?;
     let row = tx
         .query_opt(
-            "SELECT email FROM accounts WHERE id = $1 AND disabled_at IS NULL",
+            "SELECT email, display_name, disabled_at IS NOT NULL FROM accounts WHERE id = $1",
             &[&account],
         )
         .await?;
     tx.execute("SELECT set_config('app.account_id', $1, true)", &[&prior])
         .await?;
     Ok(row
-        .map(|r| r.get::<_, String>(0))
-        .filter(|a| plausible_address(a)))
+        .map(|r| Who {
+            name: Some(r.get(1)),
+            sign_in: Some(r.get::<_, String>(0)).filter(|a| plausible_address(a)),
+            disabled: r.get(2),
+        })
+        .unwrap_or_default())
+}
+
+/// Where mail to `account`'s sign-in goes: nowhere when it is disabled or not an address.
+pub async fn sign_in_address(
+    tx: &Transaction<'_>,
+    account: &str,
+) -> Result<Option<String>, MailError> {
+    let who = who(tx, account).await?;
+    Ok(who.sign_in.filter(|_| !who.disabled))
 }
 
 /// Where `account`'s notices go.

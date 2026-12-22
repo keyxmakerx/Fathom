@@ -21,7 +21,7 @@ import {
 } from '../../api/aiPlanIdeas';
 import { ago } from '../../time';
 import { plural } from '../../util/words.ts';
-import { aiError, Info } from './parts';
+import { aiError, DiffRows, Info } from './parts';
 import type { PlanIdeasState } from './AiIdeas';
 
 /** The button that accepts an idea, in the words of what it does. */
@@ -43,7 +43,7 @@ export function doneWords(idea: PlanIdea): string {
  * {@link MAX_BATCH}. */
 export function selectableIdeas(open: readonly PlanIdea[], known?: ReadonlySet<string>): PlanIdea[] {
   // A release is offered only once what still uses it is known (`known` left out: not checked).
-  return open.filter((i) => !i.stale && (i.action !== 'release' || !known || known.has(i.id))).slice(0, MAX_BATCH);
+  return open.filter((i) => !i.stale && !i.needsSteward && (i.action !== 'release' || !known || known.has(i.id))).slice(0, MAX_BATCH);
 }
 
 /** What the panel knows of the devices that still use what each release would remove. */
@@ -62,28 +62,12 @@ export function groupIdeas(open: readonly PlanIdea[]): { label: string; ideas: P
 }
 
 function Diff({ idea }: { idea: PlanIdea }) {
-  const rows = planIdeaDiff(idea);
-  if (rows.length === 0) return null;
+  const release = idea.action === 'release';
   return (
-    <dl className="ai-diff" data-testid="ai-plan-diff">
-      {rows.map((r) => (
-        <div key={r.field} className="ai-diff__row">
-          <dt>{r.label}</dt>
-          <dd>
-            {idea.action === 'release' ? (
-              <span className="ai-diff__old">{r.before || '(empty)'}</span>
-            ) : (
-              <>
-                <span className="ai-diff__old">{r.before || '(empty)'}</span>
-                <span aria-hidden="true"> → </span>
-                <span className="sr-only"> becomes </span>
-                <span className="ai-diff__new">{r.after || '(cleared)'}</span>
-              </>
-            )}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <DiffRows
+      testId="ai-plan-diff"
+      rows={planIdeaDiff(idea).map((r) => ({ key: r.field, label: r.label, before: r.before, after: release ? null : r.after }))}
+    />
   );
 }
 
@@ -126,6 +110,14 @@ export function Uses({ idea, found }: { idea: PlanIdea; found: DeviceUses | unde
   );
 }
 
+/** The name of the VLAN group a VLAN idea waits for, when that group is still a waiting idea. */
+export function waitingGroup(idea: Pick<PlanIdea, 'kind' | 'fields'>, open: readonly PlanIdea[]): string | undefined {
+  const g = idea.kind === 'vlan' ? idea.fields.group : undefined;
+  if (typeof g !== 'string' || !g.startsWith('idea:')) return undefined;
+  const name = g.slice('idea:'.length);
+  return open.some((i) => i.kind === 'vlan_group' && i.action === 'add' && i.fields.name === name) ? name : undefined;
+}
+
 /** What it takes to show one waiting idea: the card, with a tick when several can be accepted. */
 function PlanIdeaCard({
   found,
@@ -135,7 +127,10 @@ function PlanIdeaCard({
   picked,
   onPick,
   onDecide,
+  waitsFor,
 }: {
+  /** The VLAN group this VLAN idea waits for, while that group is itself only an idea. */
+  waitsFor?: string;
   found: DeviceUses | undefined;
   idea: PlanIdea;
   canDraw: boolean;
@@ -167,13 +162,23 @@ function PlanIdeaCard({
           Out of date: the record changed after the AI looked at it, so this can’t be applied. Dismiss it; the AI can look again.
         </p>
       )}
+      {waitsFor && (
+        <p className="ai-muted" role="status" data-testid="ai-plan-waits-for-group">
+          This VLAN goes in the group {waitsFor}, which isn’t made yet. Tick it with that group and choose Review selected to add them together.
+        </p>
+      )}
+      {idea.needsSteward && (
+        <p className="ai-stale" role="status" data-testid="ai-plan-needs-steward">
+          Only a Steward can make a VLAN group. Ask one to accept this; until then the VLANs that go in it wait.
+        </p>
+      )}
       <Diff idea={idea} />
       {details.length > 0 && <p className="ai-muted ai-plan-ideas__details">{details.join(' · ')}</p>}
       <Uses idea={idea} found={found} />
       {idea.why && <p className="ai-body">{idea.why}</p>}
       {canDraw ? (
         <div className="ai-actions">
-          <button type="button" className="ai-btn btn-main" disabled={busy || idea.stale || (idea.action === 'release' && found?.status !== 'ready')} onClick={() => onDecide('accept')}>
+          <button type="button" className="ai-btn btn-main" disabled={busy || idea.stale || idea.needsSteward || !!waitsFor || (idea.action === 'release' && found?.status !== 'ready')} onClick={() => onDecide('accept')}>
             {acceptWords(idea)}
           </button>
           <button type="button" className="ai-btn" disabled={busy} onClick={() => onDecide('dismiss')}>
@@ -282,6 +287,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
   const [done, setDone] = useState<string | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [review, setReview] = useState<{ ideas: PlanIdea[]; report: BatchReport } | null>(null);
+  const [dismissing, setDismissing] = useState<PlanIdea[] | null>(null);
   const open = state.planOpen;
   const groups = useMemo(() => groupIdeas(open), [open]);
   // What still uses each release, asked once for all of them. Until it is known, or if it could
@@ -332,6 +338,30 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
     try {
       const report = await decidePlanIdeas(organisationId, ideas, false);
       setReview({ ideas, report });
+    } catch (e) {
+      setError(aiError(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function dismissAll() {
+    if (!dismissing) return;
+    setBusy('batch');
+    setError(null);
+    try {
+      const report = await decidePlanIdeas(organisationId, dismissing, true, true);
+      if (report.applied) {
+        setDone(`Dismissed ${plural(dismissing.length, 'idea', 'ideas')}. They weren’t kept.`);
+        setDismissing(null);
+        setPicked(new Set());
+        state.reload();
+        onDecided?.();
+      } else {
+        const why = report.items.find((i) => i.state !== 'ok')?.why;
+        setError(`Nothing was dismissed${why ? `: ${why}` : ''}. Reload and pick again.`);
+        setDismissing(null);
+      }
     } catch (e) {
       setError(aiError(e));
     } finally {
@@ -428,6 +458,22 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
           <button type="button" className="ai-btn btn-main" disabled={chosen.length === 0 || busy !== null} onClick={() => void preview(chosen)} data-testid="ai-plan-review-open">
             Review {chosen.length > 0 ? plural(chosen.length, 'idea', 'ideas') : 'selected'}…
           </button>
+          <button type="button" className="ai-btn" disabled={chosen.length === 0 || busy !== null} onClick={() => setDismissing(chosen)} data-testid="ai-plan-dismiss-open">
+            Dismiss {chosen.length > 0 ? plural(chosen.length, 'idea', 'ideas') : 'selected'}…
+          </button>
+        </div>
+      )}
+      {dismissing && (
+        <div className="ai-batchbar ai-batchbar--confirm" role="alertdialog" aria-label="Dismiss ideas" data-testid="ai-plan-dismiss-confirm">
+          <span>
+            Dismiss {plural(dismissing.length, 'idea', 'ideas')}? {dismissing.length === 1 ? 'It isn’t' : 'They aren’t'} kept, and the AI can send new ones.
+          </span>
+          <button type="button" className="ai-btn btn-main" disabled={busy !== null} onClick={() => void dismissAll()} data-testid="ai-plan-dismiss-all">
+            Dismiss {dismissing.length}
+          </button>
+          <button type="button" className="ai-btn" onClick={() => setDismissing(null)}>
+            Back
+          </button>
         </div>
       )}
       {groups.map((g, at) => (
@@ -448,6 +494,7 @@ export function PlanIdeas({ organisationId, state, canDraw, onDecided, alwaysSho
             <PlanIdeaCard
               key={idea.id}
               found={uses[idea.id]}
+              waitsFor={waitingGroup(idea, open)}
               idea={idea}
               canDraw={canDraw}
               busy={busy !== null}

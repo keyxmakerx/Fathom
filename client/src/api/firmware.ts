@@ -388,14 +388,46 @@ export function sendImageBytes(
   });
 }
 
+/** A maintenance's firmware window: open between Start and Done, or until it lapses (migration 0307). */
+export interface FirmwareWindow {
+  window: string;
+  /** The plan's id in its design. */
+  plan: string;
+  expiresAtUnix: number;
+}
+
+const windowsPath = (organisationId: string) => `${base(organisationId)}/firmware/windows`;
+
+function parseWindow(o: Record<string, unknown>): FirmwareWindow {
+  return { window: strField(o, 'window', 'the window'), plan: strField(o, 'plan', 'the window'), expiresAtUnix: numField(o, 'expires_at_unix', 'the window') };
+}
+
+/** Opens (or replaces) the window for a plan: what Start does. Needs `firmware` on the design's folder. */
+export async function openFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<FirmwareWindow> {
+  const o = obj(json(await signedFetch('POST', windowsPath(organisationId), canonicalBody({ design: designId, plan: planId })), 'the window'), 'the window');
+  return parseWindow({ ...o, plan: planId });
+}
+
+/** Closes the plan's window, which spends the links it gave out that were not used: what Done does. */
+export async function closeFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<{ closed: boolean; urlsVoided: number }> {
+  const o = obj(json(await signedFetch('POST', `${windowsPath(organisationId)}/close`, canonicalBody({ design: designId, plan: planId })), 'the window'), 'the window');
+  return { closed: o.closed === true, urlsVoided: typeof o.urls_voided === 'number' ? o.urls_voided : 0 };
+}
+
+/** The windows open now in a design. */
+export async function listFirmwareWindows(organisationId: string, designId: string): Promise<FirmwareWindow[]> {
+  const o = obj(json(await signedFetch('GET', `${windowsPath(organisationId)}/${encodeURIComponent(designId)}`), 'the windows'), 'the windows');
+  return Array.isArray(o.windows) ? o.windows.map((w) => parseWindow(obj(w, 'a window'))) : [];
+}
+
 /**
- * Issues a one-time link for a staged image. Steward access is needed; the link lasts 15 minutes.
+ * Issues a one-time link for a staged image, inside an open firmware window (`window`). Steward access is needed; the link lasts 15 minutes, or until the window ends.
  * `warningsPassed` are the codes of the warnings the person was shown and went past; the server seals
  * them with the link's history entry. None sends no body, as before.
  */
-export async function issueFetchLink(organisationId: string, imageId: string, warningsPassed: readonly string[] = []): Promise<FetchLink> {
+export async function issueFetchLink(organisationId: string, imageId: string, window: string, warningsPassed: readonly string[] = []): Promise<FetchLink> {
   const path = `${base(organisationId)}/firmware/${encodeURIComponent(imageId)}/fetch-urls`;
-  const bytes = warningsPassed.length === 0 ? await signedFetch('POST', path) : await signedFetch('POST', path, canonicalBody({ warnings_passed: [...new Set(warningsPassed)].sort() }));
+  const bytes = await signedFetch('POST', path, canonicalBody(warningsPassed.length === 0 ? { window } : { warnings_passed: [...new Set(warningsPassed)].sort(), window }));
   const o = obj(json(bytes, 'the link'), 'the link');
   return {
     imageId: strField(o, 'image_id', 'the link'),
@@ -421,9 +453,10 @@ export async function retireImage(organisationId: string, imageId: string): Prom
 /** One thing that happened to an image, read from the organisation's sealed history. */
 export interface FirmwareActivity {
   seq: number;
-  type: 'firmware_staged' | 'firmware_fetch_issued' | 'firmware_fetch_redeemed' | 'firmware_models_changed' | 'firmware_retired' | string;
+  type: 'firmware_window_opened' | 'firmware_window_closed' | 'firmware_staged' | 'firmware_fetch_issued' | 'firmware_fetch_redeemed' | 'firmware_models_changed' | 'firmware_retired' | string;
   atUnix: number;
-  imageId: string;
+  /** The image it was about; null for a maintenance's firmware window entries, which have none. */
+  imageId: string | null;
   /** Who did it, or for a download, who asked for its link. Null when the account is gone. */
   byName: string | null;
   /** A download's address, as the server saw the request. */
@@ -446,7 +479,7 @@ export function parseActivity(bytes: Uint8Array): FirmwareActivity[] {
       seq: numField(o, 'seq', `activity ${i}`),
       type: strField(o, 'type', `activity ${i}`),
       atUnix: numField(o, 'at_unix', `activity ${i}`),
-      imageId: strField(o, 'image', `activity ${i}`),
+      imageId: optStr(o, 'image'),
       byName: optStr(o, 'by_name'),
       source: optStr(o, 'source'),
       warningsPassed: strings(o.warnings_passed),

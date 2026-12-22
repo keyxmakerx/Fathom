@@ -43,6 +43,8 @@ export interface OwnNetworkOffer {
   onMake: (name: string, prepared: PreparedOwnNetwork) => Promise<boolean>;
   busy: boolean;
   error: string | null;
+  /** A plain hint, not a failure: what happens next, while the code prompt is up. */
+  notice?: string | null;
   /** Admin's verification-code prompt, when making the network is waiting on it. */
   codePrompt: ReactNode;
 }
@@ -172,8 +174,9 @@ export function OwnNetworkCard({ offer }: { offer: OwnNetworkOffer }) {
           {prepared.recoveryKeyText}
         </p>
         <KeySaveActions copyText={prepared.recoveryKeyText} onDownload={() => downloadRecoveryKey(prepared.recoveryKeyText)} onPrint={() => window.print()} disabled={offer.busy} />
-        <KeySaveConfirm saved={saved} onSavedChange={setSaved} onContinue={() => void offer.onMake(sendable, prepared)} busy={offer.busy} busyLabel={`Making ${sendable}…`} />
+        <KeySaveConfirm saved={saved} onSavedChange={setSaved} onContinue={() => void offer.onMake(sendable, prepared)} busy={offer.busy} locked={offer.codePrompt != null} busyLabel={`Making ${sendable}…`} />
         {offer.codePrompt}
+        {offer.notice && !offer.error && <p className="home__muted">{offer.notice}</p>}
         {offer.error && <p className="home__error">{offer.error}</p>}
       </div>
     </div>

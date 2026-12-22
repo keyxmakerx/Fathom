@@ -169,7 +169,7 @@ async fn rebuild(
             .await
             .map_err(|e| format!("{e:?}"))?;
     let payload = stored.payload;
-    let (rows, tags) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
+    let (rows, tags, addresses) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
         .await
         .map_err(|e| e.to_string())??;
     let organisation = tenant.to_string();
@@ -184,6 +184,7 @@ async fn rebuild(
         stored.version,
         &rows,
         &tags,
+        &addresses,
     )
     .await?;
     // ADR-0106: what changed for each assignee since the last build. Never on a first build,

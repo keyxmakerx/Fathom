@@ -192,6 +192,51 @@ impl Dictionary {
         Dictionary::from_sources(&sources, field_keys)
     }
 
+    /// [`load_platform`](Dictionary::load_platform) with `extra` appended to one of the
+    /// platform's files: for a test that needs an entry the shipped dictionary does not hold.
+    #[cfg(test)]
+    pub(crate) fn load_platform_with(
+        root: &Path,
+        platform: &str,
+        file: &str,
+        extra: &str,
+    ) -> Result<Dictionary, DictError> {
+        let dict_dir = root.join("corpus").join("dict").join(platform);
+        let schema =
+            fathom_schema::SchemaTree::load(&root.join("schema")).map_err(|e| DictError {
+                file: "schema".to_owned(),
+                line: 0,
+                gate: DictGate::Parse,
+                message: format!("schema tree: {e:?}"),
+            })?;
+        let mut field_keys = BTreeMap::new();
+        if let Some(keys) = &schema.field_keys {
+            for (name, key, _) in &keys.entries {
+                field_keys.insert(name.clone(), *key as u32);
+            }
+        }
+        let mut names: Vec<String> = fs::read_dir(&dict_dir)
+            .map_err(|e| DictError {
+                file: dict_dir.display().to_string(),
+                line: 0,
+                gate: DictGate::Parse,
+                message: format!("read_dir: {e}"),
+            })?
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .filter(|n| n.ends_with(".yaml"))
+            .collect();
+        names.sort();
+        let mut sources = Vec::new();
+        for name in names {
+            let mut text = fs::read_to_string(dict_dir.join(&name)).unwrap_or_default();
+            if name == file {
+                text.push_str(extra);
+            }
+            sources.push((name, text));
+        }
+        Dictionary::from_sources(&sources, field_keys)
+    }
+
     pub fn entry_count(&self) -> usize {
         self.entries.len()
     }
@@ -254,6 +299,22 @@ impl Dictionary {
                     }
                     .text(),
                 )
+            })
+            .collect()
+    }
+
+    /// The word that names each secret this dictionary destroys: the last literal of every
+    /// `secret:` entry's path (`community-name`, `proxy-ca-passphrase`, `ssl-key`). The BIG-IP
+    /// reader asks it whether a terminal's wrap split such a word across two lines.
+    pub fn secret_keywords(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter(|e| e.secret.is_some())
+            .filter_map(|e| {
+                e.path.iter().rev().find_map(|seg| match seg {
+                    PathSeg::Literal(text) => Some(text.clone()),
+                    PathSeg::Capture(_) => None,
+                })
             })
             .collect()
     }
