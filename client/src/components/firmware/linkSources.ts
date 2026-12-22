@@ -50,3 +50,31 @@ export function parseSources(text: string): Sources {
   }
   return { list: entries };
 }
+
+/** What a person typed into the address list, and the plan it was typed on. */
+export interface TypedSources {
+  readonly planId: string;
+  readonly text: string;
+}
+
+/**
+ * The list a plan's link is limited to: what was typed on *this* plan, else the plan's own devices.
+ * A list typed on another plan is never carried over (audit of #546, finding A).
+ */
+export function sourcesFor(typed: TypedSources | null, planId: string, fromDevices: string): string {
+  return typed !== null && typed.planId === planId ? typed.text : fromDevices;
+}
+
+/**
+ * Asks that may be answered late: only the newest ask, for the plan still shown, may be kept.
+ * `ask()` starts one; its `accept(planId)` says whether the answer may be used (audit of #546, finding B).
+ */
+export function newestAsk(): { ask(planId: string | null): { accept(shownPlanId: string | null): boolean } } {
+  let latest = 0;
+  return {
+    ask(planId) {
+      const mine = ++latest;
+      return { accept: (shown) => mine === latest && planId !== null && planId === shown };
+    },
+  };
+}

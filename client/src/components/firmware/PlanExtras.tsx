@@ -15,7 +15,7 @@ import { FirmwareContext } from './context';
 import { HowItGetsThere } from './ByHand';
 import { FirmwareActivityList } from './Activity';
 import { linkWarnings, warningCodes, type LinkWarning } from './linkWarnings';
-import { addressesOf, parseSources } from './linkSources';
+import { addressesOf, parseSources, sourcesFor, type TypedSources } from './linkSources';
 import { CommandNotes, CopyButton, LinkSources, LinkWarnings, copyText } from './parts';
 import { FETCH_STEP_TITLE, LINK_PLACEHOLDER, commandWithLink, maskedLink, stepTitle, upgradeGroups, type UpgradeGroup } from './upgradePlan';
 import './firmware.css';
@@ -70,11 +70,11 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
   const [passed, setPassed] = useState<Readonly<Record<string, readonly string[]>>>({});
   const groups = upgradeGroups(plan);
   // Prefilled once from the plan's devices; after that it is the person's.
-  const [sources, setSources] = useState<string | null>(null);
+  const [typed, setTyped] = useState<TypedSources | null>(null);
   const [sourcesProblem, setSourcesProblem] = useState<string | null>(null);
   if (!api || groups.length === 0) return <>{children}</>;
   const fromDevices = addressesOf(groups.flatMap((g) => g.deviceIds.flatMap((id) => deviceFirmware(api.doc, id) ?? []).map((d) => d.managementAddress))).join(', ');
-  const sourcesText = sources ?? fromDevices;
+  const sourcesText = sourcesFor(typed, plan.id, fromDevices);
   const byStep = new Map(groups.flatMap((g) => (g.fetchStep ? [[g.fetchStep.id, imageOfGroup(api.doc, g)] as const] : [])));
   const get = async (imageId: string, codes: readonly string[]): Promise<FetchLink | null> => {
     const read = parseSources(sourcesText);
@@ -109,7 +109,7 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
     error,
     sources: sourcesText,
     setSources: (t) => {
-      setSources(t);
+      setTyped({ planId: plan.id, text: t });
       setSourcesProblem(null);
     },
     sourcesProblem,

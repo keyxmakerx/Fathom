@@ -612,8 +612,10 @@ try {
       check('[them] choosing the model makes the plan for its three devices', /Upgrade EX2300-24P to 23\.4R2/.test(band) && /Devices . 3/i.test(band), band.slice(0, 160));
     }
     await shot(page, '15-plan-for-them');
-    // Switching plans must not carry the first plan's typed address list or window line over: make a
-    // second plan, type a list on the first, go to the second and back, and the typed list is gone.
+    // A look at plan switching in a real page: type a list on the first plan, go to a second and back, and the
+    // typed list is gone. This drive is not in CI and cannot tell which of the two guards (the plan-keyed list
+    // and the `key={plan.id}` remount) did it, nor does it test the window line: the guards are the vitest
+    // tests in components/firmware/linkSources.planSwitch.test.ts.
     if (panelCame) {
       const list = () => T(page, 'plans-firmware').locator('[data-testid=fw-link-sources] input');
       const pickPlan = page.locator('select.plans-select');

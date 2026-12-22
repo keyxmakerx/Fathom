@@ -2,6 +2,7 @@
 // Done closes it; this line says which it is now, and lets a person close it early or open it again.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { newestAsk } from '../firmware/linkSources';
 import type { PlansController } from './usePlansController';
 
 /** "14:00", or "Tue 14:00" when it is not today: the time a window closes, in the person's own clock. */
@@ -16,13 +17,16 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
   const calls = controller.firmwareWindow;
   const planId = controller.plan?.id ?? null;
   const [closesAt, setClosesAt] = useState<number | null | 'unknown' | undefined>(undefined);
-  // Only the newest question may answer: a slow reply for an earlier plan (or an earlier ask) is dropped.
-  const asked = useRef(0);
+  // Only the newest question, for the plan still shown, may answer: a slow reply for an earlier plan or an
+  // earlier ask is dropped (audit of #546, finding B).
+  const asks = useRef(newestAsk());
+  const shown = useRef(planId);
+  shown.current = planId;
   const refresh = useCallback(() => {
     if (calls == null || planId == null) return;
-    const mine = ++asked.current;
+    const mine = asks.current.ask(planId);
     void calls.closesAt(planId).then((at) => {
-      if (asked.current === mine) setClosesAt(at);
+      if (mine.accept(shown.current)) setClosesAt(at);
     });
   }, [calls, planId]);
   const tick = controller.firmwareWindowTick;
