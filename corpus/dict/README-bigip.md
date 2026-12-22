@@ -35,6 +35,7 @@ reader does not take.
 | `ltm virtual`: `destination [ipv4:port \| ipv6.port]`, default `any:any`; `ip-protocol`, default `any`; `pool`; `source-address-translation { type [automap \| lsn \| snat \| none] pool NAME }`; `disabled \| enabled`; `vlans`, `profiles` | docs.f5.com/cli/tmsh-reference/17.0.0/modules/ltm/ltm_virtual/ |
 | `ltm pool`: `members { node_name:port … }`, a member's `address`, `state`, `session`, `monitor`; the example `10.2.3.11:http` (a service name as the port) | …/modules/ltm/ltm_pool/ |
 | `net self`: `address ip/netmask`, `vlan NAME` (required), `traffic-group`, `allow-service` | …/modules/net/net_self/ |
+| `cm device-group`: `type [ sync-only \| sync-failover ]`; `cm traffic-group`: `unit-id` ("between 1 and 15"), `ha-order`, `auto-failback-enabled`; a floating self IP is "shared by all devices in a BIG-IP traffic group" (read 2026-12-21) | …/modules/cm/cm_device-group/, …/modules/cm/cm_traffic-group/, …/modules/net/net_self/; F5, BIG-IP Device Service Clustering: Administration 14.0, "Managing Failover" |
 | `net vlan`: `interfaces { NAME { tagged \| untagged } }`, `tag`; "a list of tagged or untagged interfaces and trunks" | …/modules/net/net_vlan/ |
 | `net route`: `gw`, `network ip/netmask \| default \| default-inet6`, `interface`, `pool`, `blackhole` | …/modules/net/net_route/ |
 | `net route-domain`: "Using route domains, you can assign the same IP address to more than one device on a network"; `id` "required during creation", `parent`, `strict`, `vlans` (read 2026-12-21) | …/modules/net/net_route-domain/ |
@@ -62,6 +63,9 @@ reader does not take.
 | `source-address-translation { type snat pool S }`, `ltm snatpool S` | source translation `snat_pool` and `SnatFrom` to a NAT pool named S |
 | `net route-domain R { id 2 }` (#445) | a routing instance named R, as an EOS VRF; route domain 0 is the default table |
 | `net self S { address 10.1.20.2%2/24 }`, `net route T { gw 10.1.20.1%2 network 0.0.0.0%2/0 }` | the self IP's unit, and the route, in route domain 2's table (named by its block, or `2` when the paste has none); `%0` is the default table |
+| `cm device-group G { type sync-failover }` (#444) | the device's HA group G: the pair is one device, whose units each paste their own config (a second unit's paste joins the first's device, #444 P2) |
+| `cm traffic-group T { unit-id U auto-failback-enabled enabled }` (#444) | a redundancy group named T, numbered U, preempting when auto-failback is enabled; `traffic-group-local-only` is no group (it never fails over) |
+| `net self S { traffic-group T }` (#444) | the self IP's unit floats in T (`FloatsIn`): its address is the pair's, never one unit's. `traffic-group-local-only` floats in nothing |
 
 The F5-3 trace runs on what this reads: a trace to a pasted virtual address lists each member of its
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
@@ -75,7 +79,10 @@ pool and walks to it out of the self IP on the member's subnet, stopping where t
   never falls back to a parent's table); an IPv6 address with `%` (F5's pages give `A.B.C.D%ID`
   only, and an IPv6 `%` is also a zone); a partition's default route domain other than 0 (only
   `/Common` is read, and its default is 0).
-- **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
+- **HA** (#444): which unit is active (it is state, not config: a `cm device` block's
+  `failover-state` and a traffic group's status are never read, and nothing claims a unit is
+  active); a traffic group's `ha-order`, `ha-group` and `ha-load-factor`; `sync-only` device groups;
+  config sync itself; `cm device` and `cm trust-domain` blocks.
 - **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
   name, not as an aggregate of its links.
 - Health monitors, persistence, load-balancing method, profiles, policies, iRules (an iRule's body,

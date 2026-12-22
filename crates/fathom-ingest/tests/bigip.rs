@@ -492,6 +492,10 @@ const HA_UNIT: &str = "\
 sys global-settings {
     hostname bigip-a.example.net
 }
+cm device /Common/bigip-a.example.net {
+    failover-state active
+    self-device true
+}
 cm device-group /Common/device_trust_group {
     devices {
         /Common/bigip-a.example.net { }
@@ -555,6 +559,8 @@ fn a_traffic_group_is_a_redundancy_group_and_a_floating_self_ip_floats_in_it() {
         .iter()
         .any(|e| e.kind == EdgeKind::FloatsIn && e.from.0 == fixed));
     // Which unit is active is state, not config: nothing reads it.
+    let read_in = format!("{:?}", out.fragment.nodes);
+    assert!(!read_in.contains("active"), "{read_in}");
     let addresses = names(&out, NodeKind::Address).join("\n");
     assert!(addresses.contains("10.20.0.10") && addresses.contains("10.20.0.11"));
 }

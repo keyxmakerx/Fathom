@@ -1496,6 +1496,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (48, &[E::HasArrangementPin]),
         (49, &[E::HasGuest, E::HasGuestNic, E::VNicOn, E::BridgePort]),
         (50, &[E::HasMark]),
+        (55, &[E::FloatsIn, E::OfUnit]),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);
