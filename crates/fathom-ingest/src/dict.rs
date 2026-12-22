@@ -258,6 +258,22 @@ impl Dictionary {
             .collect()
     }
 
+    /// The word that names each secret this dictionary destroys: the last literal of every
+    /// `secret:` entry's path (`community-name`, `proxy-ca-passphrase`, `ssl-key`). The BIG-IP
+    /// reader asks it whether a terminal's wrap split such a word across two lines.
+    pub fn secret_keywords(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .filter(|e| e.secret.is_some())
+            .filter_map(|e| {
+                e.path.iter().rev().find_map(|seg| match seg {
+                    PathSeg::Literal(text) => Some(text.clone()),
+                    PathSeg::Capture(_) => None,
+                })
+            })
+            .collect()
+    }
+
     /// Every statement this dictionary reads, as words: each entry's path with `$` for a
     /// capture, one per entry, sorted. Two versions of a dictionary compare by this to say what
     /// a newer one reads that an older one does not (ADR-0044 Rule 4's upgrade offer).

@@ -53,7 +53,7 @@
 //! HTTP credential inside a quoted string ([`auth_in`]). Every line, read or not, goes to the
 //! gate's sweep before anything is stored.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blockcfg::{
     bare, destroy_line, joined_secret, logical_lines, node, secret_from, words_escaped as words,
@@ -703,6 +703,80 @@ fn scan(quoted: bool, text: &str) -> Scan {
     }
 }
 
+/// Every word that names a credential to the BIG-IP reader: the dictionary's own
+/// ([`Dictionary::secret_keywords`]) and those whose value [`value_from`] destroys.
+fn credential_keys(dict: &Dictionary) -> BTreeSet<String> {
+    let mut keys = dict.secret_keywords();
+    for k in [
+        "value",
+        "header-insert",
+        "include",
+        "user-defined",
+        "args",
+        "send",
+        "recv",
+        "recv-disable",
+        "expression",
+        "message",
+        "location",
+        "query-string",
+        "values",
+        "data",
+    ] {
+        keys.insert(k.to_owned());
+    }
+    keys
+}
+
+/// Whether a terminal's wrap of `long` put a credential's word across the break (`proxy-ca-p`
+/// then `assphrase S`), or ended the line on the word with its value on `next`
+/// (`preshared-key-encrypted` then the key). Either way `next` is the rest of a credential.
+fn wrapped_key(long: &str, next: &str, keys: &BTreeSet<String>) -> bool {
+    let last = long.split_whitespace().last().unwrap_or_default();
+    let first = next.split_whitespace().next().unwrap_or_default();
+    let named = |w: &str| keys.contains(w) || redact::names_a_secret(w);
+    named(last) || (!long.ends_with(char::is_whitespace) && named(&format!("{last}{first}")))
+}
+
+/// A line's words, read from the quote state the line before left. Outside a quote, every word;
+/// inside one, what the line holds up to the quote's close is one quoted word, and only what
+/// follows the close is read as words. A quote that does not close on the line is the whole
+/// line's.
+fn line_words(capture: &str, span: ByteSpan, quoted: bool) -> Vec<Word> {
+    if !quoted {
+        return words(capture, span);
+    }
+    let text = frame::slice(capture, span);
+    let sc = scan(true, text);
+    let end = sc.close.map_or(span.end, |at| span.start + at as u32);
+    let mut ws = vec![Word {
+        span: ByteSpan {
+            start: span.start,
+            end,
+        },
+        raw: span.start,
+        text: frame::slice(
+            capture,
+            ByteSpan {
+                start: span.start,
+                end,
+            },
+        )
+        .to_owned(),
+        quoted: true,
+    }];
+    if sc.close.is_some() && end < span.end {
+        ws.extend(words(
+            capture,
+            ByteSpan {
+                start: end + 1,
+                end: span.end,
+            },
+        ));
+    }
+    ws
+}
+
 /// Whether a run opens a script object.
 fn is_script(run: &[Word]) -> bool {
     SCRIPT_OBJECTS.iter().any(|obj| {
@@ -768,6 +842,8 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let mut closed_outside = false;
     // The margin of the last line read at the top level: the object it opens closes there.
     let mut margin = 0usize;
+    // Every word that names a credential here, for a wrap that splits one (#524's seventh round).
+    let keys = credential_keys(dict);
 
     for line in &lines {
         let span = line
@@ -781,7 +857,13 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(Outcome::new(LineOutcome::Blank));
             continue;
         }
-        let ws = words(&capture, span);
+        // The line's words, from the state the line before left (#524's seventh round): a line
+        // that begins inside a quote is that quote's to its close, and only what follows the
+        // close is words. One tracker, [`scan`], says where the close is; the tokenizer never
+        // guesses it from the line's start.
+        let began_in_quote = !(whole_depth > 0 && whole_tcl)
+            && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
+        let ws = line_words(&capture, span, began_in_quote);
         // Every line goes to the sweep, read or not.
         if sweep {
             noise.push(UnshapedLine {
@@ -873,11 +955,18 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // A wrapped rest of a long credential line is looked for only outside a quote: inside
         // one, the quote's own rule reads the line (a value that follows a credential is
         // destroyed to its close).
+        // A line at the margin inside a block, after one long enough to have been wrapped, is
+        // that line's rest: tmsh indents every line inside a block (#524's seventh round). A
+        // wrap can split any word, a block's name as easily as a credential's, so the rest is
+        // destroyed and its braces read as the line's.
+        let wrapped_rest =
+            !began_quoted && indent == 0 && !blocks.is_empty() && long_line.is_some();
         let split = !began_quoted
-            && long_line
-                .take()
-                .is_some_and(|long| joined_secret(&long, &text));
-        let continues = (std::mem::take(&mut may_continue) && !began_quoted) || split;
+            && long_line.take().is_some_and(|long| {
+                joined_secret(&long, &text) || wrapped_key(&long, &text, &keys)
+            });
+        let continues =
+            (std::mem::take(&mut may_continue) && !began_quoted) || split || wrapped_rest;
         long_line = (!sc.quoted && wrappable(&capture, span)).then(|| raw_text.clone());
 
         if whole_depth > 0 || continues {
@@ -885,6 +974,25 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // destroyed whole. Its braces still count, by the one scan, so the blocks after it
             // read right.
             out.destroy(&capture, span, line.ordinal);
+            if !tcl
+                && !began_quoted
+                && text.starts_with('#')
+                && (text.contains(['{', '}', '"']) || wrappable(&capture, span))
+            {
+                // A `#` line whose braces may or may not count, as in a block read line by line
+                // below: the rest of the object is held.
+                unsettled = Some(margin);
+                plain_quote = Some(if text.contains('"') {
+                    Plain::Held
+                } else {
+                    Plain::Closed
+                });
+                closed_outside = false;
+                whole_depth = 0;
+                in_quote = None;
+                outcomes.push(unmapped());
+                continue;
+            }
             let delta = if tcl { brace_delta(&text) } else { sc.delta };
             may_continue = !sc.quoted && wrappable(&capture, span);
             if whole_depth > 0 {
@@ -923,7 +1031,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             continue;
         }
 
-        if opens_object(&raw_text, &ws) {
+        // Inside a quote, a line is shaped as an object by its words as written, quote and all:
+        // the shape decides only whether to destroy more, never what is read.
+        let shaped = if began_quoted {
+            strip_bullets(words(&capture, span))
+        } else {
+            ws.clone()
+        };
+        if opens_object(&raw_text, &shaped) {
             if began_quoted {
                 // Inside a quoted value that runs on, a line that looks like an object is either
                 // part of the value (`description "Owner notes:` then `sys ops team contact {`)
@@ -978,8 +1093,10 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                         // after its close on the same line (`" send "S"`), which tmsh never
                         // prints and which no reading can place (#524's fifth round). A value
                         // closing on a lone `"` has nothing before it to destroy, and an empty
-                        // segment is no statement (frame.rs, invariant L).
+                        // segment is no statement (frame.rs, invariant L). A long one may have
+                        // been wrapped, its rest on the next line (#524's seventh round).
                         out.destroy(&capture, span, line.ordinal);
+                        may_continue = wrappable(&capture, span);
                         // Its braces after the close still count (`" }`), by the one scan.
                         if sc.delta > 0 {
                             // An object opened after it is read whole, as a long line's is.
@@ -999,9 +1116,30 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 }
             }
         }
-        if blocks.is_empty() && text.starts_with('#') {
+        if blocks.is_empty() && text.starts_with('#') && from_byte == span.start {
             // `#TMSH-VERSION: 15.1.8`, the line `bigip.conf` opens with.
             outcomes.push(Outcome::new(LineOutcome::Header { columns: 0 }));
+            continue;
+        }
+        if text.starts_with('#') && from_byte == span.start {
+            // A `#` line inside a block (#524's seventh round): tmsh never prints one, and no
+            // reading tells whether it is a comment, whose braces and quotes do not count, or a
+            // line whose do. It is destroyed; one that holds a brace or a quote holds the rest of
+            // the object, the quote state tracked exactly where it holds only braces.
+            out.destroy(&capture, span, line.ordinal);
+            // A long one may have been wrapped, its rest holding a brace or a quote.
+            if text.contains(['{', '}', '"']) || wrappable(&capture, span) {
+                unsettled = Some(margin);
+                plain_quote = Some(if text.contains('"') {
+                    Plain::Held
+                } else {
+                    Plain::Closed
+                });
+                closed_outside = false;
+                whole_depth = 0;
+                in_quote = None;
+            }
+            outcomes.push(unmapped());
             continue;
         }
         let prompt = if began_quoted {
@@ -1017,12 +1155,20 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         }
         let ws: Vec<Word> = ws.into_iter().filter(|w| w.raw >= from_byte).collect();
         if prompt.is_some() {
-            let (path, secret) = run_segs(&capture, &[], &ws, Place::Property);
-            if secret {
-                out.push(&path, line.ordinal, span, true, 0);
-                may_continue = wrappable(&capture, span);
+            // Typed at a prompt: never config, and a typed `create` or `modify` carries an
+            // object's properties with no place rule to read them by (#524's seventh round). The
+            // line is destroyed whole, and an object it opens is read whole to its close; a quote
+            // it leaves open runs on as a credential's.
+            out.destroy(&capture, span, line.ordinal);
+            may_continue = wrappable(&capture, span);
+            if sc.delta > 0 {
+                whole_depth = sc.delta;
+                whole_tcl = false;
+                whole_quote = sc.quoted;
+                in_quote = None;
+            } else {
+                in_quote = sc.quoted.then_some(true);
             }
-            in_quote = sc.quoted.then_some(secret);
             outcomes.push(unmapped());
             continue;
         }

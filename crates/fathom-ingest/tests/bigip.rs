@@ -1326,3 +1326,39 @@ fn the_sixth_rounds_repros_are_destroyed() {
     }
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
 }
+
+/// #524's seventh round: the checker's cases, one file each under `tests/bigip-r7/`. A
+/// second quote tracker in the tokenizer read words after a quote closed from the line's start
+/// (`" recv S`, `" records {`), a `#` line's brace closed its block, a typed `create` at a prompt
+/// had no place rule, and a terminal's wrap split a credential's or a block's word. Each case
+/// plants `Sq7kHunter22Zp4w`; no piece of it may be stored.
+#[test]
+fn the_seventh_rounds_repros_are_destroyed() {
+    let dir = repo_root().join("crates/fathom-ingest/tests/bigip-r7");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("the round's cases")
+        .map(|e| e.expect("a case").path())
+        .collect();
+    files.sort();
+    assert!(files.len() >= 40, "{} cases", files.len());
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let mut kept = Vec::new();
+    for file in &files {
+        let paste = std::fs::read(file).expect("a case reads");
+        let out = ingest_bigip(&paste, &dict).expect("within the caps");
+        let text: String = out
+            .capture
+            .text()
+            .chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect();
+        if ["Sq7kHunt", "Hunter22", "er22Zp4w"]
+            .iter()
+            .any(|p| text.contains(p))
+        {
+            kept.push(format!("{}\n{}", file.display(), out.capture.text()));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}

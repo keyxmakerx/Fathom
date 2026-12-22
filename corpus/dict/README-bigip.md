@@ -121,6 +121,16 @@ a block read whole, a value over lines, an ordinary line), so a quote a line clo
 only `user@` and `(…)` groups before `(tmos)#`. Where the state is not certain, everything is held
 to the end of the object. `tests/bigip_generated.rs` plants a secret under every credential key in
 10,000 generated pastes (nested quotes, braces, long lines, prompts, prose) and none may survive.
+The seventh round (2026-12-22) took out the tokenizer's own quote tracking: a line begun inside a
+quote is that quote's to the close the scan finds, and only what follows is read as words (`" recv
+S`, `" records {`). A `#` line inside a block is destroyed, and one holding a brace or a quote, or
+long enough to have been wrapped, holds the rest of the object. A line typed at a prompt is
+destroyed, and an object it opens (`create ltm monitor http m {`) is read whole. After a line long
+enough to have been wrapped, a line at the margin inside a block is its rest and is destroyed, and a
+credential's word split across the break (`proxy-ca-p` then `assphrase`) or ending the line marks the
+next as its value. The generator added one-line objects whose quotes run over lines, terminal wraps
+at 80, 100 and 132 columns, CRLF, tabs, `\"`, comments, typed `create` and `modify`, deeper nesting
+and eleven more keys, and runs 10,000 cases from a seed drawn per run as well as the fixed 10,000.
 Data-group record names are
 kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
 `keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
