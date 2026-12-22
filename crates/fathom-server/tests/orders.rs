@@ -1692,6 +1692,196 @@ async fn a_job_held_on_the_oldest_order_is_not_hidden_behind_two_hundred_newer_o
 }
 
 #[tokio::test]
+async fn a_job_held_on_an_order_from_before_the_index_is_found_by_the_first_read() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(54);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let first = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &first.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    for _ in 0..201 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        finish(&pool, &ring, org, desk, &v.id, "check").await;
+    }
+    // Make every order look as it did before 0304: no rows, nothing marked.
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    // One read indexes a batch of the newest orders and says plainly that it is not done; the
+    // next call finishes and finds the oldest order's held job.
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let one = read().await;
+    assert!(one.items.is_empty());
+    assert_eq!(one.notices.len(), 1, "{:?}", one.notices);
+    assert_eq!(
+        field(&one.notices[0], "what"),
+        &Json::Str("still_indexing".into())
+    );
+    assert_eq!(field(&one.notices[0], "orders_left"), &Json::Int(2));
+    let two = read().await;
+    assert!(two.notices.is_empty(), "{:?}", two.notices);
+    assert_eq!(two.items.len(), 1);
+    assert_eq!(
+        field(&two.items[0], "id"),
+        &Json::Str(format!("order:{}:check", first.id))
+    );
+}
+
+#[tokio::test]
+async fn an_open_row_whose_history_was_cancelled_is_indexed_once_and_not_forever() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(56);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+        .await
+        .expect("picks up");
+    doing(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &v.id,
+        "cancel_order",
+        &[("reason", Json::Str("not needed".into()))],
+    )
+    .await
+    .expect("cancels");
+    // The row says open while the history says cancelled, and nothing is marked indexed.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE orders SET status = 'open', holds_indexed = false \
+         WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &v.id],
+    )
+    .await
+    .unwrap();
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let seen = read().await;
+    assert!(seen.items.is_empty());
+    assert!(seen.notices.is_empty(), "{:?}", seen.notices);
+    let marked: bool = su
+        .query_one(
+            "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+            &[&org.id.to_string(), &v.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(marked);
+}
+
+#[tokio::test]
+async fn two_first_reads_of_old_orders_at_once_both_succeed_and_a_tick_is_not_a_deadlock() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(55);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let mut ids = Vec::new();
+    for _ in 0..6 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        ids.push(v.id);
+    }
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1",
+        &[&org.id.to_string()],
+    )
+    .await
+    .unwrap();
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+    };
+    let (a, b, ()) = tokio::join!(
+        read(),
+        read(),
+        finish(&pool, &ring, org, desk, &ids[2], "check")
+    );
+    assert!(a.is_ok(), "{:?}", a.err());
+    assert!(b.is_ok(), "{:?}", b.err());
+    // Whatever the order of events, the index agrees with the orders afterwards.
+    let after = read().await.expect("reads");
+    assert_eq!(after.items.len(), 5);
+}
+
+#[tokio::test]
 async fn order_jobs_are_shown_only_to_every_folder_notes_connections_and_a_damaged_order_is_named()
 {
     use fathom_server::ai::order_jobs_for;

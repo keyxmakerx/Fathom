@@ -1118,25 +1118,24 @@ async fn index_holds(
         &[&tenant, &view.id],
     )
     .await?;
-    if view.order.status() != OrderStatus::Open {
-        return Ok(());
-    }
-    for job in view.order.definition().jobs() {
-        let Some(js) = view.order.job(&job.id) else {
-            continue;
-        };
-        if js.status != JobStatus::Ready {
-            continue;
+    if view.order.status() == OrderStatus::Open {
+        for job in view.order.definition().jobs() {
+            let Some(js) = view.order.job(&job.id) else {
+                continue;
+            };
+            if js.status != JobStatus::Ready {
+                continue;
+            }
+            let Some(holder) = js.picked_by.as_deref() else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO order_job_holds (organisation_id, order_id, job_id, holder) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                &[&tenant, &view.id, &job.id, &holder],
+            )
+            .await?;
         }
-        let Some(holder) = js.picked_by.as_deref() else {
-            continue;
-        };
-        tx.execute(
-            "INSERT INTO order_job_holds (organisation_id, order_id, job_id, holder) \
-             VALUES ($1, $2, $3, $4)",
-            &[&tenant, &view.id, &job.id, &holder],
-        )
-        .await?;
     }
     tx.execute(
         "UPDATE orders SET holds_indexed = true \
@@ -1455,8 +1454,7 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
 
 /// The most orders an AI's `my_work` replays: orders the person holds a job on right now, found
 /// in SQL from the plain `order_job_holds` rows (0304), newest first. An order stored before
-/// 0304 is found through the person's pick-up events until it is next read here or acted on, which
-/// indexes it; past the cap the reading says so with a notice rather than going quiet.
+/// 0304 is indexed, once, before the first answer; past the cap the reading says so with a notice rather than going quiet.
 const AI_ORDERS: i64 = 200;
 
 /// What an AI is shown of the order jobs: the jobs, and notices about what could not be read.
@@ -1472,6 +1470,91 @@ fn notice(what: &str, extra: Vec<(&str, Json)>) -> Json {
     ];
     entries.extend(extra);
     obj(entries)
+}
+
+/// How many orders from before 0304 one AI read indexes. Each is locked and replayed, so a
+/// call stays short and a person's tick waits for at most this many; the rest follow on the next
+/// calls, and the answer says so.
+const INDEX_BATCH: i64 = 200;
+
+/// Index up to [`INDEX_BATCH`] open orders the person ever picked up a job on that are not
+/// indexed yet (orders from before 0304), newest first, before an AI's reading is answered. Each
+/// is locked first, in the order every act locks (the order's own row), and checked again under
+/// the lock, so it never races a person's tick nor a second first reader. An order that cannot
+/// be read is named in a notice and left out. When more remain, a `still_indexing` notice says
+/// how many, so the answer is never quietly short.
+async fn index_legacy_orders(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    owner: &str,
+    notices: &mut Vec<Json>,
+) -> Result<(), OrderError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let rows = tx
+        .query(
+            "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
+               AND NOT o.holds_indexed \
+               AND EXISTS (SELECT 1 FROM order_events e \
+                           WHERE e.organisation_id = o.organisation_id \
+                             AND e.order_id = o.id AND e.action = 'pick_up' \
+                             AND e.by_account = $2) \
+             ORDER BY o.number DESC LIMIT $3",
+            &[&tenant, &owner, &INDEX_BATCH],
+        )
+        .await?;
+    let mut skipped: Vec<String> = Vec::new();
+    for r in &rows {
+        let id: String = r.get(0);
+        match load(tx, auth, &id, true).await {
+            Ok(view) => {
+                let indexed: bool = tx
+                    .query_one(
+                        "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+                        &[&tenant, &id],
+                    )
+                    .await?
+                    .get(0);
+                if !indexed {
+                    index_holds(tx, auth, &view).await?;
+                }
+            }
+            Err(OrderError::Design(DesignError::Db(e))) => {
+                return Err(OrderError::Design(DesignError::Db(e)))
+            }
+            Err(OrderError::Design(DesignError::Pool(e))) => {
+                return Err(OrderError::Design(DesignError::Pool(e)))
+            }
+            Err(_) => {
+                tracing::error!(order = %id, "an order could not be read to index its holds");
+                notices.push(notice(
+                    "unreadable_order",
+                    vec![("order", Json::Str(id.clone()))],
+                ));
+                skipped.push(id);
+            }
+        }
+    }
+    if rows.len() as i64 == INDEX_BATCH {
+        let left: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM orders o WHERE o.organisation_id = $1 \
+                   AND o.status = 'open' AND NOT o.holds_indexed AND o.id <> ALL($3) \
+                   AND EXISTS (SELECT 1 FROM order_events e \
+                               WHERE e.organisation_id = o.organisation_id \
+                                 AND e.order_id = o.id AND e.action = 'pick_up' \
+                                 AND e.by_account = $2)",
+                &[&tenant, &owner, &skipped],
+            )
+            .await?
+            .get(0);
+        if left > 0 {
+            notices.push(notice(
+                "still_indexing",
+                vec![("orders_left", Json::Int(left))],
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The order jobs picked up by `owner` and still in hand, as an AI may read them (ADR-0086
@@ -1515,24 +1598,21 @@ pub async fn ai_jobs(
             .map(|r| r.get(0))
             .collect()
         }
-        None => tx
-            .query(
+        None => {
+            index_legacy_orders(tx, auth, owner, &mut notices).await?;
+            tx.query(
                 "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
-                   AND (EXISTS (SELECT 1 FROM order_job_holds h \
-                                WHERE h.organisation_id = o.organisation_id \
-                                  AND h.order_id = o.id AND h.holder = $2) \
-                        OR (NOT o.holds_indexed \
-                            AND EXISTS (SELECT 1 FROM order_events e \
-                                        WHERE e.organisation_id = o.organisation_id \
-                                          AND e.order_id = o.id AND e.action = 'pick_up' \
-                                          AND e.by_account = $2))) \
+                   AND EXISTS (SELECT 1 FROM order_job_holds h \
+                               WHERE h.organisation_id = o.organisation_id \
+                                 AND h.order_id = o.id AND h.holder = $2) \
                  ORDER BY o.number DESC LIMIT $3",
                 &[&tenant, &owner, &(AI_ORDERS + 1)],
             )
             .await?
             .iter()
             .map(|r| r.get(0))
-            .collect(),
+            .collect()
+        }
     };
     let mut ids = ids;
     if ids.len() as i64 > AI_ORDERS {
@@ -1563,19 +1643,6 @@ pub async fn ai_jobs(
                 continue;
             }
         };
-        // An order from before 0304 is indexed the first time an AI reads it.
-        if only.is_none() {
-            let indexed: bool = tx
-                .query_one(
-                    "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
-                    &[&tenant, &order_id],
-                )
-                .await?
-                .get(0);
-            if !indexed {
-                index_holds(tx, auth, &view).await?;
-            }
-        }
         let o = &view.order;
         let def = o.definition();
         for job in def.jobs() {

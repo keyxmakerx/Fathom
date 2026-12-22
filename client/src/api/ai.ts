@@ -134,6 +134,21 @@ export interface IdeaPreview {
   links: { kind: string; from: string; to: string }[];
 }
 
+/** One field an add gives what it adds. `hidden`: the server held the value back because it looks like a credential. */
+export interface IdeaField {
+  field: string;
+  value: unknown;
+  hidden: boolean;
+}
+
+/** One operation Accept makes, in full, as the server sends it to a person who can read the design (audit 2026-12-21
+ * section 2): the AI's own words, so nothing of them is trusted as more than text. */
+export type IdeaOperation =
+  | { op: 'set'; element: string; field: string; value: unknown; hidden: boolean }
+  | { op: 'remove'; element: string }
+  | { op: 'add_node'; kind: string; name: string | null; fields: IdeaField[] }
+  | { op: 'add_edge'; kind: string; from: string; to: string; name: string | null; fields: IdeaField[] };
+
 export interface AiIdea {
   id: string;
   key: string;
@@ -146,6 +161,8 @@ export interface AiIdea {
   changes: number | null;
   /** What Accept and apply would touch; null when the idea is steps only. */
   preview: IdeaPreview | null;
+  /** Every operation Accept makes, in order; empty for an idea of steps only, or one already decided. */
+  operations: IdeaOperation[];
   createdAt: number;
   state: 'open' | 'accepted' | 'dismissed';
   decidedBy: string | null;
@@ -238,6 +255,30 @@ function parsePreview(raw: unknown): IdeaPreview | null {
   };
 }
 
+function parseFields(raw: unknown): IdeaField[] {
+  return Array.isArray(raw)
+    ? raw
+        .filter((f): f is Record<string, unknown> => f != null && typeof f === 'object')
+        .map((f) => ({ field: str(f.field), value: f.value ?? null, hidden: f.hidden === true }))
+    : [];
+}
+
+/** The operations a person is shown; one that is not an operation Fathom knows is left out. */
+export function parseOperations(raw: unknown): IdeaOperation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IdeaOperation[] = [];
+  for (const r of raw) {
+    if (r == null || typeof r !== 'object') continue;
+    const o = r as Record<string, unknown>;
+    const name = typeof o.name === 'string' ? o.name : null;
+    if (o.op === 'set') out.push({ op: 'set', element: str(o.element), field: str(o.field), value: o.value ?? null, hidden: o.hidden === true });
+    else if (o.op === 'remove') out.push({ op: 'remove', element: str(o.element) });
+    else if (o.op === 'add_node') out.push({ op: 'add_node', kind: str(o.kind), name, fields: parseFields(o.fields) });
+    else if (o.op === 'add_edge') out.push({ op: 'add_edge', kind: str(o.kind), from: str(o.from), to: str(o.to), name, fields: parseFields(o.fields) });
+  }
+  return out;
+}
+
 export function parseIdea(raw: unknown): AiIdea {
   const o = (raw ?? {}) as Record<string, unknown>;
   const state = o.state;
@@ -260,6 +301,7 @@ export function parseIdea(raw: unknown): AiIdea {
     steps,
     changes: num(o.changes),
     preview: parsePreview(o.preview),
+    operations: parseOperations(o.operations),
     createdAt: num(o.createdAt) ?? 0,
     state,
     decidedBy: typeof o.decidedBy === 'string' ? o.decidedBy : null,

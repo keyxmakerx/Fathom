@@ -178,6 +178,17 @@ async fn a_member(
     name: &str,
     capability: Option<Capability>,
 ) -> Person {
+    a_member_in(pool, ring, estate, name, None, capability).await
+}
+
+async fn a_member_in(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    name: &str,
+    scope: Option<repo::ScopeId>,
+    capability: impl Into<Option<Capability>>,
+) -> Person {
     let person = an_account(pool, name).await;
     repo::add_member(
         pool,
@@ -189,7 +200,7 @@ async fn a_member(
     .await
     .expect("membership");
     enrol_account_key(pool, ring, estate.organisation, &person).await;
-    if let Some(capability) = capability {
+    if let Some(capability) = capability.into() {
         let subject = person.account;
         let mut client = pool.get().await.unwrap();
         let tx = client.transaction().await.unwrap();
@@ -208,7 +219,7 @@ async fn a_member(
             &tx,
             &auth,
             &GrantRequest {
-                scope: None,
+                scope,
                 subject,
                 capability,
                 expires_at_unix: now_unix() + 30 * 24 * 3600,
@@ -1206,6 +1217,133 @@ async fn a_device_is_read_only_with_a_read_only_snmp_login_marked_on_it_or_set_f
         .unwrap()
         .with_snmp_auth(Some("sha256"))
         .is_err());
+}
+
+/// A design with one device at `address`, in a new folder of its own; the folder and the design.
+async fn a_design_with_a_device_at(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    seed: u128,
+    address: &str,
+) -> (repo::ScopeId, String) {
+    use fathom_graph::{
+        Actor, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+    };
+    use fathom_id::Ulid;
+    use fathom_ir::generated::ir_types::{DeviceField, NodeKind};
+    use fathom_ir::scalar;
+    let steward = estate.steward.account;
+    let scope = repo::create_scope(
+        pool,
+        estate.organisation,
+        steward,
+        None,
+        ScopeKind::Network,
+        &unique("folder"),
+    )
+    .await
+    .expect("folder")
+    .id;
+    let design = fathom_server::designs::create_design(pool, estate.organisation, steward, scope)
+        .await
+        .expect("design");
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(fathom_graph::BatchId(Ulid(seed * 10)), "device")
+        .unwrap();
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .unwrap();
+    g.set_field(
+        device.into(),
+        DeviceField::ManagementAddress.key(),
+        scalar::IpAddr(address.parse().expect("an address")),
+        prov,
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    let schema = fathom_ir::generated::ir_types::SCHEMA_VERSION
+        .strip_prefix("0.")
+        .and_then(|m| m.parse().ok())
+        .unwrap();
+    fathom_server::designs::write_version(
+        pool,
+        ring,
+        estate.organisation,
+        steward,
+        design,
+        &fathom_workspace::write_plain(&g).unwrap(),
+        schema,
+    )
+    .await
+    .expect("saved");
+    (scope, design.to_string())
+}
+
+/// **A range's login is never opened for someone at an address that is also drawn in a design
+/// they cannot read, whatever way the address is written there** (security audit 2026-12-21,
+/// finding 3). A login marked on the device itself still is.
+#[tokio::test]
+async fn a_ranges_login_stays_shut_where_the_address_is_drawn_out_of_sight() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let (own_folder, own) =
+        a_design_with_a_device_at(&pool, &ring, &estate, 9_401, "10.20.0.9").await;
+    a_design_with_a_device_at(&pool, &ring, &estate, 9_402, "::ffff:10.20.0.9").await;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let bob = a_member_in(
+        &pool,
+        &ring,
+        &estate,
+        "bob",
+        Some(own_folder),
+        Capability::Draw,
+    )
+    .await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    // Marked on `dev-1` of the design, set for the range, and used here on `dev-2`.
+    let login = an_snmp_login(&pool, &ring, &estate, &alice, &a, &fk, &own, true).await;
+
+    let attempt = |who: &Person, element: &str, address: &str, in_range: bool| {
+        let mut t = target(&own, address);
+        t.element = element.to_string();
+        t.range.login = in_range.then(|| login.id.clone());
+        let (fk, id) = (Arc::clone(&fk), login.id.clone());
+        with_auth(&pool, &ring, org, who.account, move |tx, auth| {
+            Box::pin(async move {
+                device_reading::withhold_range_login(tx, auth, None, &mut t).await?;
+                device_reading::open_login(tx, auth, &fk, &t, Protocol::Snmp, &id)
+                    .await
+                    .map(|(l, _)| l.user.clone())
+            })
+        })
+    };
+    attempt(&alice, "dev-2", "10.20.0.9", true)
+        .await
+        .expect("alice can read both designs");
+    attempt(&bob, "dev-2", "10.20.0.10", true)
+        .await
+        .expect("an address drawn nowhere else");
+    let filed = chain_types(org).await.len();
+    let refused = attempt(&bob, "dev-2", "10.20.0.9", true).await;
+    let none = attempt(&bob, "dev-2", "10.20.0.9", false).await;
+    assert!(matches!(none, Err(VaultError::NotAllowed(_))), "{none:?}");
+    assert_eq!(format!("{refused:?}"), format!("{none:?}"));
+    assert_eq!(chain_types(org).await.len(), filed, "nothing was opened");
+    attempt(&bob, "dev-1", "10.20.0.9", true)
+        .await
+        .expect("marked on the device by the person who holds it");
 }
 
 fn target(design: &str, address: &str) -> device_reading::Target {

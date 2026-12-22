@@ -348,6 +348,7 @@ async fn app_with(
         } else {
             ClientAddress::peer()
         },
+        registrations: fathom_server::sessions::AppRegistrationBudget::new(Arc::clone(&sessions)),
         connector: connector.clone(),
     };
     let design_state = DesignApiState {
@@ -424,7 +425,7 @@ fn a_payload(seed: u128) -> Vec<u8> {
     fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
 }
 
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 52;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 53;
 
 fn save_body(payload: &[u8]) -> Vec<u8> {
     let mut out = CURRENT_SCHEMA_WIRE_VERSION.to_le_bytes().to_vec();
@@ -1512,7 +1513,7 @@ async fn a_recommendation_is_decided_by_a_person_and_a_second_one_where_asked() 
     let reader = a_member(&pool, &ring, &estate, "reader", None, Capability::Read).await;
     let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 53).await;
     let o = estate.organisation;
     let owner_id = owner.account.to_string();
     let network = place.network.to_string();
@@ -2047,8 +2048,8 @@ async fn claude_signs_in_reads_through_the_same_rules_and_only_from_its_range() 
     .await;
     let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
     let steward = sign_in(addr, &estate.steward).await;
-    saved(addr, &steward, estate.organisation, place.design_a, 52).await;
-    saved(addr, &steward, estate.organisation, place.design_b, 52).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 53).await;
+    saved(addr, &steward, estate.organisation, place.design_b, 53).await;
     let o = estate.organisation;
 
     // Discovery: the 401 names the metadata, the metadata names the sign-in.
@@ -2564,6 +2565,36 @@ async fn a_refresh_token_works_once_and_the_steward_can_stop_any_app() {
 /// organisation's is a Steward's; a connection asks for its own and is refused without the
 /// organisation's; a Steward narrows it but never widens it; the organisation's tick off
 /// stops anyone widening.
+/// Security audit of 21 Dec 2026, finding 8: one address cannot fill the registrations everybody
+/// shares, and another address is not held to its count.
+#[tokio::test]
+async fn one_address_registers_only_so_many_apps() {
+    let pool = support::migrated_pool().await;
+    let addr = serve(app_with(&pool, ring(), Some(the_connector())).await).await;
+    // Refused for its redirect, so nothing is stored; counted all the same.
+    let register = |from: String| async move {
+        raw(
+            addr,
+            "POST",
+            "/oauth/register",
+            &[(TEST_SOURCE_HEADER, from)],
+            br#"{"redirect_uris": ["https://evil.example\\.claude.ai/cb"]}"#,
+        )
+        .await
+    };
+    let own = a_source_of_its_own();
+    for n in 0..fathom_server::sessions::APP_REGISTRATIONS_MAX_PER_SOURCE {
+        let (status, body) = register(own.clone()).await;
+        assert_eq!(status, "400", "{n}: {}", text(&body));
+        assert!(text(&body).contains("invalid_redirect_uri"));
+    }
+    let (status, body) = register(own).await;
+    assert_eq!(status, "429");
+    assert!(text(&body).contains("temporarily_unavailable"));
+    let (status, _) = register(a_source_of_its_own()).await;
+    assert_eq!(status, "400");
+}
+
 #[tokio::test]
 async fn changing_designs_takes_the_organisations_tick_and_the_connections() {
     let _site = support::lock_the_site_chain().await;
@@ -2904,6 +2935,7 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
         text(&answer)
     );
     let proposal = idea_id(&answer);
+    let answer_of_proposal = answer.clone();
     let (now, _, reading) = read_for_change(addr, &app_key, a, "Device").await;
     assert_eq!(now, version, "a proposal changes nothing");
     assert!(!reading.contains("core-sw2"), "{reading}");
@@ -2928,6 +2960,31 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
     let (still, _, reading) = read_for_change(addr, &app_key, a, "Device").await;
     assert_eq!(still, version, "drawing an idea changes nothing");
     assert!(!reading.contains("core-sw2"), "{reading}");
+
+    // The person deciding is shown every operation in full (audit 2026-12-21 section 2); the connection that sent
+    // them is not sent them back.
+    assert!(
+        !text(&answer_of_proposal).contains("\"operations\""),
+        "the connection's own answer holds no operations: {}",
+        text(&answer_of_proposal)
+    );
+    let (status, listed) = browser(
+        addr,
+        &owner_session,
+        "GET",
+        &format!("/organisations/{o}/designs/{a}/ai-ideas"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&listed));
+    let listed = text(&listed);
+    assert!(
+        listed.contains("\"operations\":[{")
+            && listed.contains(&format!("\"element\":\"{device}\""))
+            && listed.contains(&format!("\"field\":\"{hostname}\""))
+            && listed.contains("\"value\":\"core-sw2\""),
+        "the person is shown the operation: {listed}"
+    );
 
     // Against a version the design is not at: refused.
     let (status, answer) = ai_call(
@@ -5637,13 +5694,10 @@ async fn an_ai_suggests_an_ip_plan_entry_and_a_person_accepts_or_dismisses_it() 
     assert!(!text(&plan().await.1).contains("10.0.31.0/24"));
 
     // The AI is told what became of each.
+    // A connection at layout has no business in the plan, so it cannot list its ideas either
+    // (audit 2026-12-21, item 7); one with addresses sees only its own.
     let (status, body) = ai_call(addr, &layout_key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
-    assert_eq!(status, "200", "{}", text(&body));
-    assert_eq!(
-        text(&body).trim(),
-        "[]",
-        "a connection sees only its own ideas"
-    );
+    assert_eq!(status, "403", "{}", text(&body));
 }
 
 async fn ai_call_owned(addr: SocketAddr, app: &AiApp, body: Vec<u8>) -> (String, Vec<u8>) {
@@ -6644,7 +6698,12 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
             ("kind", s("IpamPrefix")),
             (
                 "fields",
-                canon_obj(prefix("10.0.30.0/31", Some("p2p"), None)),
+                canon_obj({
+                    // A prefix carries a name of its own (schema 0.53).
+                    let mut f = prefix("10.0.30.0/31", Some("p2p"), None);
+                    f.push(("name", s("Point to point")));
+                    f
+                }),
             ),
             ("group", s("tidy")),
         ]),
@@ -6705,7 +6764,10 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
     .await;
     let plan = text(&listed);
     assert!(
-        plan.contains("10.0.30.0/31") && plan.contains("10.0.30.9/32") && plan.contains("lab net"),
+        plan.contains("10.0.30.0/31")
+            && plan.contains("10.0.30.9/32")
+            && plan.contains("lab net")
+            && plan.contains("Point to point"),
         "{plan}"
     );
     assert!(
@@ -7002,12 +7064,12 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
         ]),
     )
     .await;
-    assert_eq!(status, "422", "{}", text(&body));
-    assert!(
-        text(&body).contains("another record") && !text(&body).contains("IpamRange 10."),
-        "a record outside the key's folders is not named: {}",
-        text(&body)
-    );
+    // An overlap with a record outside the key's folders is not said to exist (audit 2026-12-21):
+    // the idea is kept, and the Steward who accepts meets the store's refusal.
+    assert_eq!(status, "200", "{}", text(&body));
+    let kept = idea_id_of(&body);
+    let (status, body) = accept_one(addr, &steward, o, &kept, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
 
     // ---- Several ideas, one at a time, are held to the same rule as a batch.
     let third = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
@@ -7084,7 +7146,7 @@ async fn an_ai_changes_and_releases_plan_records_and_a_person_accepts_several_at
 /// number waiting still caps at 100.
 #[tokio::test]
 async fn an_ai_sends_many_plan_ideas_in_one_call() {
-    let _site = support::lock_the_site_chain().await;
+    let site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
     let estate = bootstrap(&pool, &ring).await;
@@ -7140,7 +7202,15 @@ async fn an_ai_sends_many_plan_ideas_in_one_call() {
     };
     let send = |body: Vec<u8>| {
         let key = &key;
-        async move { ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await }
+        let site = &site;
+        async move {
+            // This test is about the idea limits, so the request window starts empty each time;
+            // the window's own charge for a batch is tested by its own test.
+            site.execute("DELETE FROM ai_request_nonces", &[])
+                .await
+                .unwrap();
+            ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await
+        }
     };
     let (status, body) = send(many(0, 40)).await;
     assert_eq!(status, "200", "{}", text(&body));
@@ -7282,6 +7352,222 @@ async fn a_person_dismisses_several_plan_ideas_at_once() {
         "a dismissed idea is not dismissed twice: {}",
         text(&body)
     );
+}
+
+/// A first fill's VLANs need a group, and only a Steward makes one (sign-off ai-ip-first-fill, Q1):
+/// an AI whose key belongs to a person with Draw sends the group as an idea (add only) with the
+/// VLANs naming it; a person without Steward cannot accept the group; a VLAN alone is refused until
+/// its group is made; accepted together, the group is made first and the VLANs land in it.
+#[tokio::test]
+async fn an_ai_sends_a_vlan_group_with_its_vlans_and_a_steward_accepts_them_together() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let owner = a_member(&pool, &ring, &estate, "owner", None, Capability::Draw).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let owner_id = owner.account.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&owner_id])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let owner_session = sign_in(addr, &owner).await;
+    let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+
+    let group = |name: &str| {
+        canon_obj(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![("name", s(name)), ("vid_ranges", strs(&["10-50"]))]),
+            ),
+        ])
+    };
+    let vlan = |group_ref: &str, vid: i64, name: &str| {
+        canon_obj(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(group_ref)),
+                    ("vid", Json::Int(vid)),
+                    ("name", s(name)),
+                    ("status", s("active")),
+                ]),
+            ),
+        ])
+    };
+    let send = |ideas: Vec<Json>| {
+        let key = &key;
+        let body = canon(vec![("ideas", Json::Arr(ideas))]);
+        async move { ai_call(addr, key, "POST", "/ai/v1/ip-plan/ideas/batch", &body).await }
+    };
+    // A VLAN for a group nobody has made or sent is refused, whole.
+    let (status, body) = send(vec![vlan("idea:Bnuuy", 10, "Personal")]).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("no VLAN group named Bnuuy"),
+        "{}",
+        text(&body)
+    );
+    // The same group twice in a call is refused.
+    let (status, body) = send(vec![group("Bnuuy"), group("Bnuuy")]).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("twice"), "{}", text(&body));
+    // The group and its VLANs, in one call, in the order the AI wrote them (VLANs first).
+    let (status, body) = send(vec![
+        vlan("idea:Bnuuy", 10, "Personal"),
+        vlan("idea:Bnuuy", 20, "IoT"),
+        group("Bnuuy"),
+    ])
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let Json::Arr(made) = Json::parse_canonical(&body).expect("json") else {
+        panic!("a list: {}", text(&body))
+    };
+    let ids: Vec<String> = made
+        .iter()
+        .map(|m| match m {
+            Json::Obj(o) => str_of(o, "id"),
+            _ => panic!("an idea"),
+        })
+        .collect();
+    let (v10, v20, g) = (&ids[0], &ids[1], &ids[2]);
+    // A second group by that name is refused.
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![("name", s("Bnuuy")), ("vid_ranges", strs(&["60-70"]))]),
+            ),
+        ]),
+    )
+    .await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("already exists or is waiting"),
+        "{}",
+        text(&body)
+    );
+
+    // The card says a person without Steward cannot accept the group; a Steward can.
+    let (_, listed) = browser(
+        addr,
+        &owner_session,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(
+        text(&listed).contains("\"needsSteward\":true"),
+        "{}",
+        text(&listed)
+    );
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/ideas"),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(
+        !text(&listed).contains("\"needsSteward\":true"),
+        "{}",
+        text(&listed)
+    );
+    // Accepting the group without being a Steward is refused; so is a VLAN before its group.
+    let (status, body) = accept_one(addr, &owner_session, o, g, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("Steward"), "{}", text(&body));
+    let (status, body) = accept_one(addr, &steward, o, v10, 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    // Together, the group is made first and the VLANs land in it; the preview changes nothing.
+    let (_, body) = batch_accept(addr, &steward, o, vec![(v10, 1), (v20, 1), (g, 1)], false).await;
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("\"ok\":true"),
+        "{}",
+        text(&body)
+    );
+    let (_, body) = batch_accept(
+        addr,
+        &owner_session,
+        o,
+        vec![(v10, 1), (v20, 1), (g, 1)],
+        true,
+    )
+    .await;
+    assert!(
+        text(&body).contains("\"applied\":false") && text(&body).contains("Steward"),
+        "{}",
+        text(&body)
+    );
+    let (status, batch_body) =
+        batch_accept(addr, &steward, o, vec![(v10, 1), (v20, 1), (g, 1)], true).await;
+    let body = batch_body.clone();
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"applied\":true"), "{}", text(&body));
+    let (_, listed) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ipam/list"),
+        &canon(vec![]),
+    )
+    .await;
+    let listed = text(&listed);
+    assert!(
+        listed.contains("Bnuuy") && listed.contains("Personal") && listed.contains("IoT"),
+        "{listed}"
+    );
+    assert!(
+        !listed.contains("idea:"),
+        "the placeholder never reaches a record: {listed}"
+    );
+    // A made group is a Steward's to change: an AI may not send a change or release of one.
+    let Some(Json::Arr(accepted)) = obj(&batch_body).get("ideas").cloned() else {
+        panic!("ideas in {}", text(&batch_body))
+    };
+    let group_record = accepted
+        .iter()
+        .find_map(|i| match i {
+            Json::Obj(m) if str_of(m, "id") == *g => Some(str_of(m, "record")),
+            _ => None,
+        })
+        .expect("the group's record");
+    let (status, body) = send_idea(
+        addr,
+        &key,
+        canon(vec![
+            ("action", s("release")),
+            ("record", s(&group_record)),
+            ("version", Json::Int(1)),
+        ]),
+    )
+    .await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("Steward"), "{}", text(&body));
 }
 
 // ---------------------------------------------------------------------------
@@ -7578,6 +7864,770 @@ async fn my_work_and_read_work_show_the_order_jobs_a_person_holds_only_to_a_note
     let theirs = connect_as(addr, &steward_session, o, &[], &["layout", "notes"]).await;
     let nothing = tool_ok(&call(theirs, 7, "my_work", vec![]).await);
     assert!(kinds(&nothing).is_empty(), "{nothing:?}");
+
+    // A damaged order is named in the connection's own answer, not silently dropped.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE order_events SET ciphertext = decode(repeat('00', 40), 'hex') \
+         WHERE organisation_id = $1 AND order_id = $2",
+        &[&o.to_string(), &order],
+    )
+    .await
+    .expect("damages the order");
+    let again = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    let raw = call(again, 8, "my_work", vec![]).await;
+    let damaged = tool_ok(&raw);
+    assert_eq!(kinds(&damaged), vec!["Notice".to_string()], "{damaged:?}");
+    assert!(format!("{damaged:?}").contains("unreadable_order"));
+}
+
+#[tokio::test]
+async fn a_no_ai_folder_in_the_policy_hides_every_order_job_from_my_work_and_read_work() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let order = an_order_held_by(&pool, &ring, &estate, &reader).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let (reader_id, steward_id) = (
+        reader.account.to_string(),
+        estate.steward.account.to_string(),
+    );
+    let set_policy = |version: i64, no_ai: Vec<String>| {
+        let (steward, reader_id, steward_id) = (&steward, reader_id.clone(), steward_id.clone());
+        async move {
+            let refs: Vec<&str> = no_ai.iter().map(String::as_str).collect();
+            let (status, body) = browser(
+                addr,
+                steward,
+                "POST",
+                &format!("/organisations/{o}/ai/policy"),
+                &canon(vec![
+                    ("allowed", Json::Bool(true)),
+                    ("makers", strs(&[&reader_id, &steward_id])),
+                    ("ceiling", strs(&["layout", "addresses", "notes"])),
+                    ("maxDays", Json::Int(90)),
+                    ("secondPersonScopes", strs(&[])),
+                    ("apps", strs(&["claude"])),
+                    ("noAiScopes", strs(&refs)),
+                    ("ifVersion", Json::Int(version)),
+                ]),
+            )
+            .await;
+            assert_eq!(status, "200", "{}", text(&body));
+        }
+    };
+    set_policy(0, vec![]).await;
+    let reader_session = sign_in(addr, &reader).await;
+    let notes = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    let call = |name: &'static str, id: i64, args: Vec<(&'static str, Json)>| {
+        let access = notes.clone();
+        async move {
+            let (_, body) = mcp(
+                addr,
+                &access,
+                FROM_CLAUDE,
+                rpc(
+                    id,
+                    "tools/call",
+                    vec![("name", s(name)), ("arguments", canon_obj(args))],
+                ),
+            )
+            .await;
+            body
+        }
+    };
+    let job_id = format!("order:{order}:check");
+    let before = String::from_utf8_lossy(&call("my_work", 1, vec![]).await).to_string();
+    assert!(before.contains("OrderJob"), "{before}");
+    // A folder marked no-AI, even one the job has nothing to do with: nothing is shown or read.
+    set_policy(1, vec![place.network.to_string()]).await;
+    let after = String::from_utf8_lossy(&call("my_work", 2, vec![]).await).to_string();
+    assert!(!after.contains("OrderJob"), "{after}");
+    let one = String::from_utf8_lossy(&call("read_work", 3, vec![("work", s(&job_id))]).await)
+        .to_string();
+    assert!(one.contains("isError"), "{one}");
+}
+
+/// Security audit 2026-12-21, items 1, 4 and 7: the rules a Steward sets for designs bind the IP
+/// plan too. A folder the AI sees nothing in is not read, not named by an idea, and no longer
+/// shows its old ideas; an idea cannot be accepted once AI is off (dismissing still works); and a
+/// connection cut back to layout cannot list its ideas.
+struct Audit {
+    addr: SocketAddr,
+    steward: LiveSession,
+    owner: LiveSession,
+    owner_id: String,
+    key: AiApp,
+    o: OrganisationId,
+    folder: String,
+    other_folder: String,
+    design: DesignId,
+    version: std::cell::Cell<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_policy(
+    addr: SocketAddr,
+    steward: &LiveSession,
+    o: OrganisationId,
+    version: i64,
+    allowed: bool,
+    no_ai: &[&str],
+    ceiling: &[&str],
+    owner: &str,
+) {
+    let (st, b) = browser(
+        addr,
+        steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(allowed)),
+            ("makers", strs(&[owner])),
+            ("ceiling", strs(ceiling)),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("noAiScopes", strs(no_ai)),
+            ("ideasOnlyScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("ifVersion", Json::Int(version)),
+        ]),
+    )
+    .await;
+    assert_eq!(st, "200", "{}", text(&b));
+}
+
+impl Audit {
+    async fn new() -> (Audit, tokio_postgres::Client) {
+        let site = support::lock_the_site_chain().await;
+        let pool = support::migrated_pool().await;
+        let ring = ring();
+        let estate = bootstrap(&pool, &ring).await;
+        let place = a_place(&pool, &estate).await;
+        let owner = a_member(&pool, &ring, &estate, "audit-owner", None, Capability::Draw).await;
+        let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+        let steward = sign_in(addr, &estate.steward).await;
+        let owner_session = sign_in(addr, &owner).await;
+        let o = estate.organisation;
+        let owner_id = owner.account.to_string();
+        post_policy(
+            addr,
+            &steward,
+            o,
+            0,
+            true,
+            &[],
+            &["layout", "addresses"],
+            &owner_id,
+        )
+        .await;
+        let key = a_changing_key(addr, &owner_session, o, &["layout", "addresses"]).await;
+        let audit = Audit {
+            addr,
+            steward,
+            owner: owner_session,
+            owner_id,
+            key,
+            o,
+            folder: place.building_a.to_string(),
+            other_folder: place.network.to_string(),
+            design: place.design_a,
+            version: std::cell::Cell::new(1),
+        };
+        (audit, site)
+    }
+
+    async fn policy(&self, allowed: bool, no_ai: &[&str], ceiling: &[&str]) {
+        let v = self.version.get();
+        post_policy(
+            self.addr,
+            &self.steward,
+            self.o,
+            v,
+            allowed,
+            no_ai,
+            ceiling,
+            &self.owner_id,
+        )
+        .await;
+        self.version.set(v + 1);
+    }
+
+    async fn prefix(&self, net: &str, folder: Option<&str>) -> (String, i64) {
+        let mut f = vec![
+            ("prefix", s(net)),
+            ("status", s("active")),
+            ("is_pool", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+            ("role", s("secret-site-role")),
+        ];
+        if let Some(folder) = folder {
+            f.push(("folder", s(folder)));
+        }
+        let (st, b) = browser(
+            self.addr,
+            &self.steward,
+            "POST",
+            &format!("/organisations/{}/ipam/create", self.o),
+            &canon(vec![("kind", s("prefix")), ("fields", canon_obj(f))]),
+        )
+        .await;
+        assert_eq!(st, "200", "{}", text(&b));
+        made_record(&b)
+    }
+
+    fn add(&self, net: &str, folder: Option<&str>) -> Vec<u8> {
+        let mut f = vec![
+            ("prefix", s(net)),
+            ("status", s("active")),
+            ("is_pool", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+        ];
+        if let Some(folder) = folder {
+            f.push(("folder", s(folder)));
+        }
+        canon(vec![("kind", s("IpamPrefix")), ("fields", canon_obj(f))])
+    }
+}
+
+#[tokio::test]
+async fn a_folder_the_ai_sees_nothing_in_is_hidden_from_the_ip_plan_too() {
+    let (a, _site) = Audit::new().await;
+    let (rec, ver) = a.prefix("10.77.0.0/24", Some(&a.folder)).await;
+    let (loose, _) = a.prefix("10.77.1.0/24", None).await;
+    // Before the rule, the AI reads the folder's record: the baseline for what is hidden.
+    let (st, b) = ai_call(a.addr, &a.key, "GET", "/ai/v1/ip-plan/IpamPrefix", b"").await;
+    assert_eq!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains("10.77.0.0/24") && text(&b).contains("10.77.1.0/24"));
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    // The design in the folder is hidden (404): so is its IP plan record, and answered alike.
+    let (st, _) = ai_call(
+        a.addr,
+        &a.key,
+        "GET",
+        &format!("/ai/v1/designs/{}", a.design),
+        b"",
+    )
+    .await;
+    assert_eq!(st, "404");
+    let (st, b) = ai_call(a.addr, &a.key, "GET", "/ai/v1/ip-plan/IpamPrefix", b"").await;
+    assert_eq!(st, "200", "{}", text(&b));
+    assert!(
+        !text(&b).contains("10.77.0.0/24") && !text(&b).contains("secret-site-role"),
+        "a hidden folder's record is not read: {}",
+        text(&b)
+    );
+    // A record with no folder follows the strictest rule: hidden while any folder is.
+    assert!(!text(&b).contains("10.77.1.0/24"), "{}", text(&b));
+    let _ = loose;
+    // A change or release of it, and an add into the folder or with no folder, is refused alike.
+    let change = canon(vec![
+        ("action", s("change")),
+        ("record", s(&rec)),
+        ("version", Json::Int(ver)),
+        ("fields", canon_obj(vec![("role", s("one"))])),
+    ]);
+    let (st1, b1) = send_idea(a.addr, &a.key, change).await;
+    assert_ne!(st1, "200", "{}", text(&b1));
+    let gone = canon(vec![
+        ("action", s("release")),
+        ("record", s("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        ("version", Json::Int(1)),
+    ]);
+    let (st2, b2) = send_idea(a.addr, &a.key, gone).await;
+    assert_eq!(st1, st2, "a hidden record answers as one that is not there");
+    assert_eq!(
+        text(&b1),
+        text(&b2),
+        "same words as a record that does not exist"
+    );
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.77.5.0/24", Some(&a.folder))).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.77.6.0/24", None)).await;
+    assert_ne!(st, "200", "{}", text(&b));
+}
+
+#[tokio::test]
+async fn an_ip_plan_idea_cannot_be_accepted_once_ai_is_off_but_can_be_dismissed() {
+    let (a, _site) = Audit::new().await;
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.78.0.0/24", None)).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let one = idea_id_of(&b);
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.78.1.0/24", None)).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let two = idea_id_of(&b);
+    a.policy(false, &[], &["layout", "addresses"]).await;
+    let (st, b) = accept_one(a.addr, &a.owner, a.o, &one, 1).await;
+    assert_ne!(st, "200", "accepted while AI is off: {}", text(&b));
+    assert!(text(&b).contains("AI is off"), "{}", text(&b));
+    let (_, b) = batch_accept(a.addr, &a.steward, a.o, vec![(&one, 1), (&two, 1)], true).await;
+    assert!(
+        text(&b).contains("\"applied\":false") && text(&b).contains("AI is off"),
+        "{}",
+        text(&b)
+    );
+    let (_, listed) = browser(
+        a.addr,
+        &a.steward,
+        "POST",
+        &format!("/organisations/{}/ipam/list", a.o),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(!text(&listed).contains("10.78.0.0/24"), "nothing was made");
+    // Dismissing keeps working.
+    let (st, b) = plan_post(
+        a.addr,
+        &a.owner,
+        a.o,
+        "ideas/dismiss",
+        canon(vec![("id", s(&one)), ("version", Json::Int(1))]),
+    )
+    .await;
+    assert_eq!(st, "200", "{}", text(&b));
+}
+
+#[tokio::test]
+async fn a_connection_cut_back_to_layout_or_out_of_a_folder_lists_no_old_ideas() {
+    let (a, _site) = Audit::new().await;
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.79.0.0/24", Some(&a.folder))).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let (st, b) = send_idea(a.addr, &a.key, a.add("10.79.1.0/24", None)).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let (st, b) = ai_call(a.addr, &a.key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(st, "200");
+    assert!(text(&b).contains("10.79.0.0/24") && text(&b).contains("10.79.1.0/24"));
+    // The folder is now one the AI sees nothing in: its idea is not listed, nor the folder-less one.
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let (st, b) = ai_call(a.addr, &a.key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(st, "200");
+    assert!(
+        !text(&b).contains("10.79.0.0/24") && !text(&b).contains("10.79.1.0/24"),
+        "{}",
+        text(&b)
+    );
+    // Cut back to layout: the list is refused, as the plan is.
+    a.policy(true, &[], &["layout"]).await;
+    let (st, b) = ai_call(a.addr, &a.key, "GET", "/ai/v1/ip-plan/ideas", b"").await;
+    assert_eq!(st, "403", "{}", text(&b));
+}
+
+#[tokio::test]
+async fn a_refused_batch_of_plan_ideas_counts_toward_the_keys_request_window() {
+    let (a, _site) = Audit::new().await;
+    // Fifty ideas, the last one refused (a network the plan would not take twice is not what
+    // refuses it; a folder that does not exist is).
+    let batch = || {
+        let ideas: Vec<Json> = (0..49)
+            .map(|i| {
+                canon_obj(vec![
+                    ("kind", s("IpamPrefix")),
+                    (
+                        "fields",
+                        canon_obj(vec![
+                            ("prefix", s(&format!("10.90.{i}.0/24"))),
+                            ("status", s("active")),
+                            ("is_pool", Json::Bool(false)),
+                            ("mark_utilised", Json::Bool(false)),
+                        ]),
+                    ),
+                ])
+            })
+            .collect();
+        // The refused idea comes first: the call fails at once, having checked nothing else. It
+        // is charged the same as one that got to the end, and as a client that hangs up, because
+        // the batch's size is charged when it starts.
+        let mut all = vec![canon_obj(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s("10.91.0.0/24")),
+                    ("status", s("active")),
+                    ("folder", s("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+                ]),
+            ),
+        ])];
+        all.extend(ideas);
+        canon(vec![("ideas", Json::Arr(all))])
+    };
+    let mut statuses = Vec::new();
+    for _ in 0..4 {
+        let (st, _) = ai_call(
+            a.addr,
+            &a.key,
+            "POST",
+            "/ai/v1/ip-plan/ideas/batch",
+            &batch(),
+        )
+        .await;
+        statuses.push(st);
+    }
+    // Each call is charged its fifty ideas when it starts, however far it got: two fit the
+    // 120-request window; a third would overfill it, so it and the one after are limited.
+    assert!(
+        statuses[..2].iter().all(|s| s != "200" && s != "429"),
+        "{statuses:?}"
+    );
+    assert_eq!(statuses[2], "429", "{statuses:?}");
+    assert_eq!(statuses[3], "429", "{statuses:?}");
+}
+
+#[tokio::test]
+async fn thirty_batches_sent_at_once_cannot_push_the_window_past_its_limit() {
+    let (a, site) = Audit::new().await;
+    let ideas: Vec<Json> = (0..50)
+        .map(|i| {
+            canon_obj(vec![
+                ("kind", s("IpamPrefix")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("prefix", s(&format!("10.92.{i}.0/24"))),
+                        ("status", s("active")),
+                        ("is_pool", Json::Bool(false)),
+                        ("mark_utilised", Json::Bool(false)),
+                    ]),
+                ),
+            ])
+        })
+        .collect();
+    let body = canon(vec![("ideas", Json::Arr(ideas))]);
+    site.execute("DELETE FROM ai_request_nonces", &[])
+        .await
+        .unwrap();
+    let path = "/ai/v1/ip-plan/ideas/batch";
+    let mut sent = Vec::new();
+    for _ in 0..30 {
+        let headers = ai_headers(&a.key, "POST", path, &body, now_unix());
+        let (addr, body) = (a.addr, body.clone());
+        sent.push(tokio::spawn(async move {
+            raw(addr, "POST", path, &headers, &body).await
+        }));
+    }
+    let mut statuses = Vec::new();
+    for h in sent {
+        statuses.push(h.await.expect("a call").0);
+    }
+    let held: i64 = site
+        .query_one("SELECT count(*) FROM ai_request_nonces", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        held <= 120,
+        "the window holds {held} against a limit of 120: {statuses:?}"
+    );
+    let ran = statuses.iter().filter(|s| *s != "429").count();
+    assert!(
+        ran <= 2,
+        "{ran} batches ran against a window of 120: {statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_idea_placeholder_never_becomes_a_group_found_by_name() {
+    let (a, _site) = Audit::new().await;
+    // A group the AI cannot see, in a folder kept from it.
+    let (st, b) = browser(
+        a.addr,
+        &a.steward,
+        "POST",
+        &format!("/organisations/{}/ipam/create", a.o),
+        &canon(vec![
+            ("kind", s("vlan_group")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s("Hidden")),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(&a.folder)),
+                ]),
+            ),
+        ]),
+    )
+    .await;
+    assert_eq!(st, "200", "{}", text(&b));
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let batch = canon(vec![(
+        "ideas",
+        Json::Arr(vec![
+            canon_obj(vec![
+                ("kind", s("IpamVlanGroup")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("name", s("Hidden")),
+                        ("vid_ranges", strs(&["10-50"])),
+                        ("folder", s(&a.other_folder)),
+                    ]),
+                ),
+            ]),
+            canon_obj(vec![
+                ("kind", s("IpamVlan")),
+                (
+                    "fields",
+                    canon_obj(vec![
+                        ("group", s("idea:Hidden")),
+                        ("folder", s(&a.other_folder)),
+                        ("vid", Json::Int(20)),
+                        ("name", s("users")),
+                        ("status", s("active")),
+                    ]),
+                ),
+            ]),
+        ]),
+    )]);
+    let (st, b) = ai_call(a.addr, &a.key, "POST", "/ai/v1/ip-plan/ideas/batch", &batch).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let Json::Arr(made) = Json::parse_canonical(&b).expect("json") else {
+        panic!("a list: {}", text(&b))
+    };
+    let ids: Vec<String> = made
+        .iter()
+        .map(|m| match m {
+            Json::Obj(o) => str_of(o, "id"),
+            _ => panic!("an idea"),
+        })
+        .collect();
+    // The group meets the real one at accept and is refused; the VLAN alone, whose group idea
+    // was never accepted, is refused too and lands nowhere.
+    let (st, body) = accept_one(a.addr, &a.steward, a.o, &ids[0], 1).await;
+    assert_ne!(st, "200", "{}", text(&body));
+    let (st, body) = accept_one(a.addr, &a.steward, a.o, &ids[1], 1).await;
+    assert_ne!(st, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    let (st, body) = batch_accept(a.addr, &a.steward, a.o, vec![(&ids[1], 1)], true).await;
+    assert_eq!(st, "200", "{}", text(&body));
+    assert!(text(&body).contains("is not made yet"), "{}", text(&body));
+    let (_, listed) = browser(
+        a.addr,
+        &a.steward,
+        "POST",
+        &format!("/organisations/{}/ipam/list", a.o),
+        &canon(vec![]),
+    )
+    .await;
+    assert!(!text(&listed).contains("users"), "{}", text(&listed));
+}
+
+#[tokio::test]
+async fn a_vlan_group_name_in_a_hidden_folder_is_not_said_to_exist() {
+    let (a, _site) = Audit::new().await;
+    let group = |name: &str, folder: &str| {
+        canon(vec![
+            ("kind", s("vlan_group")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s(name)),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(folder)),
+                ]),
+            ),
+        ])
+    };
+    for (name, folder) in [("Hidden", &a.folder), ("Visible", &a.other_folder)] {
+        let (st, b) = browser(
+            a.addr,
+            &a.steward,
+            "POST",
+            &format!("/organisations/{}/ipam/create", a.o),
+            &group(name, folder),
+        )
+        .await;
+        assert_eq!(st, "200", "{}", text(&b));
+    }
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let idea = |name: &str| {
+        canon(vec![
+            ("kind", s("IpamVlanGroup")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("name", s(name)),
+                    ("vid_ranges", strs(&["10-50"])),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    // A name that clashes with a group the AI can see is refused, and says so.
+    let (st, b) = send_idea(a.addr, &a.key, idea("Visible")).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains("already exists"), "{}", text(&b));
+    // A name that clashes only with a group in a folder hidden from it is kept as any other
+    // idea, so the answer tells it nothing; the Steward who accepts meets the clash then.
+    let (st, b) = send_idea(a.addr, &a.key, idea("Hidden")).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let id = idea_id_of(&b);
+    let (st, b) = accept_one(a.addr, &a.steward, a.o, &id, 1).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains("already has that name"), "{}", text(&b));
+}
+
+#[tokio::test]
+async fn a_clash_with_a_record_the_ai_cannot_see_is_not_said_to_exist() {
+    let (a, _site) = Audit::new().await;
+    let make = |kind: &'static str, fields: Vec<(&'static str, Json)>| {
+        let (a, kind) = (&a, kind);
+        async move {
+            let (st, b) = browser(
+                a.addr,
+                &a.steward,
+                "POST",
+                &format!("/organisations/{}/ipam/create", a.o),
+                &canon(vec![("kind", s(kind)), ("fields", canon_obj(fields))]),
+            )
+            .await;
+            assert_eq!(st, "200", "{}", text(&b));
+            made_record(&b).0
+        }
+    };
+    // The group, the ASN range and the VRF are in view; what clashes with them is not.
+    let group = make(
+        "vlan_group",
+        vec![
+            ("name", s("Core")),
+            ("vid_ranges", strs(&["1-100"])),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    let range = make(
+        "asn_range",
+        vec![
+            ("name", s("Private")),
+            ("first", s("64512")),
+            ("last", s("65000")),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    let vrf = make(
+        "vrf",
+        vec![("name", s("Uniq")), ("enforce_unique", Json::Bool(true))],
+    )
+    .await;
+    make(
+        "asn",
+        vec![
+            ("asn", s("64600")),
+            ("range", s(&range)),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    make(
+        "asn",
+        vec![
+            ("asn", s("64601")),
+            ("range", s(&range)),
+            ("folder", s(&a.other_folder)),
+        ],
+    )
+    .await;
+    make(
+        "vlan",
+        vec![
+            ("group", s(&group)),
+            ("vid", s("10")),
+            ("name", s("secret")),
+            ("status", s("active")),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    make(
+        "prefix",
+        vec![
+            ("prefix", s("10.77.0.0/24")),
+            ("vrf", s(&vrf)),
+            ("status", s("active")),
+            ("is_pool", Json::Bool(false)),
+            ("mark_utilised", Json::Bool(false)),
+            ("folder", s(&a.folder)),
+        ],
+    )
+    .await;
+    a.policy(true, &[&a.folder], &["layout", "addresses"]).await;
+    let asn = |n: i64| {
+        canon(vec![
+            ("kind", s("IpamAsn")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("asn", s(&n.to_string())),
+                    ("range", s(&range)),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    let vlan = |vid: i64, name: &str| {
+        canon(vec![
+            ("kind", s("IpamVlan")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("group", s(&group)),
+                    ("vid", Json::Int(vid)),
+                    ("name", s(name)),
+                    ("status", s("active")),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    let prefix = |net: &str| {
+        canon(vec![
+            ("kind", s("IpamPrefix")),
+            (
+                "fields",
+                canon_obj(vec![
+                    ("prefix", s(net)),
+                    ("vrf", s(&vrf)),
+                    ("status", s("active")),
+                    ("is_pool", Json::Bool(false)),
+                    ("mark_utilised", Json::Bool(false)),
+                    ("folder", s(&a.other_folder)),
+                ]),
+            ),
+        ])
+    };
+    // What the AI can see still answers: a clash with it is refused.
+    let (st, b) = send_idea(a.addr, &a.key, asn(64601)).await;
+    assert_ne!(st, "200", "{}", text(&b));
+    // What it cannot see is kept like any other idea, and the Steward who accepts meets it.
+    for (what, body) in [
+        ("a hidden ASN", asn(64600)),
+        ("a hidden VLAN number", vlan(10, "fresh")),
+        ("a hidden VLAN name", vlan(11, "secret")),
+        ("a hidden prefix in a unique VRF", prefix("10.77.0.0/24")),
+    ] {
+        let (st, b) = send_idea(a.addr, &a.key, body).await;
+        assert_eq!(st, "200", "{what}: {}", text(&b));
+        let id = idea_id_of(&b);
+        let (st, b) = accept_one(a.addr, &a.steward, a.o, &id, 1).await;
+        assert_ne!(st, "200", "{what} at accept: {}", text(&b));
+    }
 }
 
 #[tokio::test]

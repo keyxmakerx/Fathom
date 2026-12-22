@@ -391,8 +391,12 @@ it is off until you list where it may go.
 - **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
   (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
   sent in order when it answers, each cut down to the level chosen at the time it is sent. Past
-  either bound the oldest are dropped and counted on the Steward's page; so are entries waiting
-  when a Steward points shipping at another host or turns it off, and the save says how many.
+  either bound the oldest are dropped and counted on the Steward's page. When a Steward points
+  shipping at another host or turns it off, the log server that is left is still sent what was
+  waiting for it, ending with a `log_shipping_set` entry whose `shipping` says `moved` or `off`;
+  what it has not taken after 24 hours (or the maximum age, if shorter) is dropped and counted.
+  Alert on that entry, and on silence: a changed port or certificate on the same host, or a host
+  taken off the list, also stops entries arriving, and no last entry says so.
 - The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
   compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
   shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
@@ -424,6 +428,19 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   range is /8 or narrower for IPv4 and /32 or narrower for IPv6; loopback, link-local, multicast,
   reserved and unspecified addresses are refused whatever is listed. Each change is on the
   organisation's history as `device_read_set`.
+- **A login set for a range** serves anyone with Draw on a design, for a device drawn there with an
+  address in that range. It is refused where the same address is drawn in a design they cannot read, and
+  the answer is the one a range with no login gives. Someone who already knows the range has a login
+  can still infer that much from being refused.
+  - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
+    member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
+    should read the device, mark the login on that device.
+  - **Longer text is not searched.** An address inside a note, a link or a captured config is not found.
+  - **After the upgrade that brings migration 0308, every design is indexed again**, a few at a time as
+    people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
+    is refused every range login.
+  - A database that ran 0308 from the unmerged branch of PR #538 before 22 December 2026 will not start
+    on this version, because the file changed. Recreate it.
 - Admin › Settings › Device reading shows whether this server reads and whether its reader is
   answering. It cannot change either: change the variable and restart.
 - This part carries the switches and the socket only. The reader answers a ping and nothing else
@@ -864,7 +881,8 @@ the way they sign in to any remote MCP server. It exists only when this is set:
 `/oauth/register` from that range. The sign-in page, `/oauth/authorize`, is opened by the person's own
 browser and may stay internal (`FATHOM_AI_SIGN_IN_URL`). Claude Code and the helper run on the person's
 computer and reach Fathom wherever the person can. The source-address check needs the proxy named in
-`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does.
+`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does. So does the limit on `/oauth/register`, 30 apps
+from one address in 15 minutes: with no proxy named, everybody behind it counts as one address.
 
 **Without the connector.** AI access does not need `FATHOM_AI_PUBLIC_URL`. A person can still connect an
 app on their own computer with the Fathom AI helper, which Fathom serves at `/fathom-ai.mjs` and which

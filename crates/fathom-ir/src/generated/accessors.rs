@@ -2772,6 +2772,11 @@ mod body {
         pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(582))
         }
+        /// `IpamPrefix.name` — `Text`, card `0..1`, emit `—`.
+        /// What the block is called, such as Personal or IoT (0.53). Free text; none reads as unnamed.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(890))
+        }
     }
     /// Typed reads for `IpamRange` fields.
     pub mod ipam_range {
@@ -2807,6 +2812,11 @@ mod body {
         /// `IpamRange.note` — `Text`, card `0..1`, emit `—`.
         pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(590))
+        }
+        /// `IpamRange.name` — `Text`, card `0..1`, emit `—`.
+        /// What the range is called, such as DHCP guests (0.53). Free text; none reads as unnamed.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(891))
         }
     }
     /// Typed reads for `IpamAddress` fields.
@@ -3926,6 +3936,8 @@ mod body {
             799 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             860 => Some((core::any::TypeId::of::<bool>(), "bool")),
             870 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            890 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            891 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             _ => None,
         }
     }
@@ -4576,6 +4588,8 @@ mod body {
             799 => crate::canon::slot_to::<crate::scalar::Text>(799, "crate::scalar::Text", value),
             860 => crate::canon::slot_to::<bool>(860, "bool", value),
             870 => crate::canon::slot_to::<bool>(870, "bool", value),
+            890 => crate::canon::slot_to::<crate::scalar::Text>(890, "crate::scalar::Text", value),
+            891 => crate::canon::slot_to::<crate::scalar::Text>(891, "crate::scalar::Text", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5224,6 +5238,8 @@ mod body {
             799 => crate::canon::slot_from::<crate::scalar::Text>(j),
             860 => crate::canon::slot_from::<bool>(j),
             870 => crate::canon::slot_from::<bool>(j),
+            890 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            891 => crate::canon::slot_from::<crate::scalar::Text>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

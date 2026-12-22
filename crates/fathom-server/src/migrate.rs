@@ -697,11 +697,26 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0304_order_job_holds.sql",
         sql: include_str!("../migrations/0304_order_job_holds.sql"),
     },
-    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305).
+    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305;
+    // 0304 belongs to the orders work).
     Migration {
         version: 305,
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
+    },
+    // An AI may suggest a VLAN group to add (sign-off ai-ip-first-fill, Q1).
+    Migration {
+        version: 306,
+        name: "0306_ai_ipam_idea_vlan_group.sql",
+        sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
+    },
+    // A log server shipping no longer goes to still gets what waited for it, for a bounded time
+    // (security audit of 21 Dec 2026, finding 5), and the addresses each design draws are indexed
+    // (finding 3). 0307 belongs to the firmware work.
+    Migration {
+        version: 308,
+        name: "0308_security_audit_fixes.sql",
+        sql: include_str!("../migrations/0308_security_audit_fixes.sql"),
     },
     // An AI's note on an order job, words only (sign-off ai-drafts-2, order mode A).
     Migration {

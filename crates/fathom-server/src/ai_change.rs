@@ -958,6 +958,101 @@ pub fn preview(asked: &Asked) -> Json {
     Json::Obj(m)
 }
 
+/// Whether a value, as a person would read it, looks like it holds a credential: any text in it, or any key.
+/// Checked again here, as the person is shown it, so a value the intake let through (a document's title and body
+/// are free text) is never put on a screen as a password or key.
+fn shows_a_secret(value: &Json) -> bool {
+    let text = |s: &str| {
+        fathom_ingest::redact::looks_like_credential(s)
+            || fathom_ingest::redact::looks_like_credential_bare(s)
+    };
+    match value {
+        Json::Str(s) => text(s),
+        Json::Arr(items) => items.iter().any(shows_a_secret),
+        Json::Obj(map) => map.iter().any(|(k, v)| text(k) || shows_a_secret(v)),
+        _ => false,
+    }
+}
+
+/// One value for a person to read: the value as the AI sent it, or nothing and `hidden` when it looks like a
+/// credential.
+fn shown_value(m: &mut BTreeMap<String, Json>, value: &Json) {
+    if shows_a_secret(value) {
+        m.insert("value".into(), Json::Null);
+        m.insert("hidden".into(), Json::Bool(true));
+    } else {
+        m.insert("value".into(), value.clone());
+    }
+}
+
+fn shown_fields(fields: &[(String, Json)]) -> Json {
+    Json::Arr(
+        fields
+            .iter()
+            .map(|(field, value)| {
+                let mut m = BTreeMap::new();
+                m.insert("field".into(), Json::Str(field.clone()));
+                shown_value(&mut m, value);
+                Json::Obj(m)
+            })
+            .collect(),
+    )
+}
+
+/// Every operation Accept makes, in order and in full, for the person deciding to read beside the Accept button
+/// (audit 2026-12-21 §2): each field set and to what, each element removed, each node or edge added with all its
+/// fields. Text is whole, a plan step or a document's body included. A value that looks like a credential is not
+/// sent: it is marked `hidden` instead. Only for someone who can read the design, never for the connection.
+pub fn shown_operations(asked: &Asked) -> Json {
+    let name_json = |n: &Option<String>| n.clone().map_or(Json::Null, Json::Str);
+    Json::Arr(
+        asked
+            .ops
+            .iter()
+            .map(|op| {
+                let mut m = BTreeMap::new();
+                match op {
+                    Ask::Set {
+                        element,
+                        field,
+                        value,
+                    } => {
+                        m.insert("op".into(), Json::Str("set".into()));
+                        m.insert("element".into(), Json::Str(element.clone()));
+                        m.insert("field".into(), Json::Str(field.clone()));
+                        shown_value(&mut m, value);
+                    }
+                    Ask::Remove { element } => {
+                        m.insert("op".into(), Json::Str("remove".into()));
+                        m.insert("element".into(), Json::Str(element.clone()));
+                    }
+                    Ask::AddNode { kind, name, fields } => {
+                        m.insert("op".into(), Json::Str("add_node".into()));
+                        m.insert("kind".into(), Json::Str(kind.clone()));
+                        m.insert("name".into(), name_json(name));
+                        m.insert("fields".into(), shown_fields(fields));
+                    }
+                    Ask::AddEdge {
+                        kind,
+                        from,
+                        to,
+                        name,
+                        fields,
+                    } => {
+                        m.insert("op".into(), Json::Str("add_edge".into()));
+                        m.insert("kind".into(), Json::Str(kind.clone()));
+                        m.insert("from".into(), Json::Str(from.clone()));
+                        m.insert("to".into(), Json::Str(to.clone()));
+                        m.insert("name".into(), name_json(name));
+                        m.insert("fields".into(), shown_fields(fields));
+                    }
+                }
+                Json::Obj(m)
+            })
+            .collect(),
+    )
+}
+
 /// `POST /ai/v1/designs/{d}/changes`: propose one change to a design. An AI never changes a
 /// design itself (owner, 2026-10-27): the change is checked as it would be made, then waits
 /// as an idea, drawn on the canvas in the plan colour, until a person accepts it, when it is
@@ -1010,6 +1105,41 @@ mod tests {
         crate::json_in::parse(j.as_bytes())
             .expect("test JSON")
             .to_canonical_bytes()
+    }
+
+    #[test]
+    fn a_person_is_shown_every_operation_in_full_and_never_a_credential() {
+        // A document's body is free text the intake does not refuse, so the display holds it back.
+        let asked = read_ask(&body(
+            r#"{"version":3,"summary":"Tidy","operations":[
+              {"op":"set","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAV","field":"management_address","value":"10.9.9.9"},
+              {"op":"set","element":"doc:01ARZ3NDEKTSV4RRFFQ69G5FAW","field":"body","value":"line one\nline two\npassword: Winter2026!"},
+              {"op":"set","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAV","field":"name","value":null},
+              {"op":"remove","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAX"},
+              {"op":"add_node","kind":"MaintenancePlan","as":"p","fields":{"title":"Patch night","notes":"step one\nstep two\nstep three"}}
+            ]}"#,
+        ))
+        .unwrap();
+        let shown = shown_operations(&asked);
+        let Json::Arr(ops) = &shown else {
+            panic!("an array")
+        };
+        assert_eq!(ops.len(), 5);
+        let get = |i: usize, k: &str| match &ops[i] {
+            Json::Obj(m) => m.get(k).cloned(),
+            _ => None,
+        };
+        assert_eq!(get(0, "value"), Some(Json::Str("10.9.9.9".into())));
+        assert_eq!(get(1, "value"), Some(Json::Null));
+        assert_eq!(get(1, "hidden"), Some(Json::Bool(true)));
+        // A cleared field is a null that is not hidden.
+        assert_eq!(get(2, "value"), Some(Json::Null));
+        assert_eq!(get(2, "hidden"), None);
+        assert_eq!(get(3, "op"), Some(Json::Str("remove".into())));
+        let text = String::from_utf8(shown.to_canonical_bytes()).unwrap();
+        assert!(!text.contains("Winter2026"), "{text}");
+        // Text is whole, not its first line.
+        assert!(text.contains("step one\\nstep two\\nstep three"), "{text}");
     }
 
     #[test]
