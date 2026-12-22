@@ -587,7 +587,11 @@ async fn call(
                 work_id = Some(w.trim().to_string());
                 note_text = Some(t);
             }
-            _ => return Err(AiError::Malformed("work is an id from my_work and text is the note")),
+            _ => {
+                return Err(AiError::Malformed(
+                    "work is an id from my_work and text is the note",
+                ))
+            }
         }
     }
     let design = match name {

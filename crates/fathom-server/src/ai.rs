@@ -2050,6 +2050,7 @@ async fn close_ideas_of(
     auth: &Authority<'_>,
     key_id: &str,
 ) -> Result<(), AiError> {
+    crate::ai_order_notes::close_of_key(tx, auth, key_id).await?;
     let organisation = auth.ctx.tenant().to_string();
     let me = auth.ctx.actor().to_string();
     let open = tx

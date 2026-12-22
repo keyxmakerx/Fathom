@@ -37,7 +37,15 @@ pub const MAX_OPEN: i64 = 100;
 
 const AAD: &[u8] = b"fathom/ai/order-note/v1";
 
-fn aad(tenant: &str, id: &str, order: &str, job: &str, key_id: &str, owner: &str, epoch: i32) -> Vec<u8> {
+fn aad(
+    tenant: &str,
+    id: &str,
+    order: &str,
+    job: &str,
+    key_id: &str,
+    owner: &str,
+    epoch: i32,
+) -> Vec<u8> {
     let mut a = Vec::new();
     crypto::lp(&mut a, AAD);
     for part in [tenant, id, order, job, key_id, owner] {
@@ -103,7 +111,10 @@ pub async fn suggest(
         tx,
         auth,
         &session.key.id,
-        (session.policy.per_minute as i64, session.policy.per_day as i64),
+        (
+            session.policy.per_minute as i64,
+            session.policy.per_day as i64,
+        ),
         work,
         text,
     )
@@ -233,23 +244,25 @@ pub async fn for_order(
     for row in &rows {
         let (id, job, key_id): (String, String, String) = (row.get(0), row.get(1), row.get(2));
         let epoch: i32 = row.get(5);
-        if !epochs.contains_key(&epoch) {
-            let key =
-                keys::org_content_key_at_epoch(tx, auth.ctx, auth.tenant_key, epoch).await?;
-            epochs.insert(epoch, key);
-        }
+        let key = match epochs.entry(epoch) {
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::btree_map::Entry::Vacant(v) => v.insert(
+                keys::org_content_key_at_epoch(tx, auth.ctx, auth.tenant_key, epoch).await?,
+            ),
+        };
         let nonce: [u8; crypto::NONCE_LEN] = row
             .get::<_, Vec<u8>>(4)
             .try_into()
             .map_err(|_| AiError::Unverifiable("order note nonce"))?;
         let plain = crypto::open(
-            &epochs[&epoch],
+            key,
             &nonce,
             &row.get::<_, Vec<u8>>(3),
             &aad(&tenant, &id, order, &job, &key_id, &me, epoch),
         )
         .map_err(|_| AiError::Unverifiable("order note body"))?;
-        let text = String::from_utf8(plain).map_err(|_| AiError::Unverifiable("order note text"))?;
+        let text =
+            String::from_utf8(plain).map_err(|_| AiError::Unverifiable("order note text"))?;
         let Json::Obj(mut m) = note_json(&id, &job, &text, row.get(6)) else {
             continue;
         };
@@ -298,15 +311,60 @@ pub async fn dismiss(
     Ok(())
 }
 
+/// A stopped key's waiting notes close with it, as its waiting ideas do (sign-off r61): each is
+/// dismissed in the name of the person who stopped the key, its body sealed empty.
+pub async fn close_of_key(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    key_id: &str,
+) -> Result<(), AiError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let me = auth.ctx.actor().to_string();
+    let rows = tx
+        .query(
+            "SELECT id, order_id, job_id, owner FROM ai_order_notes \
+             WHERE organisation_id = $1 AND key_id = $2 AND state = 'open' ORDER BY id FOR UPDATE",
+            &[&tenant, &key_id],
+        )
+        .await?;
+    for row in &rows {
+        let (id, order, job, owner): (String, String, String, String) =
+            (row.get(0), row.get(1), row.get(2), row.get(3));
+        let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
+        let nonce = crypto::random_nonce()?;
+        let ciphertext = crypto::seal(
+            &key.key,
+            &nonce,
+            b"",
+            &aad(&tenant, &id, &order, &job, key_id, &owner, key.epoch),
+        )?;
+        keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?;
+        tx.execute(
+            "UPDATE ai_order_notes SET state = 'dismissed', decided_by = $3, decided_at = now(), \
+                 version = version + 1, ciphertext = $4, nonce = $5, key_epoch = $6 \
+             WHERE organisation_id = $1 AND id = $2 AND state = 'open'",
+            &[&tenant, &id, &me, &ciphertext, &nonce.to_vec(), &key.epoch],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn words_are_plain_short_and_never_a_credential() {
-        assert_eq!(clean("  Check the VLAN first.\nThen the optic. ").unwrap(), "Check the VLAN first.\nThen the optic.");
+        assert_eq!(
+            clean("  Check the VLAN first.\nThen the optic. ").unwrap(),
+            "Check the VLAN first.\nThen the optic."
+        );
         assert!(matches!(clean("   "), Err(AiError::Malformed(_))));
-        assert!(matches!(clean(&"a ".repeat(400)), Err(AiError::Malformed(_))));
+        assert!(matches!(
+            clean(&"a ".repeat(400)),
+            Err(AiError::Malformed(_))
+        ));
         assert!(matches!(clean("bell\u{7}"), Err(AiError::Malformed(_))));
         assert!(matches!(
             clean("enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0"),

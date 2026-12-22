@@ -195,7 +195,7 @@ async function runProof(browser, ctxA, seed) {
   await signIn(A, seed.steward, STEWARD_PASSWORD);
   // With one design, sign-in lands in it; the brand goes Home.
   await A.getByText('Untitled design').first().waitFor({ timeout: 30000 });
-  await A.getByRole('button', { name: 'Northwind Networks' }).first().click();
+  await A.locator('.shell-bar__brand').first().click();
   await A.getByRole('tab', { name: 'Steward' }).waitFor({ timeout: 15000 });
 
   // ---- Steward › Order types ------------------------------------------------------
@@ -337,6 +337,26 @@ async function runProof(browser, ctxA, seed) {
   await A.getByTestId('order-row-shared').nth(1).waitFor({ timeout: 15000 }).catch(() => undefined);
   check('K3. the Work tab marks both orders that hold the same port', (await A.getByTestId('order-row-shared').count()) === 2, await A.getByTestId('orders-section').innerText());
   await shot('k3-work-rows-shared');
+
+  // An AI's few words on a job Ann holds (ADR-0086 decision 5; sign-off ai-drafts-2, words first).
+  await A.getByRole('button', { name: /Riverside depot build/ }).click();
+  await A.getByTestId('order-page').waitFor({ timeout: 15000 });
+  const aiNote = A.locator('.order-job__ai').first();
+  await aiNote.waitFor({ timeout: 15000 });
+  const aiNoteText = await aiNote.innerText();
+  check('N1. the job Ann holds shows the AI note, marked as one and from its connection', /AI note · from Claude/i.test(aiNoteText) && /ship-to address/.test(aiNoteText), aiNoteText);
+  check('N1. it says it changes nothing', /changes nothing on this order/.test(aiNoteText));
+  await shot('n1-ai-note-on-a-job');
+  await aiNote.getByRole('button', { name: 'Dismiss' }).click();
+  await A.waitForFunction(() => document.querySelectorAll('.order-job__ai').length === 0, null, { timeout: 15000 });
+  await shot('n2-ai-note-dismissed');
+  // Back to the list and in again: it is gone for good, not hidden.
+  await A.getByRole('button', { name: /All work/ }).click();
+  await A.getByRole('button', { name: /Riverside depot build/ }).click();
+  await A.getByTestId('order-page').waitFor({ timeout: 15000 });
+  await A.getByTestId('job-site-design').waitFor({ timeout: 15000 });
+  check('N2. once dismissed it is gone, and stays gone', (await A.locator('.order-job__ai').count()) === 0);
+  await A.getByRole('button', { name: /All work/ }).click();
 
   // A stage sent back in place of its sign-off, to an earlier stage, with a reason.
   await A.getByRole('button', { name: /Pier Cafe/ }).click();

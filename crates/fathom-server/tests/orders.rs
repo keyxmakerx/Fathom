@@ -1858,7 +1858,12 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
              may_recommend, created_seq, expires_at, state, changed_seq, row_seal) \
          VALUES ($1, $2, $3, 'connector', 'claude', 'Claude', '{}', '{layout,notes}', true, 1, \
              now() + interval '30 days', 'on', 1, $4)",
-        &[&org.id.to_string(), &key_id, &desk.to_string(), &vec![7u8; 32]],
+        &[
+            &org.id.to_string(),
+            &key_id,
+            &desk.to_string(),
+            &vec![7u8; 32],
+        ],
     )
     .await
     .expect("a key row");
@@ -1866,15 +1871,10 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     let keep = |who: AccountId, work: String, text: &'static str| {
         let (pool, ring, key_id) = (&pool, &ring, key_id.clone());
         async move {
-            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::keep(
-                &tx,
-                &auth,
-                &key_id,
-                (10, 300),
-                &work,
-                text
-            )
-            .await)
+            as_who!(pool, ring, org, who, |tx, auth| {
+                fathom_server::ai_order_notes::keep(&tx, &auth, &key_id, (10, 300), &work, text)
+                    .await
+            })
         }
     };
     // Not picked up yet: the same answer as for a job that is not there.
@@ -1882,9 +1882,17 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         keep(desk, work.clone(), "Check the VLAN first.").await,
         Err(fathom_server::ai::AiError::NotFound)
     ));
-    doing(&pool, &ring, org, desk, &view.id, "pick_up", &[job("check")])
-        .await
-        .expect("picks up");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
     // Someone else who has not picked it up gets nothing either.
     assert!(matches!(
         keep(steward, work.clone(), "Check the VLAN first.").await,
@@ -1892,7 +1900,12 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     ));
     // A password-shaped note is refused whole.
     assert!(matches!(
-        keep(desk, work.clone(), "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0").await,
+        keep(
+            desk,
+            work.clone(),
+            "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0"
+        )
+        .await,
         Err(fathom_server::ai::AiError::LooksSecret)
     ));
     let kept = keep(desk, work.clone(), "Check the VLAN first.")
@@ -1917,18 +1930,24 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     let read = |who: AccountId| {
         let (pool, ring, order) = (&pool, &ring, view.id.clone());
         async move {
-            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::for_order(
-                &tx, &auth, &order
-            )
-            .await)
+            as_who!(pool, ring, org, who, |tx, auth| {
+                fathom_server::ai_order_notes::for_order(&tx, &auth, &order).await
+            })
             .expect("reads")
         }
     };
-    let Json::Arr(mine) = read(desk).await else { panic!() };
+    let Json::Arr(mine) = read(desk).await else {
+        panic!()
+    };
     assert_eq!(mine.len(), 1);
-    assert_eq!(field(&mine[0], "text"), &Json::Str("Check the VLAN first.".into()));
+    assert_eq!(
+        field(&mine[0], "text"),
+        &Json::Str("Check the VLAN first.".into())
+    );
     assert_eq!(field(&mine[0], "job"), &Json::Str("check".into()));
-    let Json::Arr(theirs) = read(steward).await else { panic!() };
+    let Json::Arr(theirs) = read(steward).await else {
+        panic!()
+    };
     assert!(theirs.is_empty());
     // Five on one job, no more.
     for _ in 0..4 {
@@ -1944,10 +1963,9 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     let dismiss = |who: AccountId| {
         let (pool, ring, order, id) = (&pool, &ring, view.id.clone(), note_id.clone());
         async move {
-            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::dismiss(
-                &tx, &auth, &order, &id
-            )
-            .await)
+            as_who!(pool, ring, org, who, |tx, auth| {
+                fathom_server::ai_order_notes::dismiss(&tx, &auth, &order, &id).await
+            })
         }
     };
     assert!(matches!(
@@ -1955,7 +1973,9 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         Err(fathom_server::ai::AiError::NotFound)
     ));
     dismiss(desk).await.expect("dismissed");
-    let Json::Arr(left) = read(desk).await else { panic!() };
+    let Json::Arr(left) = read(desk).await else {
+        panic!()
+    };
     assert_eq!(left.len(), 4);
     let (state, opened): (String, Vec<u8>) = {
         let r = su
@@ -1974,4 +1994,13 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         dismiss(desk).await,
         Err(fathom_server::ai::AiError::NotFound)
     ));
+    // Stopping the connection closes what it left waiting.
+    as_who!(&pool, &ring, org, desk, |tx, auth| {
+        fathom_server::ai_order_notes::close_of_key(&tx, &auth, &key_id).await
+    })
+    .expect("closes");
+    let Json::Arr(none) = read(desk).await else {
+        panic!()
+    };
+    assert!(none.is_empty());
 }
