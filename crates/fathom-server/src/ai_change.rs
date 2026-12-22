@@ -892,8 +892,12 @@ pub async fn within_rate(
     .await?;
     let counts = tx
         .query_one(
-            "SELECT count(*) FILTER (WHERE created_at > now() - interval '1 minute'), \
+            "SELECT count(*) FILTER (WHERE created_at > now() - interval '1 minute') \
+                      + (SELECT count(*) FROM ai_order_notes n WHERE n.organisation_id = $1 \
+                           AND n.key_id = $2 AND n.created_at > now() - interval '1 minute'), \
                     count(*) FILTER (WHERE created_at > now() - interval '1 day') \
+                      + (SELECT count(*) FROM ai_order_notes n WHERE n.organisation_id = $1 \
+                           AND n.key_id = $2 AND n.created_at > now() - interval '1 day') \
              FROM ai_recommendations WHERE organisation_id = $1 AND key_id = $2",
             &[&tenant, &key_id],
         )

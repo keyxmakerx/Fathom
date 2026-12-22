@@ -2057,6 +2057,17 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     )
     .await
     .expect("a key row");
+    let filed = || async {
+        su.query_one(
+            "SELECT count(*) FROM chain_entries WHERE organisation_id = $1 \
+               AND chain_kind = 'org' AND entry_type = 'ai_recommendation_decided'",
+            &[&org.id.to_string()],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+    };
+    let filed_at_start = filed().await;
     let work = format!("order:{}:check", view.id);
     let keep = |who: AccountId, work: String, text: &'static str| {
         let (pool, ring, key_id) = (&pool, &ring, key_id.clone());
@@ -2101,6 +2112,8 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
     let kept = keep(desk, work.clone(), "Check the VLAN first.")
         .await
         .expect("kept");
+    // Making a note is filed on the organisation's chain.
+    assert_eq!(filed().await, filed_at_start + 1);
     let Json::Obj(k) = &kept else { panic!() };
     let note_id = match &k["id"] {
         Json::Str(i) => i.clone(),
@@ -2163,6 +2176,11 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         Err(fathom_server::ai::AiError::NotFound)
     ));
     dismiss(desk).await.expect("dismissed");
+    assert_eq!(
+        filed().await,
+        filed_at_start + 1 + 4 + 1,
+        "four more made, one dismissed"
+    );
     let Json::Arr(left) = read(desk).await else {
         panic!()
     };
@@ -2184,6 +2202,44 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         dismiss(desk).await,
         Err(fathom_server::ai::AiError::NotFound)
     ));
+    // A disabled key's notes are not shown, whoever disabled it; enabled again they show.
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE ai_keys SET state = 'disabled', disabled_at = now(), disabled_by = 'someone', \
+             disabled_by_kind = 'operator' WHERE id = $1",
+        &[&key_id],
+    )
+    .await
+    .unwrap();
+    let Json::Arr(hidden) = read(desk).await else {
+        panic!()
+    };
+    assert!(hidden.is_empty());
+    su.execute(
+        "UPDATE ai_keys SET state = 'on', disabled_at = NULL, disabled_by = NULL, \
+             disabled_by_kind = NULL WHERE id = $1",
+        &[&key_id],
+    )
+    .await
+    .unwrap();
+    let Json::Arr(back) = read(desk).await else {
+        panic!()
+    };
+    assert_eq!(back.len(), 4);
+    su.batch_execute("SET session_replication_role = origin")
+        .await
+        .unwrap();
+    // The limit is the one the key's other ideas count against: three a minute stops a fourth.
+    assert!(matches!(
+        as_who!(&pool, &ring, org, desk, |tx, auth| {
+            fathom_server::ai_order_notes::keep(&tx, &auth, &key_id, (3, 300), &work, "Again.")
+                .await
+        }),
+        Err(fathom_server::ai::AiError::NotAllowed(_))
+            | Err(fathom_server::ai::AiError::LimitReached(_))
+    ));
     // Stopping the connection closes what it left waiting.
     as_who!(&pool, &ring, org, desk, |tx, auth| {
         fathom_server::ai_order_notes::close_of_key(&tx, &auth, &key_id).await
@@ -2193,4 +2249,5 @@ async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismisse
         panic!()
     };
     assert!(none.is_empty());
+    assert_eq!(filed().await, filed_at_start + 1 + 4 + 1 + 4, "four closed");
 }

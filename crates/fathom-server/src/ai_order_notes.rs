@@ -12,24 +12,33 @@
 //! a colleague on the same order sees nothing of it. Applying a suggestion through the engine as
 //! the person (order mode B) is not built.
 //!
-//! What it may send: plain words, 1 to [`MAX_CHARS`] characters, with no text that reads as a
-//! password or key (the redaction gate's bare check refuses the whole note) and no control
-//! characters. Limits: the connection's own per-minute and per-day idea limits, counted over these
-//! notes, at most [`MAX_PER_JOB`] waiting on one job and [`MAX_OPEN`] in an organisation.
+//! What it may send: plain words, 1 to [`MAX_CHARS`] characters over at most [`MAX_LINES`] lines,
+//! with no text that reads as a password or key (the redaction gate's bare check refuses the whole
+//! note) and no control, invisible or direction-changing character (the rule every AI text has).
+//! It needs the connection's `doing` kind of work at Ideas or more, the kind that covers an
+//! order's jobs. Limits: one shared per-minute and per-day limit with the connection's other
+//! ideas (counted over both), at most [`MAX_PER_JOB`] waiting on one job and [`MAX_OPEN`] in an
+//! organisation. Making, dismissing and closing a note are each filed on the organisation's chain,
+//! as an idea's decision is. A stopped or disabled key's notes are not shown.
 
 use std::collections::BTreeMap;
 
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
-use crate::ai::{AiError, AiSession};
+use crate::ai::{metadata, AiError, AiSession};
 use crate::ai_change::{PER_DAY, PER_MINUTE};
+use crate::ai_work::{Level, Work};
+use crate::chain::EntryType;
+use crate::chains;
 use crate::crypto;
 use crate::grants::Authority;
 use crate::keys;
 
 /// The longest note, in characters.
-pub const MAX_CHARS: usize = 600;
+pub const MAX_CHARS: usize = 1000;
+/// The most lines in a note.
+pub const MAX_LINES: usize = 12;
 /// The most notes waiting on one job.
 pub const MAX_PER_JOB: i64 = 5;
 /// The most notes waiting in one organisation.
@@ -55,22 +64,71 @@ fn aad(
     a
 }
 
-/// The words as they may be kept, or the refusal.
+/// The words as they may be kept, or the refusal: line breaks stay, each line's spaces are
+/// collapsed and empty lines dropped; a control, invisible or direction-changing character
+/// (`is_unsafe_char`, as for every AI text) refuses the whole note.
 fn clean(text: &str) -> Result<String, AiError> {
-    let t = text.trim();
-    if t.is_empty() {
+    if text
+        .chars()
+        .any(|c| !matches!(c, '\n' | '\r' | '\t') && crate::field_defs::is_unsafe_char(c))
+    {
+        return Err(AiError::Malformed(
+            "a note is plain words, with no control or invisible characters",
+        ));
+    }
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
         return Err(AiError::Malformed("a note needs some words"));
     }
+    if lines.len() > MAX_LINES {
+        return Err(AiError::Malformed("a note is at most 12 lines"));
+    }
+    let t = lines.join("\n");
     if t.chars().count() > MAX_CHARS {
-        return Err(AiError::Malformed("a note is at most 600 characters"));
+        return Err(AiError::Malformed("a note is at most 1000 characters"));
     }
-    if t.chars().any(|c| c.is_control() && c != '\n') {
-        return Err(AiError::Malformed("a note is plain words"));
-    }
-    if fathom_ingest::redact::looks_like_credential_bare(t) {
+    if fathom_ingest::redact::looks_like_credential_bare(&t) {
         return Err(AiError::LooksSecret);
     }
-    Ok(t.to_string())
+    Ok(t)
+}
+
+/// File a note's making, dismissal or closing on the organisation's chain, as an idea's decision is.
+async fn file(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    id: &str,
+    order: &str,
+    job: &str,
+    key_id: &str,
+    decision: &str,
+) -> Result<(), AiError> {
+    let me = auth.ctx.actor().to_string();
+    chains::append_org(
+        tx,
+        auth.ring,
+        auth.ctx,
+        auth.tenant_key,
+        EntryType::AiRecommendationDecided,
+        &metadata(
+            EntryType::AiRecommendationDecided,
+            &[
+                ("recommendation", Json::Str(id.to_string())),
+                ("kind", Json::Str("order_note".into())),
+                ("order", Json::Str(order.to_string())),
+                ("job", Json::Str(job.to_string())),
+                ("key", Json::Str(key_id.to_string())),
+                ("by", Json::Str(me)),
+                ("decision", Json::Str(decision.to_string())),
+            ],
+        ),
+    )
+    .await?;
+    Ok(())
 }
 
 /// `order:<order>:<job>` into its two halves.
@@ -78,6 +136,13 @@ fn split(work: &str) -> Option<(&str, &str)> {
     let rest = work.strip_prefix("order:")?;
     let (order, job) = rest.split_once(':')?;
     (!order.is_empty() && !job.is_empty()).then_some((order, job))
+}
+
+/// Whether a connection's levels let it leave notes on order jobs: the `doing` kind of work, the
+/// one that covers work being done, at Ideas or more. It is Off unless the server's administrator,
+/// the organisation and the key all raise it.
+pub fn may_leave_notes(levels: &crate::ai_work::Levels) -> bool {
+    levels.get(Work::Doing) >= Level::Ideas
 }
 
 /// Leave a note on an order job the connection's person has picked up. Returns what was kept.
@@ -93,11 +158,6 @@ pub async fn suggest(
             "this key may read but not send ideas; its owner can change that",
         ));
     }
-    if !session.levels.any_ideas() {
-        return Err(AiError::NotAllowed(
-            "AI ideas are off for this connection; its owner or a Steward can change that",
-        ));
-    }
     // A connection that is not shown order jobs (a folder-limited one, one below the notes level,
     // one in an organisation with a no-AI folder) cannot leave a note on one either.
     if !crate::ai::order_jobs_allowed(
@@ -106,6 +166,13 @@ pub async fn suggest(
         &session.policy.no_ai_scopes,
     ) {
         return Err(AiError::NotFound);
+    }
+    // An order's jobs are work being done: the `doing` kind, at Ideas or more.
+    if !may_leave_notes(&session.levels) {
+        return Err(AiError::NotAllowed(
+            "AI ideas on work being done are off for this connection; its owner or a Steward \
+             can change that",
+        ));
     }
     keep(
         tx,
@@ -142,6 +209,12 @@ pub async fn keep(
         return Err(AiError::NotFound);
     }
     let tenant = auth.ctx.tenant().to_string();
+    // The same lock an idea takes, so ideas and notes count one after the other against one limit.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtext($1))",
+        &[&format!("ai_proposals:{key_id}")],
+    )
+    .await?;
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtext($1))",
         &[&format!("ai_order_notes:{tenant}")],
@@ -151,8 +224,12 @@ pub async fn keep(
         .query_one(
             "SELECT count(*) FILTER (WHERE state = 'open'), \
                     count(*) FILTER (WHERE state = 'open' AND order_id = $2 AND job_id = $3), \
-                    count(*) FILTER (WHERE key_id = $4 AND created_at > now() - interval '1 minute'), \
+                    count(*) FILTER (WHERE key_id = $4 AND created_at > now() - interval '1 minute') \
+                      + (SELECT count(*) FROM ai_recommendations r WHERE r.organisation_id = $1 \
+                           AND r.key_id = $4 AND r.created_at > now() - interval '1 minute'), \
                     count(*) FILTER (WHERE key_id = $4 AND created_at > now() - interval '1 day') \
+                      + (SELECT count(*) FROM ai_recommendations r WHERE r.organisation_id = $1 \
+                           AND r.key_id = $4 AND r.created_at > now() - interval '1 day') \
              FROM ai_order_notes WHERE organisation_id = $1",
             &[&tenant, &order, &job, &key_id],
         )
@@ -208,6 +285,7 @@ pub async fn keep(
         ],
     )
     .await?;
+    file(tx, auth, &id, order, job, key_id, "left").await?;
     Ok(note_json(&id, job, &words, 0))
 }
 
@@ -235,6 +313,7 @@ pub async fn for_order(
                     coalesce((SELECT k.label FROM ai_keys k WHERE k.id = n.key_id), '') \
              FROM ai_order_notes n \
              WHERE organisation_id = $1 AND order_id = $2 AND owner = $3 AND state = 'open' \
+               AND EXISTS (SELECT 1 FROM ai_keys k WHERE k.id = n.key_id AND k.state = 'on') \
              ORDER BY created_at, id",
             &[&tenant, &order, &me],
         )
@@ -292,6 +371,7 @@ pub async fn dismiss(
         .await?
         .ok_or(AiError::NotFound)?;
     let (job, key_id): (String, String) = (row.get(0), row.get(1));
+    file(tx, auth, id, order, &job, &key_id, "dismissed").await?;
     let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
     let nonce = crypto::random_nonce()?;
     let ciphertext = crypto::seal(
@@ -330,6 +410,7 @@ pub async fn close_of_key(
     for row in &rows {
         let (id, order, job, owner): (String, String, String, String) =
             (row.get(0), row.get(1), row.get(2), row.get(3));
+        file(tx, auth, &id, &order, &job, key_id, "closed").await?;
         let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
         let nonce = crypto::random_nonce()?;
         let ciphertext = crypto::seal(
@@ -362,14 +443,50 @@ mod tests {
         );
         assert!(matches!(clean("   "), Err(AiError::Malformed(_))));
         assert!(matches!(
-            clean(&"a ".repeat(400)),
+            clean(&"word ".repeat(300)),
             Err(AiError::Malformed(_))
         ));
         assert!(matches!(clean("bell\u{7}"), Err(AiError::Malformed(_))));
+        // Direction changes, invisible characters, tag characters, line separators and
+        // private-use characters are refused, as in every AI text.
+        for bad in [
+            "a\u{202E}b",
+            "a\u{200B}b",
+            "a\u{E0041}b",
+            "a\u{2028}b",
+            "a\u{E000}b",
+            "a\u{2066}b",
+        ] {
+            assert!(matches!(clean(bad), Err(AiError::Malformed(_))), "{bad:?}");
+        }
+        // Many lines are refused; blank lines do not count and spaces collapse.
+        assert!(matches!(
+            clean(&"x\n".repeat(13)),
+            Err(AiError::Malformed(_))
+        ));
+        assert!(matches!(
+            clean(&"\n".repeat(598)),
+            Err(AiError::Malformed(_))
+        ));
+        assert_eq!(clean("a   b\n\n\n c").unwrap(), "a b\nc");
         assert!(matches!(
             clean("enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0"),
             Err(AiError::LooksSecret)
         ));
+    }
+
+    #[test]
+    fn notes_need_the_doing_kind_at_ideas_or_more() {
+        use crate::ai_work::Levels;
+        // What the server allows when its admin set nothing has `doing` Off: no notes.
+        assert!(!may_leave_notes(&Levels::SITE_DEFAULT));
+        let mut l = Levels::SITE_DEFAULT;
+        l.0[Work::Doing as usize] = Level::Ideas;
+        assert!(may_leave_notes(&l));
+        // Ideas on every other kind do not permit one.
+        let mut other = Levels([Level::Propose; 5]);
+        other.0[Work::Doing as usize] = Level::Off;
+        assert!(!may_leave_notes(&other));
     }
 
     #[test]

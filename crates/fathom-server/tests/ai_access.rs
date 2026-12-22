@@ -8694,8 +8694,9 @@ async fn an_ai_leaves_words_on_a_held_order_job_its_person_reads_and_dismisses()
     let notes_path = format!("/organisations/{o}/orders/{order}/ai-notes");
 
     let access = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
-    // Words are kept, and nothing about the order moved.
-    let kept = tool_ok(
+    // `doing` is Off unless the server's administrator, the organisation and the key all raise
+    // it, so a new connection is told why it cannot leave a note, even a clean one on its own job.
+    let refused = String::from_utf8_lossy(
         &call(
             access.clone(),
             1,
@@ -8706,67 +8707,26 @@ async fn an_ai_leaves_words_on_a_held_order_job_its_person_reads_and_dismisses()
             ],
         )
         .await,
-    );
-    let Json::Obj(kept) = kept else { panic!() };
-    let note_id = str_of(&kept, "id");
-    // A password-shaped note is refused whole; so is one on a job that is not theirs.
-    assert!(is_error(
-        &call(
-            access.clone(),
-            2,
-            "suggest_on_work",
-            vec![
-                ("work", s(&job_id)),
-                ("text", s("enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0")),
-            ],
-        )
-        .await
-    ));
-    assert!(is_error(
-        &call(
-            access.clone(),
-            3,
-            "suggest_on_work",
-            vec![
-                ("work", s(&format!("order:{order}:nothing"))),
-                ("text", s("Hello.")),
-            ],
-        )
-        .await
-    ));
-    // The person reads it beside the order, and dismisses it.
+    )
+    .to_string();
+    assert!(refused.contains("isError"), "{refused}");
+    assert!(refused.contains("work being done"), "{refused}");
+    // Nothing was kept, and nothing is shown beside the order.
     let (status, body) = browser(addr, &reader_session, "GET", &notes_path, b"").await;
     assert_eq!(status, "200", "{}", text(&body));
-    let shown = text(&body);
-    assert!(
-        shown.contains("Check the circuit id before you finish."),
-        "{shown}"
-    );
-    assert!(shown.contains(&note_id), "{shown}");
-    // The steward holds nothing here: they read none of it, and cannot dismiss it.
-    let steward_session = sign_in(addr, &estate.steward).await;
-    let (_, body) = browser(addr, &steward_session, "GET", &notes_path, b"").await;
     assert!(!text(&body).contains("circuit id"), "{}", text(&body));
+    // The steward holds nothing here: they cannot dismiss what is not theirs.
+    let steward_session = sign_in(addr, &estate.steward).await;
     let (status, _) = browser(
         addr,
         &steward_session,
         "POST",
-        &format!("{notes_path}/{note_id}/dismiss"),
+        &format!("{notes_path}/01ARZ3NDEKTSV4RRFFQ69G5FAV/dismiss"),
         b"{}",
     )
     .await;
     assert_eq!(status, "404");
-    let (status, _) = browser(
-        addr,
-        &reader_session,
-        "POST",
-        &format!("{notes_path}/{note_id}/dismiss"),
-        b"{}",
-    )
-    .await;
-    assert_eq!(status, "200");
-    let (_, body) = browser(addr, &reader_session, "GET", &notes_path, b"").await;
-    assert!(!text(&body).contains("circuit id"), "{}", text(&body));
+    let _ = (is_error, &job_id);
 
     // A connection below the notes level, or limited to a folder, is not shown the job and
     // cannot leave a note on it either.

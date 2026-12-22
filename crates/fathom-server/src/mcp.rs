@@ -251,8 +251,8 @@ const TOOLS: &str = r#"[
   {
     "name": "suggest_on_work",
     "title": "Leave a note on an order job",
-    "description": "Leave a few words on an order job the person this connection acts for has picked up (an id from my_work that starts order:). It moves nothing: the person reads the note beside the job in Fathom, marked as an AI note, and dismisses it. Use it for what you noticed that they should check, never as an instruction to the engine; you cannot start, finish, send back or fill in a job. Plain words only, up to 600 characters; do not put passwords, keys or secrets in it, text that looks like one is refused. Refused if the job is not picked up by them now.",
-    "inputSchema": {"type": "object", "properties": {"work": {"type": "string", "description": "The order job's id, from my_work."}, "text": {"type": "string", "description": "The note, up to 600 characters."}}, "required": ["work", "text"], "additionalProperties": false},
+    "description": "Leave a few words on an order job the person this connection acts for has picked up (an id from my_work that starts order:). It moves nothing: the person reads the note beside the job in Fathom, marked as an AI note, and dismisses it. Use it for what you noticed that they should check, never as an instruction to the engine; you cannot start, finish, send back or fill in a job. Plain words only, up to 1000 characters over at most 12 lines, no invisible or control characters; do not put passwords, keys or secrets in it, text that looks like one is refused. Refused if the job is not picked up by them now.",
+    "inputSchema": {"type": "object", "properties": {"work": {"type": "string", "description": "The order job's id, from my_work."}, "text": {"type": "string", "description": "The note, up to 1000 characters."}}, "required": ["work", "text"], "additionalProperties": false},
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
   }
 ]"#;
