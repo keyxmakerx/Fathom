@@ -20,10 +20,39 @@ fi
 # accounts and let the loop rebuild every live grant from the spool.
 /usr/local/bin/fathom-grants.sh reset
 
+# The helper writes a heartbeat from each of its two loops; this container leaves if either goes quiet, so a
+# helper that is hung or starved is noticed as surely as one that died (review round 3, item 4).
+HEART=${FATHOM_HEARTBEAT_DIR:-/run/fathom-heartbeat}
+MAXAGE=${FATHOM_HEARTBEAT_MAX:-30}
+EVERY=${FATHOM_HEARTBEAT_EVERY:-5}
+install -d -m 0755 "${HEART:?}"
+rm -f -- "${HEART:?}/ends" "${HEART:?}/starts" "${HEART:?}/ends.tmp" "${HEART:?}/starts.tmp"
+started=$(date +%s)
+
 /usr/local/bin/fathom-grants.sh loop &
 helper=$!
 sshd=0
-trap 'kill "$helper" 2>/dev/null || true; kill "$sshd" 2>/dev/null || true; exit 0' TERM INT
+watcher=0
+trap 'kill "$helper" 2>/dev/null || true; kill "$sshd" 2>/dev/null || true; kill "$watcher" 2>/dev/null || true; exit 0' TERM INT
+
+watch_helper() {
+  local now beat name
+  while :; do
+    sleep "$EVERY"
+    now=$(date +%s)
+    for name in ends starts; do
+      beat=$(cat "$HEART/$name" 2>/dev/null || echo 0)
+      [[ $beat =~ ^[0-9]+$ ]] || beat=0
+      ((beat >= started)) || beat=$started
+      if ((now - beat > MAXAGE)); then
+        echo "fathom-ssh: the grants helper's $name loop has been quiet for over ${MAXAGE}s" >&2
+        exit 0
+      fi
+    done
+  done
+}
+watch_helper &
+watcher=$!
 
 # What sshd logs, plus one line per password result saying which protocol that account is for:
 # a grant has an SFTP account and a legacy-SCP account, so the account that worked is the measurement
@@ -36,10 +65,10 @@ annotate() {
 /usr/sbin/sshd -D -e -p "$PORT" 2> >(annotate >&2) &
 sshd=$!
 
-# The helper is what ends a grant. If either process dies the container must not carry on without it:
-# stop the other and exit non-zero, so the restart policy brings a clean start (reset, then rebuild from
-# the spool) instead of leaving sshd serving grants nothing will ever end (review round 2, E).
-wait -n "$helper" "$sshd" || true
-echo 'fathom-ssh: the grants helper or sshd stopped; exiting so the container restarts clean' >&2
-kill "$helper" "$sshd" 2>/dev/null || true
+# The helper is what ends a grant. If any of the three stops the container must not carry on without it: stop
+# the others and exit non-zero, so the restart policy brings a clean start (reset, then rebuild from the spool)
+# instead of leaving sshd serving grants nothing will ever end (review rounds 2 and 3).
+wait -n "$helper" "$sshd" "$watcher" || true
+echo 'fathom-ssh: the grants helper, sshd or the watchdog stopped; exiting so the container restarts clean' >&2
+kill "$helper" "$sshd" "$watcher" 2>/dev/null || true
 exit 1

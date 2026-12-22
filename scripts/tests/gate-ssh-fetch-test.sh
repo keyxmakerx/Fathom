@@ -45,5 +45,15 @@ run_case "CAP_CHOWN added" fail compose.yaml 's/SYS_CHROOT, KILL\]/SYS_CHROOT, K
 run_case "the group_add lost" fail compose.yaml '/^    group_add: \["42", "65532"\]$/d'
 run_case "the shadow group lost" fail compose.yaml 's/group_add: \["42", "65532"\]/group_add: ["65532"]/'
 run_case "the capabilities no longer all dropped" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_add/ s/^    cap_drop: \[ALL\]/    cap_drop: [NET_RAW]/'
+run_case "privileged: true added to the service" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    privileged: true/'
+run_case "pid: host added" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    pid: host/'
+run_case "ipc: host added" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    ipc: host/'
+run_case "userns_mode: host added" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    userns_mode: host/'
+run_case "a device added" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    devices: ["\/dev\/mem"]/'
+run_case "an extra volume added" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - firmware:/srv/images:ro\n      - /:/host#'
+run_case "the firmware volume made writable" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - firmware:/srv/images#'
+run_case "security_opt unconfined added" fail compose.yaml 's#^      - no-new-privileges:true\n    pids_limit: 256#&#;/^  ssh-fetch:$/,/^    pids_limit/ s#^      - no-new-privileges:true#      - no-new-privileges:true\n      - seccomp:unconfined#'
+run_case "no-new-privileges dropped" fail compose.yaml '/^  ssh-fetch:$/,/^    pids_limit/ s#no-new-privileges:true#label=disable#'
+run_case "an extra environment variable" fail compose.yaml 's#^      FATHOM_SSH_FETCH_PORT: \(.*\)#      FATHOM_SSH_FETCH_PORT: \1\n      FATHOM_X: 1#'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"

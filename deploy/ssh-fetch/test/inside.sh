@@ -33,7 +33,7 @@ mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f "$W/keys/host_ed25519"
 
 export FATHOM_SPOOL=$W/spool FATHOM_IMAGES=$W/images FATHOM_CONFD=$W/confd FATHOM_SFTP_ROOT=$W/sftp \
-       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto FATHOM_STORE=$W/store
+       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto FATHOM_STORE=$W/store FATHOM_HEARTBEAT_DIR=$W/heart FATHOM_COPY_WAIT=1
 # The helper reloads sshd by pid file; here the pid file is ours.
 sed "s#/run/sshd.pid#$W/sshd.pid#" "$GRANTS" >"$W/grants.sh"; chmod +x "$W/grants.sh"
 # And checks the config the shipped way, which is `-f /etc/ssh/sshd_config`: ours instead.
@@ -66,13 +66,14 @@ HASH=$(perl -e 'print crypt($ARGV[0], q($6$abcdefgh$))' "$PW")
 rand_user() { printf 'w%s' "$(head -c 200 /dev/urandom | tr -dc 'a-z0-9' | head -c 12)"; }
 NOW=$(date +%s)
 
+sizeof() { stat -c %s "$W/images/$1"; }
 shaof() { sha256sum <"$W/images/$1" | cut -d' ' -f1; }
 # grant ID FILE SOURCES EXPIRES [IMAGE]  -> sets SFTP_U SCP_U
 grant() {
   local id=$1 file=$2 sources=$3 expires=$4 image=${5:-$IMG}
   SFTP_U=$(rand_user); SCP_U=$(rand_user)
-  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=%s\nsources=%s\nexpires=%s\n' \
-    "$id" "$SFTP_U" "$SCP_U" "$HASH" "$image" "$(shaof "$image")" "$file" "$sources" "$expires" >"$W/spool/$id.grant"
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=%s\nsources=%s\nexpires=%s\n' \
+    "$id" "$SFTP_U" "$SCP_U" "$HASH" "$image" "$(shaof "$image")" "$(sizeof "$image")" "$file" "$sources" "$expires" >"$W/spool/$id.grant"
   "$W/grants.sh" once 2>"$W/helper.log"
 }
 askpass() { printf '#!/bin/sh\necho %s\n' "$PW" >"$W/askpass"; chmod 0700 "$W/askpass"; }
@@ -91,8 +92,8 @@ sftp_run() { # sftp -b would turn passwords off, so the commands go in on stdin
 # ---- 1. the helper refuses hostile spool files -----------------------------------------------------------
 echo "# helper: hostile input"
 good_grant() { # id; makes a good file to mutate
-  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=firmware.tgz\nsources=127.0.0.1/32\nexpires=%s\n' \
-    "$1" "$(rand_user)" "$(rand_user)" "$HASH" "$IMG" "$(shaof "$IMG")" "$((NOW + 600))"
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=firmware.tgz\nsources=127.0.0.1/32\nexpires=%s\n' \
+    "$1" "$(rand_user)" "$(rand_user)" "$HASH" "$IMG" "$(shaof "$IMG")" "$(sizeof "$IMG")" "$((NOW + 600))"
 }
 refused() { # name file-contents
   local name=$1 id=$2 body=$3 before after
@@ -110,7 +111,7 @@ refused() { # name file-contents
 G=01ARZ3NDEKTSV4RRFFQ69G5FB1
 base=$(good_grant $G)
 refused "a newline in a source (Match all)" $G "${base/sources=127.0.0.1\/32/sources=127.0.0.1/32\\nMatch all\\n    PasswordAuthentication yes}\n"
-refused "a tenth line" $G "$base\nextra=1\n"
+refused "an eleventh line" $G "$base\nextra=1\n"
 refused "PasswordAuthentication yes in a field" $G "${base/file=firmware.tgz/file=firmware.tgz PasswordAuthentication yes}\n"
 refused "a source with Match all after a space" $G "${base/sources=127.0.0.1\/32/sources=127.0.0.1/32 Match all}\n"
 refused "a ../ file name" $G "${base/file=firmware.tgz/file=../../etc/passwd}\n"
@@ -372,18 +373,18 @@ rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FG1.grant"; "$W/grants.sh" once 2>/dev/nu
 # The image on the volume is not what Fathom hashed: refused, nothing made.
 printf 'x' >>"$W/images/$SWAP"
 G=01ARZ3NDEKTSV4RRFFQ69G5FG2
-good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(printf '%064d' 7)" "$((NOW + 600))")
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(printf '%064d' 7)" "$(stat -c %s "$W/images/$SWAP")" "$((NOW + 600))")
 refused "an image that does not hash to Fathom's value" $G "$good\n"
 grep -q 'does not match its hash' "$W/helper.log"; check "and says why" "$?"
 [[ ! -e $W/store/$(printf '%064d' 7).img ]] && ! ls -A "$W/store" | grep -q "^\.copy"; check "and keeps no copy of it" "$?"
 # A FIFO and a symlink in the image's place: no hang, no copy, refused.
 rm -f "$W/images/$SWAP"; mkfifo "$W/images/$SWAP"
-good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$SWAP_SHA" "$((NOW + 600))")
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$SWAP_SHA" "400000" "$((NOW + 600))")
 printf '%b' "$good\n" >"$W/spool/$G.grant"
 FATHOM_COPY_SECONDS=8 timeout 30 "$W/grants.sh" once 2>"$W/helper.log"; rc=$?
 ((rc != 124)) && [[ ! -e $W/confd/$G.conf ]]; check "a FIFO where the image was neither hangs the helper nor is admitted (exit $rc)" "$?"
 rm -f "$W/images/$SWAP" "$W/spool/$G.grant"; ln -s /etc/passwd "$W/images/$SWAP"
-good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(sha256sum </etc/passwd | cut -d' ' -f1)" "$((NOW + 600))")
+good=$(printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$SWAP" "$(sha256sum </etc/passwd | cut -d' ' -f1)" "$(stat -c %s /etc/passwd)" "$((NOW + 600))")
 refused "an image that is a symlink (even to a file whose hash is right)" $G "$good\n"
 rm -f "$W/images/$SWAP"
 # I. The ceiling: no grant is admitted for longer than a window can last (4 h + slack).
@@ -405,10 +406,13 @@ sed -e "s#/usr/local/bin/fathom-grants.sh#$fake/grants#g" -e "s#/usr/sbin/sshd#$
     -e "s#/usr/local/lib/fathom-ssh-lib.sh#$LIB#" -e "s#/etc/ssh/hostkeys#$fake/hk#g" "$ENTRY" >"$fake/entry"
 mkdir -p "$fake/hk"; ssh-keygen -q -t ed25519 -N '' -f "$fake/hk/ssh_host_ed25519_key"
 entry_dies() { # which: helper | sshd
+  if [[ $1 != custom ]]; then
   printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\necho $$ >%s/helper.pid\n%s\n' "$fake" "$([[ $1 == helper ]] && echo 'sleep 1; exit 3' || echo 'exec sleep 60')" >"$fake/grants"
   printf '#!/bin/bash\necho $$ >%s/sshd.pid\n%s\n' "$fake" "$([[ $1 == sshd ]] && echo 'sleep 1; exit 4' || echo 'exec sleep 60')" >"$fake/sshd"
-  chmod +x "$fake/grants" "$fake/sshd"; rm -f "$fake"/*.pid
-  timeout 20 bash "$fake/entry" 2>"$fake/entry.log"; rc=$?
+  chmod +x "$fake/grants" "$fake/sshd"
+  fi
+  rm -f "$fake"/*.pid
+  FATHOM_HEARTBEAT_DIR=$fake/heart FATHOM_HEARTBEAT_MAX=${HB_MAX:-30} FATHOM_HEARTBEAT_EVERY=1 timeout ${ENTRY_TIMEOUT:-20} bash "$fake/entry" 2>"$fake/entry.log"; rc=$?
   sleep 0.5
   local hp sp; hp=$(cat "$fake/helper.pid" 2>/dev/null); sp=$(cat "$fake/sshd.pid" 2>/dev/null)
   entry_rc=$rc
@@ -419,10 +423,91 @@ entry_dies helper
 entry_dies sshd
 ((entry_rc == 1 && entry_left == 0)); check "when sshd dies the container exits non-zero and the helper goes with it (exit $entry_rc, left $entry_left)" "$?" "$(cat "$fake/entry.log")"
 
+# ---- 6f. round 3: size and space, ends that never wait on a copy, a heartbeat, a first-seen expiry ----------
+echo "# round 3"
+# The size Fathom recorded is the limit: a different size is refused, and no more than one byte past it is read.
+G=01ARZ3NDEKTSV4RRFFQ69G5FJ1
+sized() { printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' \
+  "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$IMG" "$(shaof "$IMG")" "$1" "$((NOW + 600))"; }
+refused "an image larger than the size Fathom recorded" $G "$(sized $(($(sizeof "$IMG") - 1)))\n"
+grep -q 'not the size Fathom recorded' "$W/helper.log"; check "and says it is the size" "$?" "$(tail -2 "$W/helper.log")"
+refused "an image smaller than the size Fathom recorded" $G "$(sized $(($(sizeof "$IMG") + 1)))\n"
+refused "a size that is not a number" $G "$(sized 12x)\n"
+NEWI=01ARZ3NDEKTSV4RRFFQ69G5FU1.img; head -c 100000 /dev/urandom >"$W/images/$NEWI"; chmod 0444 "$W/images/$NEWI"
+printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' \
+  "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$NEWI" "$(shaof "$NEWI")" "$(sizeof "$NEWI")" "$((NOW + 600))" >"$W/spool/$G.grant"
+FATHOM_RESERVE_BYTES=999999999999999 "$W/grants.sh" once 2>"$W/helper.log"
+grep -q 'not enough free space' "$W/helper.log" && [[ ! -e $W/confd/$G.conf ]]; check "an image that would not fit in the free space is refused before it is copied" "$?" "$(tail -2 "$W/helper.log")"
+rm -f "$W/spool/$G.grant"; "$W/grants.sh" once 2>/dev/null
+
+# The heartbeat watchdog: a helper that is alive and silent takes the container down; one that beats does not.
+fake=$W/fake; mkdir -p "$fake"
+printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\nexec sleep 60\n' >"$fake/grants"
+printf '#!/bin/bash\necho $$ >%s/sshd.pid\nexec sleep 60\n' "$fake" >"$fake/sshd"; chmod +x "$fake/grants" "$fake/sshd"
+rm -rf "$fake/heart"; start=$SECONDS
+HB_MAX=3 ENTRY_TIMEOUT=25 entry_dies custom
+elapsed=$((SECONDS - start))
+((entry_rc == 1 && elapsed < 15 && entry_left == 0)); check "a helper that is alive but silent for over the limit takes the container down (exit $entry_rc, ${elapsed}s)" "$?" "$(cat "$fake/entry.log")"
+printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\nwhile :; do date +%%s >%s/heart/ends; date +%%s >%s/heart/starts; sleep 1; done\n' "$fake" "$fake" >"$fake/grants"
+rm -rf "$fake/heart"; mkdir -p "$fake/heart"
+HB_MAX=3 ENTRY_TIMEOUT=9 entry_dies custom
+((entry_rc == 124)); check "a helper that keeps its heartbeat is left running (exit $entry_rc)" "$?" "$(cat "$fake/entry.log")"
+pkill -f "$fake/grants" 2>/dev/null; pkill -f "$fake/sshd" 2>/dev/null; true
+
+# Ends never wait on a copy. A large (6 GB) image, eight grants for it, and Done on another grant: access must end in
+# seconds, not when the copy finishes. (The loop is the real `loop` mode; the other tests call `once`.)
+BIG3=01ARZ3NDEKTSV4RRFFQ69G5FT1.img
+truncate -s "${FATHOM_TEST_BIG:-6G}" "$W/images/$BIG3"; chmod 0444 "$W/images/$BIG3"
+BIG3_SHA=$(shaof "$BIG3"); BIG3_SIZE=$(sizeof "$BIG3")
+mkdir -p "$W/heart"; : >"$W/loop.log"
+env -u FATHOM_COPY_WAIT "$W/grants.sh" loop 2>>"$W/loop.log" &
+LOOP=$!
+grant_nowait() { # id image sha size expires -> SFTP_U SCP_U
+  SFTP_U=$(rand_user); SCP_U=$(rand_user)
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=big.bin\nsources=127.0.0.1/32\nexpires=%s\n' \
+    "$1" "$SFTP_U" "$SCP_U" "$HASH" "$2" "$3" "$4" "$5" >"$W/spool/$1.grant"
+}
+DONE_ID=01ARZ3NDEKTSV4RRFFQ69G5FL0; EXP_ID=01ARZ3NDEKTSV4RRFFQ69G5FL9
+grant_nowait $DONE_ID $IMG "$(shaof "$IMG")" "$(sizeof "$IMG")" $(($(date +%s) + 600)); DONE_U=$SCP_U
+grant_nowait $EXP_ID $IMG "$(shaof "$IMG")" "$(sizeof "$IMG")" $(($(date +%s) + 12)); EXP_U=$SCP_U
+for i in $(seq 1 30); do [[ -e $W/confd/$DONE_ID.users && -e $W/confd/$EXP_ID.users ]] && break; sleep 0.5; done
+[[ -e $W/confd/$DONE_ID.users && -e $W/confd/$EXP_ID.users ]]; check "the loop admits two small grants" "$?" "$(tail -3 "$W/loop.log")"
+for i in 1 2 3 4 5 6 7 8; do grant_nowait 01ARZ3NDEKTSV4RRFFQ69G5FM$i $BIG3 "$BIG3_SHA" "$BIG3_SIZE" $(($(date +%s) + 900)); done
+sleep 3
+[[ -z $(ls "$W"/confd/01ARZ3NDEKTSV4RRFFQ69G5FM*.users 2>/dev/null) ]]; check "the copy is under way and none of the big grants is admitted yet" "$?"
+[[ -e $W/store/.copy-$BIG3_SHA-${BIG3%.img} && ! -e $W/store/$BIG3_SHA.img ]]; check "one copy runs (not eight)" "$?"
+t0=$SECONDS; rm -f "$W/spool/$DONE_ID.grant"
+for i in $(seq 1 40); do getent passwd "$DONE_U" >/dev/null || break; sleep 0.25; done
+took=$((SECONDS - t0))
+getent passwd "$DONE_U" >/dev/null; check "Done ends a grant while a large image copy is running" "$((! $?))"
+((took <= 5)); check "within 5 s (took ${took}s)" "$?"
+[[ ! -e $W/store/$BIG3_SHA.img ]]; check "and the copy was still running when it ended" "$?"
+for i in $(seq 1 30); do getent passwd "$EXP_U" >/dev/null || break; sleep 0.5; done
+getent passwd "$EXP_U" >/dev/null; check "an expiry is applied during the copy too" "$((! $?))"
+[[ -e $W/heart/ends && -e $W/heart/starts ]]; check "the two loops write their heartbeats" "$?"
+for i in $(seq 1 120); do ((n = $(ls "$W"/confd/01ARZ3NDEKTSV4RRFFQ69G5FM*.users 2>/dev/null | wc -l))) ; ((n == 8)) && break; sleep 1; done
+((n == 8)); check "when the copy finishes all eight grants are admitted from the one copy ($n of 8)" "$?" "$(tail -3 "$W/loop.log")"
+kill "$LOOP" 2>/dev/null; sleep 1; pkill -P "$LOOP" 2>/dev/null
+for i in 1 2 3 4 5 6 7 8; do rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FM$i.grant"; done
+"$W/grants.sh" once 2>/dev/null
+rm -f "$W/images/$BIG3"; rm -f -- "${W:?}/store/$BIG3_SHA.img"; true
+
 # ---- 7. other grants are untouched, and the config stays valid ----------------------------------------------
 rm -f "$W/out"; sftp_run 127.0.0.1 "$S1" "get firmware.tgz $W/out\n" >/dev/null 2>&1
 cmp -s "$W/out" "$W/images/$IMG"; check "the first grant still works after the others ended" "$?"
 sshd -t -f "$SSHD_CONFIG" && ok "sshd -t passes at the end" || bad "sshd -t at the end"
+
+# First-seen expiry: kept across a restart (the start-up reset), and a later one never replaces it.
+FS=01ARZ3NDEKTSV4RRFFQ69G5FK1
+first=$(($(date +%s) + 900))
+grant $FS firmware.tgz 127.0.0.1/32 $first
+FSU=$SCP_U
+sed -i "s/^expires=.*/expires=$((first + 3000))/" "$W/spool/$FS.grant"
+"$W/grants.sh" reset 2>/dev/null
+"$W/grants.sh" once 2>"$W/helper.log"
+[[ $(sed -n 's/^expires=//p' "$W/confd/$FS.state") == "$first" ]]; check "a restart keeps the first expiry the helper saw, whatever the spool now says" "$?" "$(cat "$W/confd/$FS.state" 2>/dev/null)"
+grep -q 'keeping the first' "$W/helper.log"; check "and says so" "$?"
+rm -f "$W/spool/$FS.grant"; "$W/grants.sh" once 2>/dev/null
 
 echo
 echo "passed $PASS, failed $FAIL"

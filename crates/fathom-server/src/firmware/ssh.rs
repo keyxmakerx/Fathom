@@ -6,7 +6,7 @@
 //! container (`deploy/ssh-fetch/`) whose root helper treats the spool file as hostile input.
 //!
 //! **What is never kept:** the password. Only its sha512-crypt hash is written, to the spool file
-//! alone (mode 0600), never to the database, the chain, a design, a history or a log line. The
+//! alone (mode 0640), never to the database, the chain, a design, a history or a log line. The
 //! database row and the sealed entry hold names, addresses and times.
 //!
 //! **What ends a grant:** its own time (never past the window's end), the window closing (Done,
@@ -267,7 +267,7 @@ pub fn sha512_crypt(password: &[u8], salt: &str) -> String {
 
 // ---- The spool ----
 
-/// What the sidecar's helper reads: exactly these eight `key=value` lines, nothing else.
+/// What the sidecar's helper reads: exactly these ten `key=value` lines, nothing else.
 pub struct SpoolGrant<'a> {
     pub grant: &'a str,
     pub sftp_user: &'a str,
@@ -277,6 +277,9 @@ pub struct SpoolGrant<'a> {
     /// The image's SHA-256 as Fathom holds it, lower-case hex: the helper copies the image once and
     /// serves the copy only if it hashes to this.
     pub sha256: &'a str,
+    /// The image's size in bytes, from Fathom's record: the helper checks free space for it, reads no more than
+    /// this plus one byte, and refuses a copy of any other size.
+    pub size: u64,
     pub file: &'a str,
     pub sources: &'a [String],
     pub expires_unix: i64,
@@ -285,13 +288,14 @@ pub struct SpoolGrant<'a> {
 impl SpoolGrant<'_> {
     pub fn text(&self) -> String {
         format!(
-            "grant={}\nsftp_user={}\nscp_user={}\nhash={}\nimage={}\nsha256={}\nfile={}\nsources={}\nexpires={}\n",
+            "grant={}\nsftp_user={}\nscp_user={}\nhash={}\nimage={}\nsha256={}\nsize={}\nfile={}\nsources={}\nexpires={}\n",
             self.grant,
             self.sftp_user,
             self.scp_user,
             self.hash,
             self.image_file,
             self.sha256,
+            self.size,
             self.file,
             self.sources.join(","),
             self.expires_unix
@@ -328,6 +332,23 @@ pub fn remove_spool(dir: &Path, grant: &str) -> std::io::Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+/// [`remove_spool`] for every grant in `ids`, failing on the first file that will not go. Called INSIDE the
+/// transaction that ends the grants, before its commit: a failure rolls the whole thing back, so the grant is
+/// still live and listed and Done, a replacement or a retire can be tried again (review round 3, item 6).
+pub fn remove_spool_strict(dir: &Path, ids: &[String]) -> Result<(), super::FirmwareError> {
+    for id in ids {
+        remove_spool(dir, id).map_err(|e| {
+            tracing::error!(
+                grant = %id,
+                error = %e,
+                "an SCP/SFTP grant's spool file could not be removed, so nothing was ended; try again"
+            );
+            super::FirmwareError::Storage(e)
+        })?;
+    }
+    Ok(())
 }
 
 /// [`remove_spool`] for every grant in `ids`, logging each failure at error level: a grant whose
@@ -431,7 +452,7 @@ pub(super) async fn grant_handler(
 
     let row = tx
         .query_opt(
-            "SELECT filename, state, computed_sha256, changed_at IS NOT NULL FROM firmware_images \
+            "SELECT filename, state, computed_sha256, changed_at IS NOT NULL, byte_length FROM firmware_images \
              WHERE id = $1 AND organisation_id = $2 FOR SHARE",
             &[&image.to_string(), &ctx.tenant().to_string()],
         )
@@ -450,6 +471,7 @@ pub(super) async fn grant_handler(
     if changed {
         return Err(FirmwareError::NotStaged);
     }
+    let size: i64 = row.get(4);
     let computed: Option<Vec<u8>> = row.get(2);
     let sha256: String = computed
         .ok_or(FirmwareError::NotStaged)?
@@ -562,6 +584,7 @@ pub(super) async fn grant_handler(
         hash: &hash,
         image_file: &image_file,
         sha256: &sha256,
+        size: u64::try_from(size).unwrap_or(0),
         file: &name,
         sources: &allowed_sources,
         expires_unix: expires,
@@ -805,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn the_spool_text_is_exactly_the_nine_lines_the_helper_reads() {
+    fn the_spool_text_is_exactly_the_ten_lines_the_helper_reads() {
         let sources = vec!["10.0.0.5/32".to_string(), "10.1.0.0/24".to_string()];
         let text = SpoolGrant {
             grant: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -814,12 +837,14 @@ mod tests {
             hash: "$6$s$h",
             image_file: "01ARZ3NDEKTSV4RRFFQ69G5FAW.img",
             sha256: &"ab".repeat(32),
+            size: 1234,
             file: "a.tgz",
             sources: &sources,
             expires_unix: 99,
         }
         .text();
-        assert_eq!(text.lines().count(), 9);
+        assert_eq!(text.lines().count(), 10);
+        assert!(text.contains("\nsize=1234\n"));
         assert!(text.contains(&format!("\nsha256={}\n", "ab".repeat(32))));
         assert!(text.contains("\nsources=10.0.0.5/32,10.1.0.0/24\n"));
         assert!(text.ends_with("expires=99\n"));

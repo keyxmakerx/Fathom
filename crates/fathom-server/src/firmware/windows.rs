@@ -326,10 +326,10 @@ pub(super) async fn open_handler(
         ],
     )
     .await?;
-    tx.commit().await?;
     if let Some(cfg) = state.store.ssh_fetch() {
-        super::ssh::remove_spool_all(&cfg.spool, &ended);
+        super::ssh::remove_spool_strict(&cfg.spool, &ended)?;
     }
+    tx.commit().await?;
     tracing::info!(plan = %plan, window = %window, "firmware window opened");
 
     let mut map = BTreeMap::new();
@@ -392,10 +392,10 @@ pub(super) async fn close_handler(
             map.insert("urls_voided".to_string(), Json::Int(0));
         }
     }
-    tx.commit().await?;
     if let Some(cfg) = state.store.ssh_fetch() {
-        super::ssh::remove_spool_all(&cfg.spool, &ended);
+        super::ssh::remove_spool_strict(&cfg.spool, &ended)?;
     }
+    tx.commit().await?;
     Ok(json_response(Json::Obj(map)))
 }
 

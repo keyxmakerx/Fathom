@@ -3,7 +3,10 @@
 # is HOSTILE INPUT: nothing in it reaches a command line, a path or a config file until it has matched a
 # fixed pattern, and a grant that fails any check is refused whole, with a log line, and does nothing.
 #
-#   fathom-grants.sh once    one pass (the entrypoint loops it; the tests call it)
+#   fathom-grants.sh once    one pass of both halves below (the tests call it)
+#   fathom-grants.sh loop    the entrypoint runs this: the ENDING loop (every second) in a child, the STARTING
+#                            loop (every two) in front. They share nothing but files, so a slow start can never
+#                            delay an end; each writes a heartbeat the entrypoint watches
 #   fathom-grants.sh reset   forget every account and file this helper made (the entrypoint, at start)
 #
 # Three rules about the spool, from the security review of 2026-12-22:
@@ -16,13 +19,14 @@
 #   - Start-up wipes every account this helper ever made and rebuilds from the spool, so a container
 #     restart does not strand its grants.
 #
-#   - The image is copied ONCE, by `dd iflag=nofollow,nonblock` under a time limit, into a private root-owned
-#     store; the copy's SHA-256 must equal the one Fathom wrote in the grant; and BOTH accounts are served that
+#   - The image is copied ONCE, by `dd iflag=nofollow,nonblock` under a time limit and a byte limit (the size
+#     Fathom recorded, plus one), by a CHILD process, into a private root-owned store, after a free-space check; the copy's SHA-256 must equal the one Fathom wrote in the grant; and BOTH accounts are served that
 #     one verified copy (hard links). Nothing is ever checked on the shared volume and then read from it.
-#   - A grant is not admitted for longer than a window can last (CEILING), which also bounds a restart.
+#   - A grant is not admitted for longer than a window can last (CEILING), and the first expiry the helper saw for
+#     a grant is kept (in $SEEN, across restarts) and never raised.
 #
-# A grant file is exactly nine `key=value` lines, each key once, printable ASCII only:
-#   grant sftp_user scp_user hash image sha256 file sources expires
+# A grant file is exactly ten `key=value` lines, each key once, printable ASCII only:
+#   grant sftp_user scp_user hash image sha256 size file sources expires
 set -u
 export LC_ALL=C
 
@@ -31,6 +35,9 @@ IMAGES="${FATHOM_IMAGES:-/srv/images}"
 CONFD="${FATHOM_CONFD:-/etc/ssh/fathom.d}"
 SFTP_ROOT="${FATHOM_SFTP_ROOT:-/srv/sftp}"
 SCP_ROOT="${FATHOM_SCP_ROOT:-/srv/fetch}"
+SEEN="$CONFD/seen"                     # each grant's first-seen expiry, kept across restarts
+HEART="${FATHOM_HEARTBEAT_DIR:-/run/fathom-heartbeat}"
+RESERVE=${FATHOM_RESERVE_BYTES:-67108864}   # free space left over after a copy
 STORE="${FATHOM_STORE:-/srv/store}"   # root-only, on the same filesystem as the two roots (hard links)
 CEILING=$((4 * 3600 + 120))           # the server grants min(4 h, window end); slack for clocks
 PROTO_DIR="${FATHOM_PROTO_DIR:-/run/fathom-proto}"
@@ -47,6 +54,7 @@ RE_USER='^w[a-z0-9]{12}$'
 RE_HASH='^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$'
 RE_IMAGE='^[0-9A-Z]{26}\.img$'
 RE_SHA='^[0-9a-f]{64}$'
+RE_SIZE='^[1-9][0-9]{0,12}$'
 RE_FILE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 RE_EXPIRES='^[0-9]{1,12}$'
 
@@ -79,7 +87,7 @@ valid_source() {
 # FIFO from hanging the open, `nofollow` refuses a symlink, `timeout` bounds anything else, and at most one
 # byte over the limit is read. $SNAP is the copy; every later read is of that.
 snapshot() {
-  SNAP=$SNAP_DIR/snap
+  SNAP=$SNAP_DIR/snap.$BASHPID   # two loops run this: each its own copy
   : >"$SNAP"
   timeout 5 dd if="$1" of="$SNAP" iflag=nofollow,nonblock bs=4097 count=1 status=none 2>/dev/null
 }
@@ -88,7 +96,7 @@ snapshot() {
 parse_grant() {
   local f=$1 line key val n=0 seen=" " src count=0
   REJECT=
-  G_grant= G_sftp_user= G_scp_user= G_hash= G_image= G_sha256= G_file= G_sources= G_expires=
+  G_grant= G_sftp_user= G_scp_user= G_hash= G_image= G_sha256= G_size= G_file= G_sources= G_expires=
   snapshot "$f" || { REJECT="not a plain readable file"; return 1; }
   local snap=$SNAP
   (($(stat -c %s "$snap") <= 4096)) || { REJECT="too large"; return 1; }
@@ -96,19 +104,19 @@ parse_grant() {
   (($(LC_ALL=C tr -d '[:print:]\n' <"$snap" | wc -c) == 0)) || { REJECT="control or non-ASCII character"; return 1; }
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
-    ((n <= 9)) || { REJECT="more than 9 lines"; return 1; }
+    ((n <= 10)) || { REJECT="more than 10 lines"; return 1; }
     [[ $line == *=* ]] || { REJECT="line $n has no ="; return 1; }
     key=${line%%=*}
     val=${line#*=}
     case $key in
-      grant | sftp_user | scp_user | hash | image | sha256 | file | sources | expires) ;;
+      grant | sftp_user | scp_user | hash | image | sha256 | size | file | sources | expires) ;;
       *) REJECT="unknown key"; return 1 ;;
     esac
     [[ $seen != *" $key "* ]] || { REJECT="repeated key $key"; return 1; }
     seen="$seen$key "
     printf -v "G_$key" '%s' "$val"
   done <"$snap"
-  ((n == 9)) || { REJECT="fewer than 9 lines"; return 1; }
+  ((n == 10)) || { REJECT="fewer than 10 lines"; return 1; }
   [[ $G_grant =~ $RE_GRANT ]] || { REJECT="bad grant id"; return 1; }
   [[ $G_sftp_user =~ $RE_USER ]] || { REJECT="bad sftp user"; return 1; }
   [[ $G_scp_user =~ $RE_USER ]] || { REJECT="bad scp user"; return 1; }
@@ -116,6 +124,7 @@ parse_grant() {
   [[ $G_hash =~ $RE_HASH ]] || { REJECT="bad hash"; return 1; }
   [[ $G_image =~ $RE_IMAGE ]] || { REJECT="bad image name"; return 1; }
   [[ $G_sha256 =~ $RE_SHA ]] || { REJECT="bad sha256"; return 1; }
+  [[ $G_size =~ $RE_SIZE ]] || { REJECT="bad size"; return 1; }
   [[ $G_file =~ $RE_FILE ]] || { REJECT="bad file name"; return 1; }
   [[ $G_expires =~ $RE_EXPIRES ]] || { REJECT="bad expiry"; return 1; }
   [[ $f == "$SPOOL/$G_grant.grant" ]] || { REJECT="file name does not match grant id"; return 1; }
@@ -165,27 +174,51 @@ teardown() { # grant id
   log "ended grant $id"
 }
 
-# One private copy of the image, verified against Fathom's hash, kept by that hash. The shared volume is read
-# exactly once, never followed through a link and never blocked on; a swap after this point changes nothing.
-stock_image() { # uses G_image, G_sha256; non-zero with $REJECT
-  local want=$STORE/$G_sha256.img tmp
-  install -d -m 0700 -o root -g root "$STORE" || { REJECT="store not made"; return 1; }
-  [[ -f $want ]] && return 0
-  tmp=$STORE/.copy-$$
-  rm -f -- "$tmp"
-  (umask 077; : >"$tmp") || { REJECT="store not writable"; return 1; }
-  if ! timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$G_image" of="$tmp" iflag=nofollow,nonblock bs=1M status=none 2>/dev/null; then
-    rm -f -- "$tmp"; REJECT="image could not be copied"; return 1
-  fi
-  if [[ $(sha256sum <"$tmp" | cut -d' ' -f1) != "$G_sha256" ]]; then
-    rm -f -- "$tmp"; REJECT="image does not match its hash"; return 1
-  fi
+# One private copy of the image, verified against Fathom's hash and size, kept by that hash. The shared volume is
+# read exactly once, never followed through a link, never blocked on, and never past the recorded size; a swap
+# after this point changes nothing. It runs as a CHILD (copy_image &) so a 3 GB copy cannot hold up an end.
+copy_image() { # sha size image
+  local sha=$1 size=$2 image=$3 tmp fail want avail
+  tmp=$STORE/.copy-$sha-${image%.img} fail=$STORE/.failed-$sha-${image%.img} want=$STORE/$sha.img
+  rm -f -- "$fail"
+  failed() { printf '%s\n' "$1" >"$fail"; rm -f -- "$tmp" "$STORE/.pid-$sha-${image%.img}"; exit 1; }
+  avail=$(df --output=avail -B1 "$STORE" 2>/dev/null | tail -n 1 | tr -d ' ')
+  [[ $avail =~ ^[0-9]+$ ]] && ((avail > size + RESERVE)) || failed "not enough free space for the image"
+  (umask 077; : >"$tmp") || failed "store not writable"
+  timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
+    bs=1M count=$((size + 1)) status=none 2>/dev/null || failed "image could not be copied"
+  [[ $(stat -c %s "$tmp") == "$size" ]] || failed "image is not the size Fathom recorded"
+  [[ $(timeout "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
   chmod 0444 "$tmp"
-  mv -f -- "$tmp" "$want" || { rm -f -- "$tmp"; REJECT="store not written"; return 1; }
+  mv -f -- "$tmp" "$want" || failed "store not written"
+  ln -f -- "$want" "$STORE/.hold-$sha"   # a second link, so the sweep cannot take it before a grant links it
+  rm -f -- "$STORE/.pid-$sha-${image%.img}"
+  exit 0
 }
 
-# Store files nothing links to any more.
-sweep_store() { find "$STORE" -maxdepth 1 -type f \( -name '*.img' -o -name '.copy-*' \) -links 1 -delete 2>/dev/null || true; }
+# 0 the copy is in the store, 1 it is being made (a child runs), 2 it failed ($REJECT says why).
+image_state() { # uses G_image G_sha256 G_size
+  local want pidf fail pid
+  want=$STORE/$G_sha256.img pidf=$STORE/.pid-$G_sha256-${G_image%.img} fail=$STORE/.failed-$G_sha256-${G_image%.img}
+  install -d -m 0700 -o root -g root "$STORE" || { REJECT="store not made"; return 2; }
+  if [[ -f $want ]]; then
+    [[ $(stat -c %s "$want") == "$G_size" ]] || { REJECT="image is not the size Fathom recorded"; return 2; }
+    return 0
+  fi
+  pid=$(cat "$pidf" 2>/dev/null || true)
+  if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && [[ $(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null) != Z ]]; then return 1; fi
+  if [[ -f $fail ]] && (($(date +%s) - $(stat -c %Y "$fail") < 20)); then REJECT=$(head -c 200 "$fail"); return 2; fi
+  (copy_image "$G_sha256" "$G_size" "$G_image") </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" >"$pidf"
+  COPIES+=("$!")
+  return 1
+}
+
+# Store files nothing links to any more (and holds nobody took within two minutes). Never an unfinished copy.
+sweep_store() {
+  find "$STORE" -maxdepth 1 -type f -name '.hold-*' -mmin +2 -delete 2>/dev/null || true
+  find "$STORE" -maxdepth 1 -type f -name '*.img' -links 1 -delete 2>/dev/null || true
+}
 
 create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   local until
@@ -193,7 +226,7 @@ create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   printf 'expires=%s\n' "$G_expires" >"$CONFD/$G_grant.state" || { REJECT="state not written"; return 1; }
   chmod 0600 "$CONFD/$G_grant.state"
   if getent passwd "$G_sftp_user" >/dev/null || getent passwd "$G_scp_user" >/dev/null; then REJECT="user exists"; return 1; fi
-  stock_image || return 1
+  [[ -f $STORE/$G_sha256.img ]] || { REJECT="image not in the store"; return 1; }
   # The OS expiry is a date, so a day late: a backstop. This helper is the real expiry.
   until=$(date -u -d "@$((G_expires + 86400))" +%F)
 
@@ -240,23 +273,46 @@ drop_partial() { # after a failed admit: remove whatever of this grant was made
   rm -f -- "${CONFD:?}/${G_grant:?}.users" "${CONFD:?}/${G_grant:?}.conf" "${CONFD:?}/${G_grant:?}.state"
 }
 
-admit() { # file: validate, build, test, reload
-  local f=$1
+# First-seen expiry: the first `expires` this helper ever saw for a grant is kept, root-owned, across restarts
+# (a container restart keeps this file; a recreated container starts afresh and the ceiling above is the bound),
+# and a later, larger one is cut back to it.
+settle_expiry() { # uses G_grant G_expires
+  local first
+  install -d -m 0700 "$SEEN"
+  first=$(sed -n 's/^\([0-9]\{1,12\}\)$/\1/p' "$SEEN/$G_grant" 2>/dev/null | head -n 1)
+  if [[ -z $first ]]; then
+    printf '%s\n' "$G_expires" >"$SEEN/$G_grant"
+  elif ((G_expires > first)); then
+    log "grant $G_grant: expires moved later than the first one seen; keeping the first"
+    G_expires=$first
+  fi
+}
+
+# 0 admitted, 1 refused (final), 3 waiting for the image copy (try again next pass).
+admit() { # file
+  local f=$1 now st
   parse_grant "$f" || { log "refused ${f##*/}: $REJECT"; return 1; }
-  local now
   now=$(date +%s)
   ((G_expires > now)) || return 1
   ((G_expires <= now + CEILING)) || { log "refused $G_grant: expiry is further off than a window can be"; return 1; }
+  image_state; st=$?
+  ((st == 1)) && return 3
+  ((st == 2)) && { log "refused $G_grant: $REJECT"; return 1; }
+  settle_expiry
+  ((G_expires > now)) || return 1
   if ! create_accounts; then
     log "refused $G_grant: $REJECT"
     drop_partial
-    sweep_store
+    rm -f -- "$STORE/.hold-$G_sha256"; sweep_store
     return 1
   fi
+  rm -f -- "$STORE/.hold-$G_sha256"
+  [[ -e $CONFD/$G_grant.users ]] || { drop_partial; return 1; }   # ended while it was being made
   write_conf
   if ! sshd -t -f /etc/ssh/sshd_config 2>/dev/null; then
     log "refused $G_grant: sshd would not accept the config"
     drop_partial
+    sweep_store
     return 1
   fi
   reload_sshd
@@ -296,11 +352,17 @@ enforce_caps() { # session cap per account
   done
 }
 
-once() {
-  local now f id conf sig until end
+beat() { # name: a heartbeat the entrypoint watches
+  install -d -m 0755 "$HEART" 2>/dev/null
+  date +%s >"$HEART/$1.tmp" 2>/dev/null && mv -f "$HEART/$1.tmp" "$HEART/$1" 2>/dev/null
+  return 0
+}
+
+# ENDS: a grant whose spool file has gone, or whose admitted time has passed, loses its accounts and sessions.
+# The spool file may bring the end forward (a smaller `expires`) and never push it back. Nothing here waits on a copy.
+ends() {
+  local now conf id f until end
   now=$(date +%s)
-  # Ends: a grant whose spool file has gone, or whose admitted time has passed, loses its accounts and
-  # sessions. The spool file may bring the end forward (a smaller `expires`) and never push it back.
   for conf in "$CONFD"/*.users; do
     [[ -e $conf ]] || continue
     id=${conf##*/}
@@ -318,7 +380,27 @@ once() {
       reload_sshd
     fi
   done
-  # Starts: every spool file not already admitted.
+  # A config file whose accounts were ended while it was being written.
+  for conf in "$CONFD"/*.conf; do
+    [[ -e $conf ]] || continue
+    id=${conf##*/}
+    id=${id%.conf}
+    [[ -e $CONFD/$id.users ]] || { rm -f -- "$conf"; reload_sshd; }
+  done
+  # First-seen records for grants long over.
+  for f in "$SEEN"/*; do
+    [[ -f $f ]] || continue
+    until=$(sed -n '1p' "$f" 2>/dev/null)
+    [[ $until =~ ^[0-9]+$ ]] && ((until < now - 86400)) && rm -f -- "$f"
+  done
+  enforce_caps
+  beat ends
+}
+
+# STARTS: every spool file not already admitted. An image not yet copied starts a child copy and the grant waits.
+starts() {
+  local f id sig rc
+  COPIES=()
   for f in "$SPOOL"/*.grant; do
     [[ -e $f ]] || continue
     id=${f##*/}
@@ -328,9 +410,27 @@ once() {
     # A refusal is logged once per file version, not on every pass.
     if snapshot "$f"; then sig=$(sha256sum <"$SNAP" 2>/dev/null | cut -c1-24); else sig=unreadable; fi
     [[ -e $PROTO_DIR/.refused-$id-$sig ]] && continue
-    admit "$f" || { install -d -m 0755 "$PROTO_DIR"; : >"$PROTO_DIR/.refused-$id-$sig"; }
+    admit "$f"; rc=$?
+    ((rc == 3)) && continue
+    ((rc == 0)) || { install -d -m 0755 "$PROTO_DIR"; : >"$PROTO_DIR/.refused-$id-$sig"; }
   done
-  enforce_caps
+  beat starts
+}
+
+# The tests (and a one-off run) do both halves; with FATHOM_COPY_WAIT set, they wait for the copies and start again.
+once() {
+  ends
+  starts
+  if [[ -n ${FATHOM_COPY_WAIT:-} && ${#COPIES[@]} -gt 0 ]]; then
+    wait "${COPIES[@]}" 2>/dev/null
+    starts
+  fi
+}
+
+run_loop() {
+  trap 'pkill -P $$ 2>/dev/null; exit 0' TERM INT
+  (while :; do ends; sleep 1; done) &
+  while :; do starts; sleep 2; done
 }
 
 # Start-up: forget every account this helper made (the container's accounts outlive the helper's files, so
@@ -343,7 +443,8 @@ reset() {
     for u in $(getent passwd | awk -F: -v g="$uid" '$4 == g { print $1 }'); do remove_account "$u"; done
   fi
   rm -f -- "${CONFD:?}"/*.conf "${CONFD:?}"/*.users "${CONFD:?}"/*.state
-  rm -rf -- "${SFTP_ROOT:?}"/* "${SCP_ROOT:?}"/* "${STORE:?}"/* "${STORE:?}"/.copy-*
+  rm -rf -- "${SFTP_ROOT:?}"/* "${SCP_ROOT:?}"/*
+  rm -f -- "${STORE:?}"/* "${STORE:?}"/.copy-* "${STORE:?}"/.hold-* "${STORE:?}"/.pid-* "${STORE:?}"/.failed-*
   rm -f -- "${PROTO_DIR:?}"/w* "${PROTO_DIR:?}"/.refused-*
   log "reset: every account and file made earlier was removed; grants are rebuilt from the spool"
 }
@@ -351,6 +452,8 @@ reset() {
 case "${1:-}" in
   once) once ;;
   reset) reset ;;
-  loop) while :; do once; sleep 2; done ;;
-  *) echo "usage: fathom-grants.sh once|loop|reset" >&2; exit 2 ;;
+  loop) run_loop ;;
+  ends) ends ;;
+  starts) starts ;;
+  *) echo "usage: fathom-grants.sh once|loop|ends|starts|reset" >&2; exit 2 ;;
 esac

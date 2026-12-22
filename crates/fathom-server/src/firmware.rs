@@ -3033,8 +3033,8 @@ async fn retire_handler(
     if updated != 1 {
         return Err(FirmwareError::NotStaged);
     }
-    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it, rows now and spool
-    // files after the commit (the sidecar's SFTP account holds its own copy of the bytes until then).
+    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it, rows and spool
+    // files in this transaction (the sidecar holds its own copy of the bytes until then).
     let ended_grants: Vec<String> = tx
         .query(
             "UPDATE firmware_ssh_grants SET ended_at = now() \
@@ -3045,10 +3045,11 @@ async fn retire_handler(
         .iter()
         .map(|r| r.get(0))
         .collect();
-    tx.commit().await?;
+    // Before the commit: a spool file that will not go rolls the retire back, so it can be tried again.
     if let Some(cfg) = state.store.ssh_fetch() {
-        ssh::remove_spool_all(&cfg.spool, &ended_grants);
+        ssh::remove_spool_strict(&cfg.spool, &ended_grants)?;
     }
+    tx.commit().await?;
 
     // After the commit, on purpose (above). A file that will not go is logged
     // and counted against the space totals until someone removes it.

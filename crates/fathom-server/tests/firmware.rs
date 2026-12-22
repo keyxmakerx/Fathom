@@ -4422,7 +4422,8 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     // The spool file: eight lines, the hash and not the password, readable by its owner only.
     let file = spool.join(format!("{grant}.grant"));
     let text = std::fs::read_to_string(&file).expect("spool file");
-    assert_eq!(text.lines().count(), 9, "{text}");
+    assert_eq!(text.lines().count(), 10, "{text}");
+    assert!(text.contains("size=20000\n"), "{text}");
     assert!(
         !text.contains(&password),
         "the password is not in the spool file"
@@ -5048,4 +5049,93 @@ async fn a_failed_spool_removal_leaves_the_grant_live_and_listed_so_end_can_be_p
     assert!(String::from_utf8_lossy(&ended).contains("\"ended\":true"));
     let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
     assert!(!String::from_utf8_lossy(&listed).contains(&grant));
+}
+
+#[tokio::test]
+async fn done_replace_and_retire_fail_and_can_be_retried_when_a_spool_file_will_not_go() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    let file = spool.join(format!("{grant}.grant"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("stuck"), b"x").unwrap();
+    let windows = format!("/organisations/{org}/firmware/windows");
+    // The window `a_window` opened: same plan, so opening again replaces it.
+    let su = support::superuser_client_on_test_database().await;
+    let plan: String = su
+        .query_one(
+            "SELECT design_id FROM firmware_windows WHERE id = $1",
+            &[&window],
+        )
+        .await
+        .expect("the window")
+        .get(0);
+    let open = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+    let (status, _) = call(addr, &estate.steward, "POST", &windows, open.as_bytes()).await;
+    assert_eq!(
+        status, "500",
+        "a replacement that could not take the file away says so"
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{windows}/close"),
+        open.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "500", "so does Done");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/firmware/{image}/retire"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "500", "and a retire");
+    let su = support::superuser_client_on_test_database().await;
+    let live: i64 = su
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
+            &[&grant],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(
+        live, 1,
+        "nothing was ended: the grant is live and the window still open"
+    );
+    let open_windows: i64 = su
+        .query_one(
+            "SELECT count(*) FROM firmware_windows WHERE id = $1 AND closed_at IS NULL",
+            &[&window],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(open_windows, 1);
+    std::fs::remove_dir_all(&file).unwrap();
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{windows}/close"),
+        open.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "tried again, Done works");
 }

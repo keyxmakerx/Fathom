@@ -55,6 +55,22 @@ if [ -f compose.yaml ]; then
   printf '%s\n' "$block" | grep -qx '    group_add: \["42", "65532"\]' || bad 'ssh-fetch group_add is not ["42", "65532"]'
   printf '%s\n' "$block" | grep -qx '    cap_drop: \[ALL\]' || bad "ssh-fetch does not drop ALL capabilities"
   if printf '%s\n' "$block" | grep -Eq 'DAC_READ_SEARCH|DAC_OVERRIDE|CHOWN|SYS_ADMIN|FOWNER'; then bad "ssh-fetch is given a capability it must not have"; fi
+  # An ALLOWLIST of the service's keys (review round 3): anything not named here (privileged, pid, ipc,
+  # userns_mode, devices, sysctls, cgroup, tmpfs, extra_hosts, a `security_opt` other than no-new-privileges...)
+  # fails, whether or not this script ever heard of it.
+  for key in $(printf '%s\n' "$block" | sed -n 's/^    \([A-Za-z_][A-Za-z0-9_]*\):.*$/\1/p'); do
+    case $key in
+      build | image | profiles | pull_policy | restart | network_mode | cap_drop | group_add | cap_add | security_opt | pids_limit | mem_limit | environment | volumes | logging) ;;
+      *) bad "ssh-fetch has a key that is not on the allowlist: $key" ;;
+    esac
+  done
+  printf '%s\n' "$block" | grep -qx '    network_mode: host' || bad "ssh-fetch is not network_mode: host (docs/SSH-FETCH.md says why)"
+  vols=$(printf '%s\n' "$block" | awk '/^    volumes:$/ {on=1; next} on && /^      - / {print; next} on {exit}' | tr -d ' ' | sort | tr '\n' ' ')
+  [ "$vols" = "-firmware:/srv/images:ro -ssh-hostkey:/etc/ssh/hostkeys -ssh-info:/run/fathom-info -ssh-spool:/spool:ro " ] || bad "ssh-fetch volumes are not exactly the four it is cleared for: $vols"
+  secopt=$(printf '%s\n' "$block" | awk '/^    security_opt:$/ {on=1; next} on && /^      - / {print; next} on {exit}' | tr -d ' ' | tr '\n' ' ')
+  [ "$secopt" = "-no-new-privileges:true " ] || bad "ssh-fetch security_opt is not exactly no-new-privileges:true: $secopt"
+  envkeys=$(printf '%s\n' "$block" | awk '/^    environment:$/ {on=1; next} on && /^      [A-Z_]+:/ {sub(/:.*/, ""); print; next} on {exit}' | tr -d ' ' | tr '\n' ' ')
+  [ "$envkeys" = "FATHOM_SSH_FETCH_PORT " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT: $envkeys"
 fi
 
 # One FROM, and it is the Debian base: a second stage (an Alpine one, say) is not what is pinned above.
