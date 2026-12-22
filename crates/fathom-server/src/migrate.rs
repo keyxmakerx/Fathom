@@ -730,6 +730,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0309_estate_ranges.sql",
         sql: include_str!("../migrations/0309_estate_ranges.sql"),
     },
+    // An AI's note on an order job, words only (sign-off ai-drafts-2, order mode A).
+    Migration {
+        version: 310,
+        name: "0310_ai_order_notes.sql",
+        sql: include_str!("../migrations/0310_ai_order_notes.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

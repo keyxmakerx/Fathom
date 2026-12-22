@@ -298,7 +298,40 @@ async fn seed_for_the_orders_drive() {
     let mut site = answers("Riverside depot build", &[("ship_to", "Riverside depot, Dock Road")]);
     site.insert("racks".into(), Json::Int(2));
     let w3 = open(saved["site"].clone(), site).await;
-    let _ = w3;
+    // Ann holds the site design job, and one of her AI connections has left a few words on it
+    // (ADR-0086 decision 5), so the drive can show the note and dismiss it.
+    act(&pool, &ring, organisation, steward_account, &w3, "pick_up", vec![("job", Json::Str("site-design".into()))]).await;
+    {
+        let su = support::superuser_client_on_test_database().await;
+        let key_id = fathom_server::ids::new_ulid().to_string();
+        su.execute(
+            "INSERT INTO ai_keys (organisation_id, id, owner, kind, client_id, label, scopes, sees, \
+                 may_recommend, created_seq, expires_at, state, changed_seq, row_seal) \
+             VALUES ($1, $2, $3, 'connector', 'claude', 'Claude', '{}', '{layout,notes}', true, 1, \
+                 now() + interval '30 days', 'on', 1, $4)",
+            &[&organisation.to_string(), &key_id, &steward_account.to_string(), &vec![7u8; 32]],
+        )
+        .await
+        .expect("an AI connection for Ann");
+        let work = format!("order:{w3}:site-design");
+        let kid = key_id.clone();
+        as_who(&pool, &ring, organisation, steward_account, |tx, auth| {
+            Box::pin(async move {
+                fathom_server::ai_order_notes::keep(
+                    tx,
+                    auth,
+                    &kid,
+                    (10, 300),
+                    &work,
+                    "The ship-to address on this order is a depot; the rack job below needs a street door. Worth asking Riverside before the plan is drawn.",
+                )
+                .await
+                .map(|_| ())
+                .map_err(|_| orders::OrderError::NotFound)
+            })
+        })
+        .await;
+    }
     // Piece 3: an order whose job is due at once, so the clock has shown it to the lead and handed it
     // to IP design by the time anyone looks.
     let outage: BTreeMap<String, Json> = [("customer", "Quay Street Dental"), ("contact_name", "Rae Moss")]

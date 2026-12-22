@@ -8629,3 +8629,132 @@ async fn a_clash_with_a_record_the_ai_cannot_see_is_not_said_to_exist() {
         assert_ne!(st, "200", "{what} at accept: {}", text(&b));
     }
 }
+
+#[tokio::test]
+async fn an_ai_leaves_words_on_a_held_order_job_its_person_reads_and_dismisses() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let order = an_order_held_by(&pool, &ring, &estate, &reader).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let (reader_id, steward_id) = (
+        reader.account.to_string(),
+        estate.steward.account.to_string(),
+    );
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&reader_id, &steward_id])),
+            ("ceiling", strs(&["layout", "addresses", "notes"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let reader_session = sign_in(addr, &reader).await;
+    let call = |access: String, id: i64, name: &'static str, args: Vec<(&'static str, Json)>| async move {
+        let (_, body) = mcp(
+            addr,
+            &access,
+            FROM_CLAUDE,
+            rpc(
+                id,
+                "tools/call",
+                vec![("name", s(name)), ("arguments", canon_obj(args))],
+            ),
+        )
+        .await;
+        body
+    };
+    let is_error = |body: &[u8]| {
+        let m = obj(body);
+        matches!(m.get("result"), Some(Json::Obj(r)) if r.get("isError") == Some(&Json::Bool(true)))
+    };
+    let job_id = format!("order:{order}:check");
+    let notes_path = format!("/organisations/{o}/orders/{order}/ai-notes");
+
+    let access = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    // `doing` is Off unless the server's administrator, the organisation and the key all raise
+    // it, so a new connection is told why it cannot leave a note, even a clean one on its own job.
+    let refused = String::from_utf8_lossy(
+        &call(
+            access.clone(),
+            1,
+            "suggest_on_work",
+            vec![
+                ("work", s(&job_id)),
+                ("text", s("Check the circuit id before you finish.")),
+            ],
+        )
+        .await,
+    )
+    .to_string();
+    assert!(refused.contains("isError"), "{refused}");
+    assert!(refused.contains("work being done"), "{refused}");
+    // Nothing was kept, and nothing is shown beside the order.
+    let (status, body) = browser(addr, &reader_session, "GET", &notes_path, b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(!text(&body).contains("circuit id"), "{}", text(&body));
+    // The steward holds nothing here: they cannot dismiss what is not theirs.
+    let steward_session = sign_in(addr, &estate.steward).await;
+    let (status, _) = browser(
+        addr,
+        &steward_session,
+        "POST",
+        &format!("{notes_path}/01ARZ3NDEKTSV4RRFFQ69G5FAV/dismiss"),
+        b"{}",
+    )
+    .await;
+    assert_eq!(status, "404");
+    let _ = (is_error, &job_id);
+
+    // A connection below the notes level, or limited to a folder, is not shown the job and
+    // cannot leave a note on it either.
+    let layout = connect_as(addr, &reader_session, o, &[], &["layout"]).await;
+    assert!(is_error(
+        &call(
+            layout,
+            4,
+            "suggest_on_work",
+            vec![("work", s(&job_id)), ("text", s("Hello."))],
+        )
+        .await
+    ));
+    let folder = connect_as(
+        addr,
+        &reader_session,
+        o,
+        &[&place.building_a.to_string()],
+        &["layout", "notes"],
+    )
+    .await;
+    assert!(is_error(
+        &call(
+            folder,
+            5,
+            "suggest_on_work",
+            vec![("work", s(&job_id)), ("text", s("Hello."))],
+        )
+        .await
+    ));
+}

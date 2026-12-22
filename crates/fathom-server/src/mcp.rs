@@ -2,7 +2,7 @@
 //! connector (ADR-0072 decisions 13 to 20).
 //!
 //! The token is checked first, on every request, by `oauth::Connector::verify_bearer`;
-//! this file only reads the JSON-RPC message and runs one of ten tools, each of which is
+//! this file only reads the JSON-RPC message and runs one of eleven tools, each of which is
 //! a `/ai/v1/*` route under another name, through the same `ai::open` and the same rules:
 //!
 //! - `whoami`, `list_designs`, `read_design`, `list_recommendations`: reads;
@@ -80,7 +80,7 @@ const INSTRUCTIONS: &str = "Fathom holds network designs. This connection reads 
     list_designs, then read_design. my_work lists the plans and issues assigned to the person \
     you act for, and read_work reads one; they show nothing assigned to anyone else.";
 
-/// The ten tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
+/// The eleven tools, as `tools/list` gives them. Plain JSON so it reads as the protocol does;
 /// a test checks it parses and names exactly the tools [`call`] runs.
 const TOOLS: &str = r#"[
   {
@@ -247,11 +247,18 @@ const TOOLS: &str = r#"[
       "additionalProperties": false
     },
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+  },
+  {
+    "name": "suggest_on_work",
+    "title": "Leave a note on an order job",
+    "description": "Leave a few words on an order job the person this connection acts for has picked up (an id from my_work that starts order:). It moves nothing: the person reads the note beside the job in Fathom, marked as an AI note, and dismisses it. Use it for what you noticed that they should check, never as an instruction to the engine; you cannot start, finish, send back or fill in a job. Plain words only, up to 1000 characters over at most 12 lines, no invisible or control characters; do not put passwords, keys or secrets in it, text that looks like one is refused. Refused if the job is not picked up by them now.",
+    "inputSchema": {"type": "object", "properties": {"work": {"type": "string", "description": "The order job's id, from my_work."}, "text": {"type": "string", "description": "The note, up to 1000 characters."}}, "required": ["work", "text"], "additionalProperties": false},
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
   }
 ]"#;
 
 /// The tool names [`call`] runs, in [`TOOLS`] order.
-pub const TOOL_NAMES: [&str; 10] = [
+pub const TOOL_NAMES: [&str; 11] = [
     "whoami",
     "list_designs",
     "read_design",
@@ -262,6 +269,7 @@ pub const TOOL_NAMES: [&str; 10] = [
     "recommend",
     "propose_change",
     "suggest_ip_plan_entry",
+    "suggest_on_work",
 ];
 
 /// The tool only a connection that may propose changes is shown.
@@ -581,9 +589,23 @@ async fn call(
             _ => return Err(AiError::Malformed("work is an id from my_work")),
         }
     }
+    let mut note_text = None;
+    if name == "suggest_on_work" {
+        match (args.remove("work"), args.remove("text")) {
+            (Some(Json::Str(w)), Some(Json::Str(t))) if !w.trim().is_empty() => {
+                work_id = Some(w.trim().to_string());
+                note_text = Some(t);
+            }
+            _ => {
+                return Err(AiError::Malformed(
+                    "work is an id from my_work and text is the note",
+                ))
+            }
+        }
+    }
     let design = match name {
         "read_work" if !args.contains_key("design") => None,
-        "whoami" | "list_designs" | "read_ip_plan" | "my_work" => {
+        "whoami" | "list_designs" | "read_ip_plan" | "my_work" | "suggest_on_work" => {
             if !args.is_empty() {
                 return Err(AiError::Malformed("this tool takes no other arguments"));
             }
@@ -620,6 +642,12 @@ async fn call(
         }
         ("my_work", _) => {
             ai::ai_my_work(&tx, &auth, Some(&state.live.heads), &session, None, None).await?
+        }
+        ("suggest_on_work", _) => {
+            let (Some(w), Some(t)) = (work_id.as_deref(), note_text.as_deref()) else {
+                return Err(AiError::Malformed("work and text are required"));
+            };
+            crate::ai_order_notes::suggest(&tx, &auth, &session, w, t).await?
         }
         ("read_work", None) => {
             // An order job has no design: it is read straight from its order.
@@ -695,6 +723,7 @@ mod tests {
             };
             let name = &m["name"];
             let writes = *name == Json::Str("recommend".into())
+                || *name == Json::Str("suggest_on_work".into())
                 || *name == Json::Str(CHANGE_TOOL.into())
                 || *name == Json::Str(PLAN_TOOL.into());
             assert_eq!(a["readOnlyHint"], Json::Bool(!writes));
