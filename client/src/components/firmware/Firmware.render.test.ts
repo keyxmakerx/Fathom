@@ -71,6 +71,8 @@ const api = (doc: Document, over: Partial<FirmwareApi> = {}): FirmwareApi => ({
   issueLink: async () => ({ refused: 'no' }),
   ssh: null,
   issueSsh: async () => ({ refused: 'no' }),
+  sshLive: async () => [],
+  endSsh: async () => ({ refused: 'no' }),
   planUpgrade: () => {},
   openModel: () => {},
   openPlan: () => {},

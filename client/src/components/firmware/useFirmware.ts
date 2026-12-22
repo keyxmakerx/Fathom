@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FirmwareOff,
   declareImage,
+  endSshGrant,
   fetchSshAccess,
   firmwareRefusalWords,
   issueFetchLink,
@@ -14,6 +15,7 @@ import {
   listFirmwareWindows,
   listFirmware,
   listFirmwareActivity,
+  listSshGrants,
   modelsProblem,
   retireImage,
   setImageModels,
@@ -193,6 +195,23 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
           return await issueSshGrant(organisationId, imageId, mine[0].window, sources);
         } catch (e) {
           return { refused: firmwareRefusalWords(e, 'link') };
+        }
+      },
+      sshLive: async (planId) => {
+        try {
+          const open = await listFirmwareWindows(organisationId, designId);
+          const mine = open.filter((w) => w.plan === planId);
+          if (mine.length !== 1 || mine[0] === undefined) return [];
+          return await listSshGrants(organisationId, mine[0].window);
+        } catch (e) {
+          return { refused: firmwareRefusalWords(e, 'list') };
+        }
+      },
+      endSsh: async (grant) => {
+        try {
+          return await endSshGrant(organisationId, grant);
+        } catch (e) {
+          return { refused: firmwareRefusalWords(e) };
         }
       },
       planUpgrade: (deviceIds, how = {}) => {

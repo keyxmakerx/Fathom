@@ -468,6 +468,14 @@ pub fn router(state: FirmwareState) -> Router {
             get(ssh::access_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/ssh-grants/{window}",
+            get(ssh::list_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-grants/{grant}/end",
+            post(ssh::end_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/windows",
             post(windows::open_handler),
         )
@@ -2698,10 +2706,11 @@ pub const ACTIVITY_LIMIT: i64 = 200;
 /// A maintenance's window entries are read apart, with a limit of their own: a firmware holder can
 /// open and close windows as often as they like, and those must never crowd an upload, a link or a
 /// download out of the 200 a Steward is shown.
-const WINDOW_ACTIVITY_TYPES: [EntryType; 3] = [
+const WINDOW_ACTIVITY_TYPES: [EntryType; 4] = [
     EntryType::FirmwareWindowOpened,
     EntryType::FirmwareWindowClosed,
     EntryType::FirmwareSshGrantIssued,
+    EntryType::FirmwareSshGrantEnded,
 ];
 pub const WINDOW_ACTIVITY_LIMIT: i64 = 50;
 
@@ -3024,7 +3033,22 @@ async fn retire_handler(
     if updated != 1 {
         return Err(FirmwareError::NotStaged);
     }
+    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it, rows now and spool
+    // files after the commit (the sidecar's SFTP account holds its own copy of the bytes until then).
+    let ended_grants: Vec<String> = tx
+        .query(
+            "UPDATE firmware_ssh_grants SET ended_at = now() \
+             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL RETURNING id",
+            &[&ctx.tenant().to_string(), &image.to_string()],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
     tx.commit().await?;
+    if let Some(cfg) = state.store.ssh_fetch() {
+        ssh::remove_spool_all(&cfg.spool, &ended_grants);
+    }
 
     // After the commit, on purpose (above). A file that will not go is logged
     // and counted against the space totals until someone removes it.

@@ -168,7 +168,7 @@ ALTER TABLE chain_entries
                                 -- 0307, firmware windows.
                                 'firmware_window_opened', 'firmware_window_closed',
                                 -- This file, SCP/SFTP grants.
-                                'firmware_ssh_grant_issued'))
+                                'firmware_ssh_grant_issued', 'firmware_ssh_grant_ended'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;

@@ -312,9 +312,32 @@ pub fn write_spool(dir: &Path, grant: &SpoolGrant<'_>) -> std::io::Result<()> {
 }
 
 /// Take a grant back: the sidecar sees the file go, ends the accounts and kills their sessions.
-pub fn remove_spool(dir: &Path, grant: &str) {
-    if grant.len() == 26 && grant.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        let _ = std::fs::remove_file(dir.join(format!("{grant}.grant")));
+/// A file already gone is fine; anything else is returned, and callers say so loudly (finding 13).
+pub fn remove_spool(dir: &Path, grant: &str) -> std::io::Result<()> {
+    if grant.len() != 26 || !grant.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a grant id",
+        ));
+    }
+    match std::fs::remove_file(dir.join(format!("{grant}.grant"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// [`remove_spool`] for every grant in `ids`, logging each failure at error level: a grant whose
+/// file would not go keeps working until its own `expires`, and an operator must know.
+pub fn remove_spool_all(dir: &Path, ids: &[String]) {
+    for id in ids {
+        if let Err(e) = remove_spool(dir, id) {
+            tracing::error!(
+                grant = %id,
+                error = %e,
+                "an SCP/SFTP grant was ended but its spool file could not be removed: the add-on \
+                 keeps serving it until its own expiry; remove the file from the ssh-spool volume"
+            );
+        }
     }
 }
 
@@ -404,11 +427,14 @@ pub(super) async fn grant_handler(
 
     let row = tx
         .query_opt(
-            "SELECT filename, state FROM firmware_images WHERE id = $1 AND organisation_id = $2",
+            "SELECT filename, state FROM firmware_images WHERE id = $1 AND organisation_id = $2 \
+             FOR SHARE",
             &[&image.to_string(), &ctx.tenant().to_string()],
         )
         .await?
         .ok_or(FirmwareError::NoSuchImage)?;
+    // FOR SHARE: a retire (which takes the row FOR UPDATE and ends this image's grants) waits for a
+    // grant being made, so a grant cannot slip in after the retire has looked.
     let filename: String = row.get(0);
     let state_text: String = row.get(1);
     if state_text != "staged" {
@@ -438,9 +464,18 @@ pub(super) async fn grant_handler(
         Capability::Firmware,
     )
     .await?;
+    // One at a time per window, so the count below is the count when this grant is added (finding 8:
+    // thirty at once used to make twelve against a cap of ten). Only grants still live count: one past
+    // its own time is over, whether or not anything has marked it.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&format!("firmware-ssh-grants:{window}")],
+    )
+    .await?;
     let live: i64 = tx
         .query_one(
-            "SELECT count(*) FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL",
+            "SELECT count(*) FROM firmware_ssh_grants \
+             WHERE window_id = $1 AND ended_at IS NULL AND expires_at > now()",
             &[&window],
         )
         .await?
@@ -519,7 +554,7 @@ pub(super) async fn grant_handler(
         FirmwareError::Storage(e)
     })?;
     if let Err(e) = tx.commit().await {
-        remove_spool(&cfg.spool, &grant_id);
+        remove_spool_all(&cfg.spool, std::slice::from_ref(&grant_id));
         return Err(e.into());
     }
     // By id only: never the password, its hash, or the answer.
@@ -552,6 +587,127 @@ pub(super) async fn grant_handler(
     );
     map.insert("allowed_sources".to_string(), strings(&allowed_sources));
     map.insert("expires_at_unix".to_string(), Json::Int(expires));
+    Ok(json_response(Json::Obj(map)))
+}
+
+/// `GET /organisations/{organisation}/firmware/ssh-grants/{window}`: the grants still live in one
+/// window: who made each, for which image, from where, until when. Never a password or a hash.
+/// **Requires `steward`**, because it names accounts and addresses.
+pub(super) async fn list_handler(
+    State(state): State<FirmwareState>,
+    PathExtractor((organisation, window)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, FirmwareError> {
+    let tenant = parse_organisation(&organisation)?;
+    if window.len() != 26 || !window.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(FirmwareError::Malformed("not a window id"));
+    }
+    let mut client = state.sessions.pool().get().await?;
+    let tx = client.transaction().await?;
+    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
+    let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
+    let rows = tx
+        .query(
+            "SELECT id, image_id, sftp_user, scp_user, allowed_sources::text[], \
+                    extract(epoch FROM expires_at)::bigint, extract(epoch FROM issued_at)::bigint \
+             FROM firmware_ssh_grants \
+             WHERE organisation_id = $1 AND window_id = $2 AND ended_at IS NULL AND expires_at > now() \
+             ORDER BY issued_at",
+            &[&ctx.tenant().to_string(), &window],
+        )
+        .await?;
+    tx.commit().await?;
+    let grants = rows
+        .iter()
+        .map(|row| {
+            let mut map = BTreeMap::new();
+            map.insert("grant".to_string(), Json::Str(row.get(0)));
+            map.insert("image".to_string(), Json::Str(row.get(1)));
+            map.insert("sftp_user".to_string(), Json::Str(row.get(2)));
+            map.insert("scp_user".to_string(), Json::Str(row.get(3)));
+            let sources: Vec<String> = row.get(4);
+            map.insert("allowed_sources".to_string(), strings(&sources));
+            map.insert("expires_at_unix".to_string(), Json::Int(row.get(5)));
+            map.insert("issued_at_unix".to_string(), Json::Int(row.get(6)));
+            Json::Obj(map)
+        })
+        .collect();
+    let mut map = BTreeMap::new();
+    map.insert("grants".to_string(), Json::Arr(grants));
+    Ok(json_response(Json::Obj(map)))
+}
+
+/// `POST /organisations/{organisation}/firmware/ssh-grants/{grant}/end`: end one grant now. **Requires
+/// `steward`.** The row says so, the act is sealed (`firmware_ssh_grant_ended`), and the spool file goes
+/// after the commit, which is what makes the sidecar close the accounts and their sessions.
+pub(super) async fn end_handler(
+    State(state): State<FirmwareState>,
+    PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, FirmwareError> {
+    let tenant = parse_organisation(&organisation)?;
+    if grant.len() != 26 || !grant.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(FirmwareError::Malformed("not a grant id"));
+    }
+    let cfg = state
+        .store
+        .ssh_fetch()
+        .ok_or(FirmwareError::SshOff)?
+        .clone();
+    let mut client = state.sessions.pool().get().await?;
+    let tx = client.transaction().await?;
+    let (session, tx) = signed.verify_and_commit(&state, tx).await?;
+    let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
+    let row = tx
+        .query_opt(
+            "SELECT window_id, image_id FROM firmware_ssh_grants \
+             WHERE id = $1 AND organisation_id = $2 AND ended_at IS NULL FOR UPDATE",
+            &[&grant, &ctx.tenant().to_string()],
+        )
+        .await?;
+    let ended = match row {
+        None => false,
+        Some(row) => {
+            let window: String = row.get(0);
+            let image: String = row.get(1);
+            let tenant_key = keys::tenant_key(&tx, &state.ring, &ctx).await?;
+            let mut map = BTreeMap::new();
+            map.insert("actor".to_string(), Json::Str(ctx.actor().to_string()));
+            map.insert(
+                "entry_type".to_string(),
+                Json::Str(EntryType::FirmwareSshGrantEnded.as_str().to_string()),
+            );
+            map.insert("grant".to_string(), Json::Str(grant.clone()));
+            map.insert("image".to_string(), Json::Str(image));
+            map.insert(
+                "organisation".to_string(),
+                Json::Str(ctx.tenant().to_string()),
+            );
+            map.insert("window".to_string(), Json::Str(window));
+            chains::append_org(
+                &tx,
+                &state.ring,
+                &ctx,
+                &tenant_key,
+                EntryType::FirmwareSshGrantEnded,
+                &Json::Obj(map).to_canonical_bytes(),
+            )
+            .await?;
+            tx.execute(
+                "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = $1",
+                &[&grant],
+            )
+            .await?;
+            true
+        }
+    };
+    tx.commit().await?;
+    if ended {
+        remove_spool_all(&cfg.spool, std::slice::from_ref(&grant));
+        tracing::info!(grant = %grant, "firmware SCP/SFTP grant ended by a steward");
+    }
+    let mut map = BTreeMap::new();
+    map.insert("ended".to_string(), Json::Bool(ended));
     Ok(json_response(Json::Obj(map)))
 }
 

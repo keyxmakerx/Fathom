@@ -4710,3 +4710,260 @@ async fn closing_the_window_takes_its_ssh_grants_away_and_a_window_holds_only_so
     .await;
     assert_eq!(status, "409", "a closed window grants nothing");
 }
+
+// ---- the add-on's review of 2026-12-22: ending a grant has to end access ----
+
+async fn an_open_grant_setup(
+    pool: &Pool,
+    ring: &Arc<KeyRing>,
+) -> (SocketAddr, Estate, String, String, PathBuf, String) {
+    let estate = bootstrap(pool, ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(pool, &estate).await;
+    let directory = a_staging_directory();
+    let (spool, info) = a_spool();
+    let addr = serve(ssh_app(pool, Arc::clone(ring), directory.clone(), &spool, &info).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        org,
+        scope,
+        "a.tgz",
+        &an_image(20_000),
+    )
+    .await;
+    let window = a_window(addr, &estate.steward, org).await;
+    let body = format!("{{\"allowed_sources\":[\"10.0.0.5\"],\"window\":\"{window}\"}}\n");
+    (addr, estate, image, window, spool, body)
+}
+
+#[tokio::test]
+async fn retiring_an_image_ends_every_grant_for_it_and_no_new_one_can_be_made() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let mut grants = Vec::new();
+    for _ in 0..2 {
+        let (status, answer) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &grant_path(org, &image),
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, "200");
+        grants.push(json_str(&answer, "grant"));
+    }
+    assert!(grants
+        .iter()
+        .all(|g| spool.join(format!("{g}.grant")).exists()));
+
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/firmware/{image}/retire"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(
+        grants.iter().all(|g| !spool.join(format!("{g}.grant")).exists()),
+        "retiring the image took its grants' spool files away, so the sidecar closes their accounts"
+    );
+    let su = support::superuser_client_on_test_database().await;
+    let live: i64 = su
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants WHERE image_id = $1 AND ended_at IS NULL",
+            &[&image],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(live, 0, "and the rows say they ended");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "409", "a retired image is granted to nobody");
+}
+
+#[tokio::test]
+async fn the_cap_holds_under_a_crowd_counts_only_live_grants_and_a_steward_can_end_one() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let path = grant_path(org, &image);
+
+    // Twenty-four at once against a cap of ten: exactly ten are made, on disk and in the table.
+    let who = &estate.steward;
+    let one = || async { call(addr, who, "POST", &path, body.as_bytes()).await };
+    let four = || async { tokio::join!(one(), one(), one(), one()) };
+    let (a, b, c, d, e, f) = tokio::join!(four(), four(), four(), four(), four(), four());
+    let mut made = Vec::new();
+    let mut refused = 0;
+    for group in [a, b, c, d, e, f] {
+        for (status, answer) in [group.0, group.1, group.2, group.3] {
+            match status.as_str() {
+                "200" => made.push(json_str(&answer, "grant")),
+                "409" => refused += 1,
+                other => panic!("unexpected {other}: {}", String::from_utf8_lossy(&answer)),
+            }
+        }
+    }
+    assert_eq!(
+        (made.len(), refused),
+        (10, 14),
+        "a crowd makes exactly the cap"
+    );
+    let on_disk = std::fs::read_dir(&spool)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".grant")
+        })
+        .count();
+    assert_eq!(on_disk, 10);
+
+    // One past its own time is over: it no longer counts, so another can be made.
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "UPDATE firmware_ssh_grants SET issued_at = now() - interval '2 hours', \
+         expires_at = now() - interval '1 hour' WHERE id = $1",
+        &[&made[0]],
+    )
+    .await
+    .expect("age one");
+    let (status, answer) = call(addr, who, "POST", &path, body.as_bytes()).await;
+    assert_eq!(
+        status,
+        "200",
+        "an expired grant does not hold a place: {}",
+        String::from_utf8_lossy(&answer)
+    );
+    let (status, _) = call(addr, who, "POST", &path, body.as_bytes()).await;
+    assert_eq!(status, "409", "but the cap is still the cap");
+
+    // A Steward sees the live ones and ends one; the file goes, the act is sealed, the place is free.
+    let (status, listed) = call(
+        addr,
+        who,
+        "GET",
+        &format!("/organisations/{org}/firmware/ssh-grants/{window}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&listed).to_string();
+    assert!(
+        text.contains(&made[1]) && !text.contains(&made[0]),
+        "{text}"
+    );
+    assert!(
+        !text.contains("password") && !text.contains("$6$"),
+        "never a secret: {text}"
+    );
+    let (status, ended) = call(
+        addr,
+        who,
+        "POST",
+        &format!("/organisations/{org}/firmware/ssh-grants/{}/end", made[1]),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert!(String::from_utf8_lossy(&ended).contains("\"ended\":true"));
+    assert!(!spool.join(format!("{}.grant", made[1])).exists());
+    let (status, again) = call(
+        addr,
+        who,
+        "POST",
+        &format!("/organisations/{org}/firmware/ssh-grants/{}/end", made[1]),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        (
+            status.as_str(),
+            String::from_utf8_lossy(&again).contains("\"ended\":false")
+        ),
+        ("200", true),
+        "ending twice is not an error and seals nothing"
+    );
+    let (status, _) = call(addr, who, "POST", &path, body.as_bytes()).await;
+    assert_eq!(status, "200", "a place was freed");
+    let (_, activity) = call(
+        addr,
+        who,
+        "GET",
+        &format!("/organisations/{org}/firmware/activity"),
+        b"",
+    )
+    .await;
+    let activity = String::from_utf8_lossy(&activity).to_string();
+    assert_eq!(
+        activity.matches("firmware_ssh_grant_ended").count(),
+        1,
+        "one act, one entry"
+    );
+}
+
+#[tokio::test]
+async fn only_a_steward_lists_or_ends_grants() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let holder = a_member_with(
+        &pool,
+        &ring,
+        &estate,
+        "fwholder",
+        Some(Capability::Firmware),
+    )
+    .await;
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    let (status, _) = call(
+        addr,
+        &holder,
+        "GET",
+        &format!("/organisations/{org}/firmware/ssh-grants/{window}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "403", "listing names accounts and addresses");
+    let (status, _) = call(
+        addr,
+        &holder,
+        "POST",
+        &format!("/organisations/{org}/firmware/ssh-grants/{grant}/end"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "403");
+    assert!(
+        spool.join(format!("{grant}.grant")).exists(),
+        "and nothing was ended"
+    );
+}

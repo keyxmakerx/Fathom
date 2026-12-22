@@ -1,0 +1,70 @@
+// The SCP/SFTP grants still live in this maintenance, for a Steward, each with an End button: the way to
+// free a place under the cap of ten, or to stop access that should not go on (review finding 8). Never a
+// password or a hash: Fathom holds neither.
+import { useCallback, useContext, useEffect, useState } from 'react';
+
+import type { SshLiveGrant } from '../../api/firmware';
+import { closesWords } from '../plans/PlanFirmwareWindow';
+import { FirmwareContext } from './context';
+
+export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey: number }) {
+  const api = useContext(FirmwareContext);
+  const [rows, setRows] = useState<SshLiveGrant[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [ending, setEnding] = useState<string | null>(null);
+  const load = useCallback(() => {
+    if (!api) return () => {};
+    let live = true;
+    void api.sshLive(planId).then((got) => {
+      if (!live) return;
+      if ('refused' in got) setProblem(got.refused);
+      else {
+        setRows(got);
+        setProblem(null);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, planId]);
+  useEffect(() => load(), [load, refreshKey]);
+  if (!api || !api.isSteward || !api.ssh?.enabled) return null;
+  if (rows === null && problem === null) return null;
+  if (rows !== null && rows.length === 0 && problem === null) return null;
+  return (
+    <div data-testid="fw-ssh-live">
+      <h3 className="plans-label">SCP / SFTP access in use · {rows?.length ?? 0}</h3>
+      {problem ? (
+        <p className="plans-note" role="alert">
+          {problem}
+        </p>
+      ) : null}
+      <ul className="fw-plan__devices">
+        {(rows ?? []).map((g) => (
+          <li key={g.grant}>
+            <span className="fw-mono">{g.sftpUser}</span>
+            <span className="fw-muted">
+              {' '}
+              from {g.allowedSources.join(', ')} until {closesWords(g.expiresAtUnix)}{' '}
+            </span>
+            <button
+              type="button"
+              className="btn"
+              disabled={ending !== null}
+              onClick={() => {
+                setEnding(g.grant);
+                void api.endSsh(g.grant).then((got) => {
+                  setEnding(null);
+                  if ('refused' in got) setProblem(got.refused);
+                  else load();
+                });
+              }}
+            >
+              {ending === g.grant ? 'Ending…' : 'End now'}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

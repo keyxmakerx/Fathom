@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 
-import type { FetchLink, FirmwareActivity, FirmwareImage, SshAccess, SshGrant } from '../../api/firmware';
+import type { FetchLink, FirmwareActivity, FirmwareImage, SshAccess, SshGrant, SshLiveGrant } from '../../api/firmware';
 import type { TargetPatch } from '../../document/firmware';
 import type { KitId } from './kits';
 import type { Document } from '../../document/model';
@@ -58,6 +58,10 @@ export interface FirmwareApi {
   ssh: SshAccess | null;
   /** SCP/SFTP access to one image, from `sources`, inside the started maintenance `planId`. The password is in the answer, once; it is shown and dropped. */
   issueSsh(imageId: string, sources: readonly string[], planId: string): Promise<SshGrant | Refused>;
+  /** The grants still live for this maintenance (Steward). */
+  sshLive(planId: string): Promise<SshLiveGrant[] | Refused>;
+  /** Ends one now (Steward). */
+  endSsh(grant: string): Promise<{ ended: boolean } | Refused>;
   /**
    * Makes one plan for these devices (all of one model, or one device with its own chosen version),
    * or goes to that model's page when it has no chosen version. `intoPlan` adds the steps to a plan

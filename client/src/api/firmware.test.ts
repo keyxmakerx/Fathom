@@ -10,9 +10,11 @@ import {
   declareImage,
   firmwareRefusalWords,
   closeFirmwareWindow,
+  endSshGrant,
   fetchSshAccess,
   issueFetchLink,
   issueSshGrant,
+  listSshGrants,
   listFirmwareWindows,
   openFirmwareWindow,
   listFirmware,
@@ -294,6 +296,19 @@ describe('SCP/SFTP access (the opt-in add-on)', () => {
     expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/ssh-grants', expect.anything());
     const body = new TextDecoder().decode(signed.mock.calls.at(-1)![2] as Uint8Array);
     expect(body).toBe('{"allowed_sources":["10.0.0.5","10.1.0.0/24"],"window":"W1"}\n');
+  });
+});
+
+describe('SCP/SFTP grants in use (Steward)', () => {
+  it('reads the live ones without any secret, and ends one', async () => {
+    signed.mockResolvedValue(bytes({ grants: [{ grant: 'G1', image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 }] }));
+    expect(await listSshGrants('org', 'W1')).toEqual([{ grant: 'G1', image: 'I1', sftpUser: 'wa', scpUser: 'wb', allowedSources: ['10.0.0.5/32'], expiresAtUnix: 9, issuedAtUnix: 3 }]);
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-grants/W1');
+    signed.mockResolvedValue(bytes({ ended: true }));
+    expect(await endSshGrant('org', 'G1')).toEqual({ ended: true });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/ssh-grants/G1/end');
+    signed.mockResolvedValue(bytes({ ended: false }));
+    expect(await endSshGrant('org', 'G1')).toEqual({ ended: false });
   });
 });
 

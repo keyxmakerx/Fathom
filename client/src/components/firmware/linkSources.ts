@@ -78,3 +78,11 @@ export function newestAsk(): { ask(planId: string | null): { accept(shownPlanId:
     },
   };
 }
+
+/**
+ * The SCP/SFTP passwords a plan may show: only while its maintenance is under way. Done, call-off or
+ * anything else that leaves 'doing' takes them off the page, though the person never pressed "I have copied it".
+ */
+export function grantsWhileDoing<T>(stage: string, grants: Readonly<Record<string, T>>): Readonly<Record<string, T>> {
+  return stage === 'doing' ? grants : {};
+}

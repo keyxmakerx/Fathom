@@ -3,7 +3,7 @@
 // under the steps rather than beside them. The link is held here, in memory, for the life of the open
 // plan: it is never written to the design, it works once, and it ends in 15 minutes.
 
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 
 import type { FetchLink, SshAccess, SshGrant } from '../../api/firmware';
 import { chosenFor, deviceFirmware } from '../../document/firmware';
@@ -15,8 +15,9 @@ import { FirmwareContext } from './context';
 import { HowItGetsThere } from './ByHand';
 import { FirmwareActivityList } from './Activity';
 import { SshAccessBox } from './SshAccessBox';
+import { SshLiveList } from './SshLiveList';
 import { linkWarnings, warningCodes, type LinkWarning } from './linkWarnings';
-import { addressesOf, parseSources, sourcesFor, type TypedSources } from './linkSources';
+import { addressesOf, grantsWhileDoing, parseSources, sourcesFor, type TypedSources } from './linkSources';
 import { CommandNotes, CopyButton, LinkSources, LinkWarnings, copyText } from './parts';
 import { FETCH_STEP_TITLE, LINK_PLACEHOLDER, commandWithLink, maskedLink, stepTitle, upgradeGroups, type UpgradeGroup } from './upgradePlan';
 import './firmware.css';
@@ -42,6 +43,7 @@ interface LinkState {
   sourcesProblem: string | null;
   /** The SCP/SFTP add-on, when it is set up; null while that is read. */
   ssh: SshAccess | null;
+  sshTick: number;
   /** The access just given for each image: held here until the person says they have copied it, never stored. */
   sshGrants: Readonly<Record<string, SshGrant>>;
   /** Gives SCP/SFTP access to this image from the list above; the password lands in `sshGrants`. */
@@ -80,6 +82,13 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
   // Prefilled once from the plan's devices; after that it is the person's.
   const [typed, setTyped] = useState<TypedSources | null>(null);
   const [sshGrants, setSshGrants] = useState<Record<string, SshGrant>>({});
+  // How many times access was given or dropped here: the Steward's list reads again when it changes.
+  const [sshTick, setSshTick] = useState(0);
+  // The password is shown while the maintenance is under way and not after: Done (or any other end of the
+  // 'doing' stage) takes it off the page (review, UI note).
+  useEffect(() => {
+    if (plan.stage !== 'doing') setSshGrants({});
+  }, [plan.stage]);
   const [sourcesProblem, setSourcesProblem] = useState<string | null>(null);
   if (!api || groups.length === 0) return <>{children}</>;
   const fromDevices = addressesOf(groups.flatMap((g) => g.deviceIds.flatMap((id) => deviceFirmware(api.doc, id) ?? []).map((d) => d.managementAddress))).join(', ');
@@ -124,7 +133,8 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
     sourcesProblem,
     pending,
     ssh: api.ssh,
-    sshGrants,
+    sshTick,
+    sshGrants: grantsWhileDoing(plan.stage, sshGrants),
     issueSsh: async (imageId) => {
       if (imageId === null) {
         setError("This model's chosen version has no image in Fathom. Upload one, then choose it.");
@@ -145,6 +155,7 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
         return;
       }
       setSshGrants((g) => ({ ...g, [imageId]: got }));
+      setSshTick((n) => n + 1);
     },
     dropSsh: (imageId) =>
       setSshGrants((g) => {
@@ -263,6 +274,7 @@ export function FirmwarePlanExtras({ plan }: { plan: Plan }) {
           title="Downloads and links for these images"
         />
       ) : null}
+      {fetches.length > 0 ? <SshLiveList planId={plan.id} refreshKey={scope.sshTick} /> : null}
       {scope.pending ? <LinkWarnings warnings={scope.pending.warnings} busy={scope.busy} onAnyway={() => void scope.anyway()} onBack={scope.back} /> : null}
       {scope.error ? (
         <p className="plans-note" role="alert">

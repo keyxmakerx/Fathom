@@ -503,6 +503,43 @@ export async function issueSshGrant(organisationId: string, imageId: string, win
   };
 }
 
+/** A live SCP/SFTP grant, as a Steward sees it: never a password or a hash. */
+export interface SshLiveGrant {
+  grant: string;
+  image: string;
+  sftpUser: string;
+  scpUser: string;
+  allowedSources: string[];
+  expiresAtUnix: number;
+  issuedAtUnix: number;
+}
+
+/** The grants still live in one firmware window (Steward). */
+export async function listSshGrants(organisationId: string, window: string): Promise<SshLiveGrant[]> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-grants/${encodeURIComponent(window)}`);
+  const o = obj(json(bytes, 'the SCP/SFTP grants'), 'the SCP/SFTP grants');
+  const rows = Array.isArray(o.grants) ? o.grants : [];
+  return rows.map((r) => {
+    const g = obj(r, 'an SCP/SFTP grant');
+    return {
+      grant: strField(g, 'grant', 'an SCP/SFTP grant'),
+      image: strField(g, 'image', 'an SCP/SFTP grant'),
+      sftpUser: strField(g, 'sftp_user', 'an SCP/SFTP grant'),
+      scpUser: strField(g, 'scp_user', 'an SCP/SFTP grant'),
+      allowedSources: strings(g.allowed_sources),
+      expiresAtUnix: numField(g, 'expires_at_unix', 'an SCP/SFTP grant'),
+      issuedAtUnix: numField(g, 'issued_at_unix', 'an SCP/SFTP grant'),
+    };
+  });
+}
+
+/** Ends one grant now (Steward): its accounts and sessions go, and the act is sealed. */
+export async function endSshGrant(organisationId: string, grant: string): Promise<{ ended: boolean }> {
+  const bytes = await signedFetch('POST', `${base(organisationId)}/firmware/ssh-grants/${encodeURIComponent(grant)}/end`);
+  const o = obj(json(bytes, 'the SCP/SFTP end'), 'the SCP/SFTP end');
+  return { ended: o.ended === true };
+}
+
 /**
  * Retires a staged image: the server deletes its file and keeps its record and history. Links
  * already given for it stop working. Steward access is needed. `fileDeleted` is false when the

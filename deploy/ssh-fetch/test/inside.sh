@@ -11,10 +11,14 @@ if [[ ${FATHOM_TEST_HOST:-} == 1 ]]; then
   W=/var/lib/fathom-ssh-test
   GRANTS=$HERE/fathom-grants.sh
   CONF_IN=$HERE/sshd_config
+  LIB=$HERE/lib.sh
+  ENTRY=$HERE/entrypoint.sh
 else
   W=/var/lib/fathom-ssh-test
   GRANTS=/usr/local/bin/fathom-grants.sh
   CONF_IN=/etc/ssh/sshd_config
+  LIB=/usr/local/lib/fathom-ssh-lib.sh
+  ENTRY=/usr/local/bin/entrypoint.sh
 fi
 rm -rf "$W"; mkdir -p "$W"/{spool,images,confd,sftp,scp,proto,keys}; chmod 0755 "$W" "$W"/{sftp,scp,images,confd}
 getent group fathomfetch >/dev/null || groupadd --system fathomfetch
@@ -57,7 +61,8 @@ BIG=01ARZ3NDEKTSV4RRFFQ69G5FAW.img
 head -c 120000000 /dev/urandom >"$W/images/$BIG"; chmod 0444 "$W/images/$BIG"
 SECRET_FILE=/etc/passwd
 PW='Tb4kQ7mNp2xRv9Ls6WcH'
-HASH=$(openssl passwd -6 -salt abcdefgh "$PW")
+# sha512-crypt from the C library, by perl-base (in every Debian base): no openssl in the image to test it.
+HASH=$(perl -e 'print crypt($ARGV[0], q($6$abcdefgh$))' "$PW")
 rand_user() { printf 'w%s' "$(head -c 200 /dev/urandom | tr -dc 'a-z0-9' | head -c 12)"; }
 NOW=$(date +%s)
 
@@ -115,6 +120,10 @@ refused "root as a user" $G "$(printf '%s' "$base" | sed 's/^scp_user=.*/scp_use
 refused "0.0.0.0/0" $G "${base/sources=127.0.0.1\/32/sources=0.0.0.0/0}\n"
 refused "::/0" $G "${base/sources=127.0.0.1\/32/sources=::/0}\n"
 refused "a /0 in a list" $G "${base/sources=127.0.0.1\/32/sources=10.0.0.1,0.0.0.0/0}\n"
+refused "0.0.0.0/1,128.0.0.0/1 (two halves of everything)" $G "${base/sources=127.0.0.1\/32/sources=0.0.0.0/1,128.0.0.0/1}\n"
+refused "a /15 (wider than /16)" $G "${base/sources=127.0.0.1\/32/sources=10.0.0.0/15}\n"
+refused "an IPv6 /47 (wider than /48)" $G "${base/sources=127.0.0.1\/32/sources=2001:db8::/47}\n"
+refused "an IPv4-mapped IPv6 range" $G "${base/sources=127.0.0.1\/32/sources=::ffff:10.0.0.0/104}\n"
 refused "a source that is not an address" $G "${base/sources=127.0.0.1\/32/sources=example.com}\n"
 refused "an empty source list" $G "${base/sources=127.0.0.1\/32/sources=}\n"
 refused "an octet over 255" $G "${base/sources=127.0.0.1\/32/sources=300.1.1.1}\n"
@@ -203,15 +212,28 @@ grep -q 'Accepted password for '"$C1"' from 127.0.0.1' "$W/sshd.log"; check "ssh
 
 # ---- 4. sessions are capped at 5 ----------------------------------------------------------------------------
 echo "# session cap"
-for i in 1 2 3 4 5 6 7; do
-  ( withpw sftp -P $PORT "${SSHOPTS[@]:2}" -o BindAddress=127.0.0.1 "$S1@127.0.0.1" <<<"$(sleep 30; echo bye)" >/dev/null 2>&1 & )
-done
-sleep 4
+# A connection is one `sshd: USER [priv]` process (`sshd-session:` in some builds), whichever protocol. Held open by a reader that waits.
+conns() { pgrep -c -f "^sshd(-session)?: $1 \\[priv\\]" 2>/dev/null || true; }
+hold_sftp() { SSH_ASKPASS="$W/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid sftp -P $PORT "${SSHOPTS[@]:2}" -o BindAddress=127.0.0.1 "$S1@127.0.0.1" < <(sleep 40; echo bye) >/dev/null 2>&1 & }
+hold_scp() { SSH_ASKPASS="$W/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid scp -O -l 200 -P $PORT "${SSHOPTS[@]:2}" -o BindAddress=127.0.0.1 "$C1@127.0.0.1:firmware.tgz" "$W/slow.out" </dev/null >/dev/null 2>&1 & }
+for i in 1 2 3 4 5 6 7; do hold_sftp; sleep 0.7; done
+sleep 3
+before=$(conns "$S1"); before=${before:-0}
+((before >= 6)); check "the cap test is real: $before SFTP connections were open before the helper looked (needs 6 or more)" "$?"
 "$W/grants.sh" once 2>"$W/helper.log"
 sleep 1
-n=$(pgrep -u "$S1" -c -f sshd-session); n=${n:-0}
-((n <= 5)); check "no more than 5 sessions stay on one grant (found $n)" "$?"
-pkill -KILL -u "$S1" 2>/dev/null
+n=$(conns "$S1"); n=${n:-0}
+((n == 5)); check "SFTP: exactly 5 connections stay on one grant, the newest go (found $n of $before)" "$?"
+pkill -KILL -u "$S1" 2>/dev/null; pkill -KILL -f "^sshd(-session)?: $S1 " 2>/dev/null; sleep 1
+for i in 1 2 3 4 5 6 7; do hold_scp; sleep 0.7; done
+sleep 3
+before=$(conns "$C1"); before=${before:-0}
+((before >= 6)); check "SCP: $before connections were open before the helper looked (needs 6 or more)" "$?"
+"$W/grants.sh" once 2>"$W/helper.log"
+sleep 1
+n=$(conns "$C1"); n=${n:-0}
+((n == 5)); check "SCP: exactly 5 connections stay on one grant (found $n of $before)" "$?"
+pkill -KILL -u "$C1" 2>/dev/null; pkill -KILL -f "^sshd(-session)?: $C1 " 2>/dev/null; pkill -f 'scp -O -l 200' 2>/dev/null; sleep 1
 
 # ---- 5. a second grant ends: the spool file goes, mid-transfer ---------------------------------------------
 echo "# ending a grant mid-transfer"
@@ -246,6 +268,89 @@ getent passwd "$C3" >/dev/null; check "an expired grant's account is removed" "$
 rm -f "$W/out"; scp_get 127.0.0.1 "$C3" firmware.tgz "$W/out" >/dev/null 2>&1; check "an expired grant cannot log in" "$((! $?))"
 grant 01ARZ3NDEKTSV4RRFFQ69G5FC4 firmware.tgz 127.0.0.1/32 $((NOW - 10))
 [[ ! -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FC4.conf ]]; check "a grant already past its time is not admitted" "$?"
+
+# ---- 6b. what a grant is allowed until is decided once, at admission ----------------------------------------
+echo "# admitted expiry"
+later=$(($(date +%s) + 3600))
+# (a) the spool file turned into garbage, then past the time: the grant still ends at its admitted time.
+grant 01ARZ3NDEKTSV4RRFFQ69G5FD1 firmware.tgz 127.0.0.1/32 $(($(date +%s) + 8))
+D1=$SCP_U
+printf 'garbage\n' >"$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD1.grant"
+"$W/grants.sh" once 2>"$W/helper.log"
+getent passwd "$D1" >/dev/null; check "garbage written over an admitted grant does not end it early" "$?"
+sleep 9
+"$W/grants.sh" once 2>"$W/helper.log"
+getent passwd "$D1" >/dev/null; check "and does not keep it either: it ends at its admitted time" "$((! $?))"
+# (b) a FIFO put in the spool file's place cannot hang the helper, and cannot keep the grant.
+grant 01ARZ3NDEKTSV4RRFFQ69G5FD2 firmware.tgz 127.0.0.1/32 $(($(date +%s) + 8))
+D2=$SCP_U
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD2.grant"; mkfifo "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD2.grant"
+timeout 25 "$W/grants.sh" once 2>"$W/helper.log"; rc=$?
+((rc != 124)); check "a FIFO in the spool does not hang the helper (exit $rc)" "$?"
+getent passwd "$D2" >/dev/null; check "the grant under the FIFO is still live before its time" "$?"
+sleep 9
+timeout 25 "$W/grants.sh" once 2>"$W/helper.log"; rc=$?
+((rc != 124)); check "still not hung after the grant's time (exit $rc)" "$?"
+getent passwd "$D2" >/dev/null; check "the grant under the FIFO ended at its admitted time" "$((! $?))"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD2.grant"
+# A new FIFO is refused as a new grant, and a good grant beside it is still admitted in the same pass.
+mkfifo "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD3.grant"
+grant 01ARZ3NDEKTSV4RRFFQ69G5FD4 firmware.tgz 127.0.0.1/32 $(($(date +%s) + 600))
+[[ -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FD4.conf ]]; check "a FIFO beside a good grant does not stop the good one" "$?"
+[[ ! -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FD3.conf ]]; check "a FIFO is never admitted as a grant" "$?"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD3.grant"
+D4=$SCP_U
+# A symlink to a FIFO, and a directory, in place of a grant.
+mkfifo "$W/fifo2"; ln -s "$W/fifo2" "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD5.grant"; mkdir "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD6.grant"
+timeout 25 "$W/grants.sh" once 2>"$W/helper.log"; rc=$?
+((rc != 124)); check "a symlink to a FIFO and a directory in the spool do not hang the helper (exit $rc)" "$?"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD5.grant" "$W/fifo2"; rmdir "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD6.grant"
+# (c) a LATER `expires` in the spool changes nothing, an EARLIER one ends it sooner.
+cp "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD4.grant" "$W/d4.keep"
+sed -i "s/^expires=.*/expires=$((later + 99999))/" "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD4.grant"
+"$W/grants.sh" once 2>"$W/helper.log"
+[[ $(sed -n 's/^expires=//p' "$W/confd/01ARZ3NDEKTSV4RRFFQ69G5FD4.state") == "$(sed -n 's/^expires=//p' "$W/d4.keep")" ]]; check "a later expires in the spool does not move the admitted end" "$?"
+sed -i "s/^expires=.*/expires=$(($(date +%s) - 5))/" "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD4.grant"
+"$W/grants.sh" once 2>"$W/helper.log"
+getent passwd "$D4" >/dev/null; check "an earlier expires in the spool ends the grant sooner" "$((! $?))"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FD"*.grant "$W/d4.keep"
+
+# ---- 6c. a container restart: wipe, then rebuild from the spool -------------------------------------------
+echo "# restart"
+grant 01ARZ3NDEKTSV4RRFFQ69G5FE1 firmware.tgz 127.0.0.1/32 $(($(date +%s) + 600))
+E1=$SCP_U; E1S=$SFTP_U
+grant 01ARZ3NDEKTSV4RRFFQ69G5FE2 firmware.tgz 127.0.0.1/32 $(($(date +%s) - 1))  # already over: never admitted
+# What a restart leaves: the accounts (they live in the container's own files) without the helper's files.
+rm -f "$W"/confd/*.conf "$W"/confd/*.users "$W"/confd/*.state
+"$W/grants.sh" once 2>"$W/helper.log"
+grep -q 'user exists' "$W/helper.log"; check "without the start-up reset, a restart strands the grants (the old behaviour: 'user exists')" "$?"
+"$W/grants.sh" reset 2>"$W/helper.log"
+getent passwd "$E1" >/dev/null; check "the start-up reset removes the accounts it made" "$((! $?))"
+"$W/grants.sh" once 2>"$W/helper.log"
+[[ -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FE1.conf ]]; check "and the live grant is rebuilt from the spool" "$?"
+sleep 1
+rm -f "$W/out"; scp_get 127.0.0.1 "$E1" firmware.tgz "$W/out" >/dev/null 2>&1; cmp -s "$W/out" "$W/images/$IMG"; check "the rebuilt grant works with the same account and password" "$?"
+[[ ! -e $W/confd/01ARZ3NDEKTSV4RRFFQ69G5FE2.conf ]]; check "a grant that ran out while the container was down is not rebuilt" "$?"
+grep -q 'fathom-grants.sh reset' "$ENTRY"; check "the entrypoint runs the reset at start" "$?"
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FE"*.grant; "$W/grants.sh" once 2>/dev/null
+
+# ---- 6d. the log line, the port, and what the entrypoint does ----------------------------------------------
+echo "# entrypoint pieces"
+. "$LIB"
+PROTO_DIR=$W/proto
+printf 'scp' >"$PROTO_DIR/wabcdefghijkl"
+real=$(fathom_annotate_line 'Accepted password for wabcdefghijkl from 10.0.0.5 port 4242 ssh2')
+[[ $real == *'fathom-ssh: result=Accepted user=wabcdefghijkl protocol=scp source=10.0.0.5'* ]]; check "a real result line gets its protocol line" "$?"
+forged=$(fathom_annotate_line 'Failed password for invalid user x Accepted password for wabcdefghijkl from 10.9.9.9 port 1 ssh2 from 203.0.113.7 port 4242 ssh2')
+[[ $forged != *'fathom-ssh:'* ]]; check "a username that carries a whole result line makes no result line" "$?" "$forged"
+forged=$(fathom_annotate_line 'Failed password for invalid user wabcdefghijkl from 10.9.9.9 port 1 ssh2 xx from 203.0.113.7 port 4242 ssh2')
+[[ $forged != *'source=10.9.9.9'* ]]; check "nor does one that carries a source" "$?" "$forged"
+forged=$(fathom_annotate_line 'sshd-session[12]: Accepted password for wabcdefghijkl from 10.9.9.9 port 1 ssh2')
+[[ $forged != *'fathom-ssh:'* ]]; check "a line that does not start as sshd's own result does not count" "$?"
+[[ $(fathom_port '') == 2222 && $(fathom_port 2999) == 2999 && $(fathom_port 65535) == 65535 ]]; check "the port defaults to 2222 and takes a number" "$?"
+! fathom_port 80 >/dev/null 2>&1 && ! fathom_port 70000 >/dev/null 2>&1 && ! fathom_port '2222;x' >/dev/null 2>&1 && ! fathom_port abc >/dev/null 2>&1; check "a port that is not 1024 to 65535 is refused" "$?"
+[[ $(sshd -T -p 2999 -f "$SSHD_CONFIG" -C user=x,host=h,addr=127.0.0.1 2>/dev/null | sed -n 's/^port //p' | head -n 1) == 2999 ]]; check "sshd -p wins over the config's Port" "$?"
+grep -q -- '-p "\$PORT"' "$ENTRY"; check "the entrypoint starts sshd with that port" "$?"
 
 # ---- 7. other grants are untouched, and the config stays valid ----------------------------------------------
 rm -f "$W/out"; sftp_run 127.0.0.1 "$S1" "get firmware.tgz $W/out\n" >/dev/null 2>&1

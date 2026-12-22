@@ -138,7 +138,7 @@ const freshImages = () => [
 
 /** Installs the stub on a page. `mode`: 'on' serves the list; 'off' answers the bare 404 a server without firmware gives. */
 async function stub(page, { mode = 'on', steward = true } = {}) {
-  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [], sshBodies: [],
+  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [], sshBodies: [], sshLive: [],
     // One maintenance is under way (a link is only given inside one); Start on a plan opens another.
     windows: [{ window: fwId(90), plan: 'maintenance-plan:UNDERWAY', expires_at_unix: NOW + 3600 }] };
   const reply = (route, status, obj) => route.fulfill({ status, contentType: 'application/json', body: obj === undefined ? '' : JSON.stringify(obj) });
@@ -203,12 +203,19 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
     if (/\/firmware\/ssh-access$/.test(path) && method === 'GET') {
       return reply(route, 200, { enabled: true, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY });
     }
+    if (/\/firmware\/ssh-grants\/[^/]+$/.test(path) && method === 'GET') return reply(route, 200, { grants: state.sshLive });
+    if (/\/firmware\/ssh-grants\/[^/]+\/end$/.test(path) && method === 'POST') {
+      const had = state.sshLive.length > 0;
+      state.sshLive = [];
+      return reply(route, 200, { ended: had });
+    }
     const sshGrant = /\/firmware\/([^/]+)\/ssh-grants$/.exec(path);
     if (sshGrant && method === 'POST') {
       const hit = state.images.find((i) => i.image_id === sshGrant[1]);
       if (!hit) return route.fulfill({ status: 404, body: 'no such image\n' });
       const sentBody = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
       state.sshBodies.push(sentBody);
+      state.sshLive.push({ grant: 'G'.repeat(26), image: hit.image_id, sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: sentBody.allowed_sources ?? [], expires_at_unix: NOW + 3600, issued_at_unix: NOW });
       return reply(route, 200, {
         grant: 'G'.repeat(26), password: SSH_PASSWORD, sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001',
         sftp_url: `sftp://wsftpuser0001@fw.example:2222/${hit.filename}`, scp_url: `scp://wscpuser00001@fw.example:2222/${hit.filename}`,
@@ -617,9 +624,15 @@ try {
     await settle(page, 300);
     const savedBeforeDone = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
     check('[gate] the SCP/SFTP password is never written to the design', savedBeforeDone.every((b) => !b.includes(SSH_PASSWORD)), `${savedBeforeDone.length} saves`);
+    const live = T(page, 'plans-firmware').locator('[data-testid=fw-ssh-live]');
+    check('[ssh] a Steward sees the access in use, with no secret', (await live.count()) === 1 && /in use · 1/i.test(await live.innerText()) && !(await live.innerText()).includes(SSH_PASSWORD), (await live.count()) === 1 ? await live.innerText() : 'no list');
+    await shot(page, '14f-plan-ssh-live');
     await ssh.getByRole('button', { name: 'I have copied it' }).click();
     await settle(page, 300);
     check('[ssh] closing it drops the password from the page', !(await T(page, 'plans-firmware').innerText()).includes(SSH_PASSWORD));
+    await live.getByRole('button', { name: 'End now' }).click();
+    await settle(page, 500);
+    check('[ssh] End now ends it, and the list goes', (await T(page, 'plans-firmware').locator('[data-testid=fw-ssh-live]').count()) === 0);
     await T(page, 'plans-firmware').getByRole('button', { name: 'Copy link' }).click();
     await settle(page, 400);
     check('[plan] Copy link copies the whole url', (await page.evaluate(() => navigator.clipboard.readText())) === FETCH_URL);

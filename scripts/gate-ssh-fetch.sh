@@ -4,6 +4,11 @@
 # Fails when the add-on's base image or OpenSSH package moves without the record moving with it, or when
 # a config mitigation the package check relied on is gone. It reads text only, so it needs no Docker.
 #   --build   also builds the image and runs deploy/ssh-fetch/test/inside.sh inside it (CI; needs Docker)
+#   --repin   rewrites deploy/ssh-fetch/PINNED.sha256 from the files as they are now (a deliberate act)
+#
+# Every file that decides what the container does is pinned by SHA-256 in PINNED.sha256, so a line added
+# anywhere in them, or a second FROM, fails here whether or not the readable checks below would have seen it
+# (the first value of a duplicated sshd option wins, which a grep for the good line cannot tell).
 #
 # To move a pin on purpose: change the Dockerfile and the record together, re-read the package's security
 # tracker for the new version, and say so in the pull request.
@@ -13,6 +18,12 @@
 set -eu
 
 D=deploy/ssh-fetch
+PINNED_FILES="BASE_IMAGE_DIGEST.txt Dockerfile entrypoint.sh fathom-grants.sh lib.sh sshd_config"
+if [ "${1:-}" = "--repin" ]; then
+  (cd "$D" && sha256sum $PINNED_FILES > PINNED.sha256)
+  echo "re-pinned: $D/PINNED.sha256"
+  exit 0
+fi
 CLEARED_OPENSSH='1:10.0p1-7+deb13u4'
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
@@ -35,6 +46,18 @@ for line in 'GSSAPIAuthentication no' 'Compression no' 'PermitTunnel no' 'Disabl
   grep -qx "$line" "$D/sshd_config" || bad "sshd_config lacks the line: $line"
 done
 
+# One FROM, and it is the Debian base: a second stage (an Alpine one, say) is not what is pinned above.
+[ "$(grep -c '^FROM ' "$D/Dockerfile")" = 1 ] || bad "Dockerfile has more than one FROM"
+
+# File hashes: the record covers exactly these files, and each matches.
+[ -f "$D/PINNED.sha256" ] || bad "$D/PINNED.sha256 is missing"
+if [ -f "$D/PINNED.sha256" ]; then
+  listed=$(awk '{print $2}' "$D/PINNED.sha256" | sort | tr '\n' ' ')
+  want=$(printf '%s\n' $PINNED_FILES | sort | tr '\n' ' ')
+  [ "$listed" = "$want" ] || bad "PINNED.sha256 lists '$listed', not '$want'"
+  (cd "$D" && sha256sum -c --quiet PINNED.sha256 >/dev/null 2>&1) || bad "a pinned file in $D changed from PINNED.sha256 (a deliberate change is re-pinned with scripts/gate-ssh-fetch.sh --repin, and said so in the pull request)"
+fi
+
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "ssh-fetch pins: ok (debian:trixie-slim $recorded, openssh $CLEARED_OPENSSH)"
 
@@ -42,5 +65,7 @@ if [ "${1:-}" = "--build" ]; then
   docker build -t fathom-ssh-fetch:ci "$D"
   got=$(docker run --rm --entrypoint dpkg-query fathom-ssh-fetch:ci -W -f '${Version}' openssh-server)
   [ "$got" = "$CLEARED_OPENSSH" ] || { echo "FAIL: the built image has openssh-server $got" >&2; exit 1; }
-  docker run --rm -v "$PWD/$D/test:/t:ro" --entrypoint /bin/bash fathom-ssh-fetch:ci /t/inside.sh
+  # With exactly the capabilities compose.yaml gives the container, so a missing one fails here, not on a host.
+  docker run --rm --cap-drop ALL --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
+    -v "$PWD/$D/test:/t:ro" --entrypoint /bin/bash fathom-ssh-fetch:ci /t/inside.sh
 fi
