@@ -46,6 +46,16 @@ const check = (name, ok, detail = '') => {
 const h = await openBuiltHarness();
 const errors = [];
 
+/** The pointer where it is over no part of the drawing, the top left of the page, in the bar. Parked inside the
+ * pane (as the drive did, in its corner), it lay over whatever band a pan left there: a hovered band draws as its
+ * separate cables, on the page that has caught up with the hover and not on the one that has not, so under load two
+ * pages with one camera held different cables (#533, lon2-a17-tor1 to lon2-srv0151). */
+const park = async (page) => {
+  await page.mouse.move(4, 4);
+  const over = await page.evaluate(() => document.elementFromPoint(4, 4)?.closest('.react-flow__pane, .react-flow__node, .react-flow__edge') != null);
+  if (over) console.log('    the parked pointer is over the drawing, at 4,4');
+};
+
 /** The estate on a page of its own, and the camera on it. `params` go on the harness URL. */
 async function openEstate(params = {}) {
   const page = await h.browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -201,7 +211,7 @@ try {
   for (const [i, stop] of stops.entries()) {
     await stop.go();
     // The pointer off the drawing: a tag under it would draw its cable whole.
-    await page.mouse.move(pane.x + pane.width - 4, pane.y + pane.height - 4);
+    await park(page);
     await page.waitForTimeout(300);
     const z = await zoomNow();
     await page.screenshot({ path: join(SHOTS, `${i + 1}-${stop.name.split(':')[0].replace(/[^a-z0-9]+/gi, '-').replace(/-$/, '')}.png`) });
@@ -313,7 +323,7 @@ try {
   const sameCamera = async () => {
     const v = await cam.viewport();
     const got = await all.matchCamera(v);
-    await all.page.mouse.move(all.pane.x + all.pane.width - 4, all.pane.y + all.pane.height - 4);
+    await park(all.page);
     return Math.abs(got.x - v.x) < 1 && Math.abs(got.y - v.y) < 1 && Math.abs(Math.log(got.zoom / v.zoom)) < 1e-3 ? null : { want: v, got };
   };
   /** What `seen` reports once it has reported the same twice in a row, 500 ms apart (at most 20 s: then the last,
@@ -352,7 +362,7 @@ try {
       for (const c of [all, cam]) {
         const from = { x: c.centre.x + (mx * step.x) / 2, y: c.centre.y + (my * step.y) / 2 };
         await c.pan(from, { x: from.x - mx * step.x, y: from.y - my * step.y });
-        await c.page.mouse.move(c.pane.x + c.pane.width - 4, c.pane.y + c.pane.height - 4);
+        await park(c.page);
       }
     }
     // A pan is mouse events the browser works through in its own time, and a loaded runner is slow at it: the
@@ -378,7 +388,36 @@ try {
       if (near(before[0], before[1]) && near(before[0], after[0]) && near(before[1], after[1])) break;
       console.log(`    stop ${n + 1}: the cameras moved while the pages were read (attempt ${attempt}): ${JSON.stringify([before, after])}`);
     }
-    const missing = want.cables.filter((c) => !have.cables.includes(c));
+    // A band of parallel cables fans into its separate cables while it is hovered (`Drawing.tsx`, `fannedBundleKey`), and
+    // draws as one band when it is not: the same cables, labelled differently. A cable counts as there when its own
+    // label is, or when the other page draws its band, a "n cables, X to Y" with at least as many cables as the first
+    // page shows of that pair (or the other way round). Nothing else is let through.
+    const band = (says) => /^(\d+) cables, (\S+) to (\S+)$/.exec(says);
+    const member = (says) => /^C-[^,]+, (\S+)(?: port \S+)? to (\S+)(?: port .*)?$/.exec(says);
+    const count = (labels, pairOf) => {
+      const by = new Map();
+      for (const l of labels) {
+        const p = pairOf(l);
+        if (p != null) by.set(p, (by.get(p) ?? 0) + (band(l) ? Number(band(l)[1]) : 1));
+      }
+      return by;
+    };
+    const pairOf = (says) => {
+      const b = band(says);
+      if (b) return `${b[2]} to ${b[3]}`;
+      const m = member(says);
+      return m ? `${m[1]} to ${m[2]}` : null;
+    };
+    const bandsHave = count(have.cables.filter((l) => band(l)), pairOf);
+    const membersHave = count(have.cables.filter((l) => member(l)), pairOf);
+    const membersWant = count(want.cables.filter((l) => member(l)), pairOf);
+    const missing = want.cables.filter((c) => {
+      if (have.cables.includes(c)) return false;
+      const p = pairOf(c);
+      if (p == null) return true;
+      if (band(c)) return (membersHave.get(p) ?? 0) < Number(band(c)[1]);
+      return (bandsHave.get(p) ?? 0) < (membersWant.get(p) ?? 0);
+    });
     const left = [...have.tags];
     const tagsMissing = want.tags.filter((t) => {
       const i = left.indexOf(t);
