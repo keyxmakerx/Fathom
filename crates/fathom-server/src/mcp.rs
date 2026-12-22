@@ -538,6 +538,15 @@ async fn call(
         // `ai_ipam_ideas::read_asked` refuses anything else in them.
         let args_sent_together = args.contains_key("ideas");
         let body = Json::Obj(args).to_canonical_bytes();
+        if args_sent_together {
+            // Charged now, before any work, so a refusal or a hang-up costs the same.
+            ai::charge_batch(
+                &state.pool,
+                verified.key_id(),
+                crate::ai_ipam_ideas::batch_size(&body),
+            )
+            .await?;
+        }
         let mut client = state.pool.get().await?;
         let tx = client.transaction().await?;
         let session = ai::open(&tx, &state.ring, verified).await?;

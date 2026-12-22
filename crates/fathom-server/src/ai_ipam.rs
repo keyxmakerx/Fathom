@@ -190,9 +190,13 @@ pub async fn ai_ip_plan(
             paths.insert(row.get(0), row.get(1));
         }
     }
+    // The key's folders, less the folders an AI sees nothing in (audit 2026-12-21, item 1); a record
+    // with no folder follows the strictest rule, so it is hidden while any folder is.
     let reaches = |record: &Record| match record.folder() {
-        None => session.key.scopes.is_empty(),
-        Some(f) => paths.get(f).is_some_and(|p| covers(&session.key.scopes, p)),
+        None => session.key.scopes.is_empty() && !session.policy.hides_record(None),
+        Some(f) => paths
+            .get(f)
+            .is_some_and(|p| covers(&session.key.scopes, p) && !session.policy.hides(p)),
     };
 
     let today = ipam::today();
