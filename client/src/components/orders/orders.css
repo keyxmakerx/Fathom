@@ -180,3 +180,25 @@
 .order-holds__shared { display: block; padding-left: var(--s3); font-weight: 600; }
 .orders__shared { display: block; font-size: var(--t-small); font-weight: 600; }
 .order-ref__held { flex-basis: 100%; font-size: var(--t-small); font-weight: 600; }
+
+/* An AI's few words on a job its person holds: purple like every AI mark, quiet, dismissable. */
+.order-job__ai {
+  border: var(--rule-hair) solid var(--hairline);
+  border-left: var(--rule-accent) solid var(--sheath-purple);
+  padding: var(--s2) var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+.order-job__ai-by {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s2);
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-head);
+  text-transform: uppercase;
+  color: var(--sheath-purple);
+}
+.order-job__ai-when { color: var(--muted); text-transform: none; letter-spacing: normal; }
+.order-job__ai-text { margin: 0; white-space: pre-wrap; }
+.order-job__ai-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }

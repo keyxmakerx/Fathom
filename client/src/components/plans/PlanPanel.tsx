@@ -6,6 +6,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { OUTCOMES, backOutSteps, checksLeft, currentStep, type Plan, type PlanOutcome, type PlanStep } from '../../document/plans';
 import { CalledOffMode, PlanClashes, PlanRoute, WhatNext } from './PlanNext';
+import { FirmwareWindowLine } from './PlanFirmwareWindow';
 import { AfterTheWork, IfPath, PlanChecks, ReleaseNotes, StepFollowUp, TakeIfPath } from './PlanFlow';
 import { clampOffset } from '../checks/checksModel';
 import { AddStepForm } from './AddStepForm';
@@ -540,8 +541,9 @@ export function PlanPanel({ controller, plan, besideChecks }: { controller: Plan
         <Notice controller={controller} />
         <WhySlot controller={controller} />
         <PlanRoute plan={plan} />
+        <FirmwareWindowLine key={plan.id} controller={controller} />
         {mode !== 'plan' && <EmergencyFlag state={approval} />}
-        <UpgradeLinkScope plan={plan}>
+        <UpgradeLinkScope key={plan.id} plan={plan}>
           {mode === 'plan' && <PlanMode controller={controller} plan={plan} approval={approval} />}
           {mode === 'do' && <DoMode controller={controller} plan={plan} />}
           {mode === 'record' && <RecordMode key={plan.stage} controller={controller} plan={plan} />}

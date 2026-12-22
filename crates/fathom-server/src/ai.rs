@@ -523,6 +523,16 @@ impl Policy {
         !self.no_ai_scopes.is_empty() && covers(&self.no_ai_scopes, path)
     }
 
+    /// Whether a record in the folder at `path` is one an AI sees nothing of. A record with no
+    /// folder belongs to the whole organisation, so it follows the strictest rule in force: it is
+    /// hidden while any folder is (director, 21 Dec 2026, audit item 1).
+    pub fn hides_record(&self, path: Option<&str>) -> bool {
+        match path {
+            Some(p) => self.hides(p),
+            None => !self.no_ai_scopes.is_empty(),
+        }
+    }
+
     /// Whether `path` is in a folder where an AI may send ideas only.
     pub fn ideas_only(&self, path: &str) -> bool {
         !self.ideas_only_scopes.is_empty() && covers(&self.ideas_only_scopes, path)
@@ -2050,6 +2060,7 @@ async fn close_ideas_of(
     auth: &Authority<'_>,
     key_id: &str,
 ) -> Result<(), AiError> {
+    crate::ai_order_notes::close_of_key(tx, auth, key_id).await?;
     let organisation = auth.ctx.tenant().to_string();
     let me = auth.ctx.actor().to_string();
     let open = tx
@@ -2468,6 +2479,7 @@ pub(crate) async fn spend(
     nonce: &[u8; 32],
     forget_after_unix: i64,
 ) -> Result<(), AiError> {
+    lock_window(tx, key_id).await?;
     tx.execute(
         "DELETE FROM ai_request_nonces WHERE key_id = $1 AND expires_at < now()",
         &[&key_id],
@@ -2493,6 +2505,64 @@ pub(crate) async fn spend(
     if spent != 1 {
         return Err(AiError::Refused);
     }
+    Ok(())
+}
+
+/// Hold the key's request window for this transaction, so two requests count and add to it one
+/// after the other, never both against the same count (audit 2026-12-21, race on the batch charge).
+async fn lock_window(tx: &Transaction<'_>, key_id: &str) -> Result<(), AiError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('ai_request_window:' || $1::text, 0))",
+        &[&key_id],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Charge a batch of `ideas` ideas to the key's [`REQUESTS_PER_WINDOW`] when it starts: `ideas - 1`
+/// more requests in the window (the request itself is already one), committed on their own so a
+/// refused call, or a client that sends fifty and hangs up, is charged the same as one that waits
+/// (audit 2026-12-21, item 9). The window is the one every request is counted in, so a looping AI
+/// meets `Limited` after a few batches. Under `app.ai_custody`.
+pub(crate) async fn charge_batch(pool: &Pool, key_id: &str, ideas: usize) -> Result<(), AiError> {
+    let weight = ideas.saturating_sub(1).min(REQUESTS_PER_WINDOW as usize);
+    if weight == 0 {
+        return Ok(());
+    }
+    let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
+        .await?;
+    lock_window(&tx, key_id).await?;
+    tx.execute(
+        "DELETE FROM ai_request_nonces WHERE key_id = $1 AND expires_at < now()",
+        &[&key_id],
+    )
+    .await?;
+    let recent = tx
+        .query_one(
+            "SELECT count(*) FROM ai_request_nonces WHERE key_id = $1",
+            &[&key_id],
+        )
+        .await?
+        .get::<_, i64>(0);
+    // Nothing is added to a window the batch would overfill: the window never passes its limit.
+    if recent + weight as i64 > REQUESTS_PER_WINDOW {
+        return Err(AiError::Limited);
+    }
+    let forget = now_unix() + WINDOW_SECS + 1;
+    for _ in 0..weight {
+        let mut nonce = [0u8; 32];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| AiError::Crypto(crypto::CryptoError::NoRandomness))?;
+        tx.execute(
+            "INSERT INTO ai_request_nonces (key_id, nonce_hash, expires_at) \
+             VALUES ($1, $2, to_timestamp($3::bigint)) ON CONFLICT DO NOTHING",
+            &[&key_id, &nonce_hash(key_id, &nonce), &forget],
+        )
+        .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2574,6 +2644,55 @@ async fn rules_now(
         .copied()
         .collect();
     Ok((tiers, rules_for(levels, &policy)))
+}
+
+/// What an idea for the IP plan is held to when a person accepts it (audit 2026-12-21, item 4):
+/// today's rules, as `rules_now` holds a design idea. The connection must still be live, AI on for
+/// the organisation and the server, the connection still allowed to propose and to read addresses,
+/// and the idea's folder one an AI still sees and may send ideas in (`folder_path` is `None` for
+/// an idea with no folder, which follows the strictest rule). Dismissing never comes here.
+pub(crate) async fn plan_rules_now(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    key_id: &str,
+    folder_path: Option<&str>,
+) -> Result<(), AiError> {
+    let organisation = auth.ctx.tenant().to_string();
+    let key = read_key(tx, auth.ring, &organisation, key_id, false)
+        .await?
+        .filter(|k| k.is_live(now_unix()))
+        .ok_or(AiError::NotAllowed(
+            "the AI connection that sent this idea is switched off, so it can't be accepted; \
+             make the change on the IP plan yourself",
+        ))?;
+    let site = read_switch(tx, auth.ring).await?;
+    let policy = read_policy(tx, auth.ring, &organisation, false).await?;
+    if !site.allowed || !policy.allowed || !policy.makers.contains(&key.owner) {
+        return Err(AiError::NotAllowed(
+            "AI is off for this organisation now, so its ideas can't be accepted; make the \
+             change on the IP plan yourself",
+        ));
+    }
+    let levels = site.levels().min(&policy.levels()).min(&key.levels());
+    if levels.get(ai_work::Work::Design) < ai_work::Level::Propose
+        || !tiers(&key, &policy).contains(&Tier::Addresses)
+    {
+        return Err(AiError::NotAllowed(
+            "this connection may no longer plan addresses, so this idea can't be accepted; make \
+             the change on the IP plan yourself",
+        ));
+    }
+    let blocked = match folder_path {
+        Some(p) => policy.hides(p) || policy.ideas_only(p),
+        None => !policy.no_ai_scopes.is_empty() || !policy.ideas_only_scopes.is_empty(),
+    };
+    if blocked {
+        return Err(AiError::NotAllowed(
+            "AI is kept out of that folder now, so this idea can't be accepted; make the change \
+             on the IP plan yourself",
+        ));
+    }
+    Ok(())
 }
 
 /// #50, ASVS 5.0.0 7.4.2: disabling an account ends its AI app connections as it ends its
@@ -2996,6 +3115,66 @@ pub async fn ai_reading(
     Ok(Json::Obj(m))
 }
 
+/// Whether a connection may see order jobs at all: it reaches every folder (an order has none),
+/// has the notes level (the whole item is notes-tier), and no folder is marked no-AI. A job's
+/// fields can name a device in any folder, so with any no-AI folder set the order jobs stay
+/// hidden from AI altogether (the director's call, 2026-12-21).
+pub fn order_jobs_allowed(
+    scopes: &[String],
+    tiers: &BTreeSet<Tier>,
+    no_ai_scopes: &[String],
+) -> bool {
+    scopes.is_empty() && no_ai_scopes.is_empty() && tiers.contains(&Tier::Notes)
+}
+
+/// The order jobs `owner` has picked up, for a connection with these folders, tiers and no-AI
+/// folders: none unless [`order_jobs_allowed`]. A damaged order is skipped and named in a notice;
+/// a database failure is an error.
+pub async fn order_jobs_for(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    owner: &str,
+    scopes: &[String],
+    tiers: &BTreeSet<Tier>,
+    no_ai_scopes: &[String],
+    only: Option<&str>,
+) -> Result<crate::orders::AiJobs, AiError> {
+    if !order_jobs_allowed(scopes, tiers, no_ai_scopes) {
+        return Ok(crate::orders::AiJobs {
+            items: Vec::new(),
+            notices: Vec::new(),
+        });
+    }
+    crate::orders::ai_jobs(tx, auth, owner, only)
+        .await
+        .map_err(|e| match e {
+            crate::orders::OrderError::NotFound => AiError::NotFound,
+            crate::orders::OrderError::Design(d) => AiError::Design(d),
+            crate::orders::OrderError::Authority(a) => AiError::Authority(a),
+            _ => AiError::Unverifiable("an order"),
+        })
+}
+
+/// [`order_jobs_for`] for a signed-in connection, for `my_work` and `read_work` (ADR-0086
+/// decision 5; sign-off ai-drafts-2, tier A).
+pub async fn ai_order_jobs(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    session: &AiSession,
+    only: Option<&str>,
+) -> Result<crate::orders::AiJobs, AiError> {
+    order_jobs_for(
+        tx,
+        auth,
+        &session.key.owner,
+        &session.key.scopes,
+        &tiers(&session.key, &session.policy),
+        &session.policy.no_ai_scopes,
+        only,
+    )
+    .await
+}
+
 /// The owner's assigned work across every design this key may read (ADR-0086 decision 1): the
 /// maintenance plans and issues whose `assigned_to` is the person the connection acts for, with
 /// their steps. `only` is one item's id (`read_work`). Checked against the live assignment at
@@ -3048,6 +3227,13 @@ pub async fn ai_my_work(
             m.insert("version".into(), Json::Int(stored.version));
             items.push(Json::Obj(m));
         }
+    }
+    // Order jobs picked up by this person belong to the organisation, not a design: listed with
+    // the rest only when no single design was asked for (ADR-0086 decision 5).
+    if design.is_none() {
+        let jobs = ai_order_jobs(tx, auth, session, only).await?;
+        items.extend(jobs.items);
+        items.extend(jobs.notices);
     }
     Ok(Json::Arr(items))
 }
@@ -3162,6 +3348,27 @@ impl Idea {
         m.insert("decidedBy".into(), str_or_null(self.decided_by.as_deref()));
         m.insert("decidedAt".into(), int_or_null(self.decided_unix));
         m.insert("version".into(), Json::Int(self.version));
+        Json::Obj(m)
+    }
+}
+
+impl Idea {
+    /// `to_json` and the operations Accept makes, in full, for a person who can read the design to read beside the
+    /// Accept button. Not for the connection: it sent them and has them (`ai_change::shown_operations`).
+    pub fn to_person_json(&self) -> Json {
+        let Json::Obj(mut m) = self.to_json() else {
+            return Json::Null;
+        };
+        m.insert(
+            "operations".into(),
+            self.change
+                .as_ref()
+                .filter(|_| self.state == "open")
+                .and_then(|c| c.asked(&self.title).ok())
+                .map_or(Json::Arr(Vec::new()), |a| {
+                    crate::ai_change::shown_operations(&a)
+                }),
+        );
         Json::Obj(m)
     }
 }
@@ -3910,6 +4117,18 @@ pub async fn decide_idea(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn order_jobs_need_every_folder_and_the_notes_level() {
+        let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();
+        let layout: BTreeSet<Tier> = [Tier::Layout].into_iter().collect();
+        let addresses: BTreeSet<Tier> = [Tier::Layout, Tier::Addresses].into_iter().collect();
+        assert!(order_jobs_allowed(&[], &notes, &[]));
+        assert!(!order_jobs_allowed(&["place:a".to_string()], &notes, &[]));
+        assert!(!order_jobs_allowed(&[], &layout, &[]));
+        assert!(!order_jobs_allowed(&[], &addresses, &[]));
+        assert!(!order_jobs_allowed(&[], &notes, &["place:b".to_string()]));
+    }
+
     use super::*;
 
     #[test]

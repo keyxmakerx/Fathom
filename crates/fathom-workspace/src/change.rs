@@ -92,6 +92,12 @@ pub enum ChangeError {
         kind: &'static str,
         line: usize,
     },
+    /// A gated text field holds a line longer than [`MAX_CHECKED_LINE`]: the checks do not read
+    /// it, so it is refused unread (#525).
+    LineTooLong {
+        kind: &'static str,
+        line: usize,
+    },
     /// A submitted change adds an edge of a retired kind (`retired: true`).
     RetiredKind {
         kind: &'static str,
@@ -175,6 +181,10 @@ impl fmt::Display for ChangeError {
                 f,
                 "the change's {kind} text still carries something that looks like a credential, \
                  at line {line}; it was refused before it reached storage"
+            ),
+            Self::LineTooLong { kind, line } => write!(
+                f,
+                "the change's {kind} text, line {line}: {LINE_TOO_LONG}"
             ),
             Self::RetiredKind { kind } => write!(
                 f,
@@ -368,6 +378,20 @@ pub fn apply_change_in_place_with(
     }
     graph.end_batch()?;
 
+    // A line too long to check is named as that, before the checks read anything (#525).
+    if let Some((kind, line)) = batch_text_hit(batch, &|t, _| long_line(t)) {
+        return Err(ChangeError::LineTooLong { kind, line });
+    }
+    for (kind, key, text) in &written {
+        if let Some((kind, line)) = text_hit(*kind, *key, text, &|t, _| long_line(t)) {
+            return Err(ChangeError::LineTooLong { kind, line });
+        }
+    }
+    for (kind, key, text) in &written_on_edges {
+        if let Some((kind, line)) = edge_text_hit(*kind, *key, text, &|t, _| long_line(t)) {
+            return Err(ChangeError::LineTooLong { kind, line });
+        }
+    }
     if let Some((kind, line)) = batch_credential(batch) {
         return Err(ChangeError::Credential { kind, line });
     }
@@ -691,19 +715,32 @@ fn gated_edge_fields() -> Vec<(EdgeKind, fathom_ir::bag::FieldKey, &'static str,
     )]
 }
 
+/// How one text is read for a hit: the 1-based line, given the text and how its field is read.
+type LineOf<'a> = dyn Fn(&str, Read) -> Option<usize> + 'a;
+
 /// [`credential_in_text`] for a value written to `key` of a `kind` edge.
 fn credential_in_edge_text(
     kind: EdgeKind,
     key: fathom_ir::bag::FieldKey,
     text: &str,
 ) -> Option<(&'static str, usize)> {
+    edge_text_hit(kind, key, text, &|t, read| match read {
+        Read::Lines(bare) => credential_line(t, bare),
+        Read::Capture | Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
+    })
+}
+
+/// `line_of` for a value written to `key` of a `kind` edge: `None` unless that field is gated.
+fn edge_text_hit(
+    kind: EdgeKind,
+    key: fathom_ir::bag::FieldKey,
+    text: &str,
+    line_of: &LineOf,
+) -> Option<(&'static str, usize)> {
     gated_edge_fields()
         .into_iter()
         .find(|(k, f, _, _)| *k == kind && *f == key)
-        .and_then(|(_, _, label, read)| match read {
-            Read::Lines(bare) => credential_line(text, bare).map(|l| (label, l)),
-            Read::Capture | Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
-        })
+        .and_then(|(_, _, label, read)| line_of(text, read).map(|l| (label, l)))
 }
 
 /// Every gated text field in the graph ([`gated_fields`]), line by line, so a
@@ -712,13 +749,23 @@ fn credential_in_edge_text(
 /// Superseded values count too: the history of those fields is stored and
 /// streamed with the face, so a secret there is as stored as one in the value.
 pub fn find_credential(graph: &Graph) -> Option<(&'static str, usize)> {
-    if let Some(hit) = graph.log().iter().find_map(batch_credential) {
+    find_hit(graph, &|t, read| read_line(graph, t, read))
+}
+
+/// [`find_credential`]'s fields, for a line longer than [`MAX_CHECKED_LINE`]: a refusal that
+/// names it as too long to check rather than as a credential (#525).
+pub fn find_long_line(graph: &Graph) -> Option<(&'static str, usize)> {
+    find_hit(graph, &|t, _| long_line(t))
+}
+
+fn find_hit(graph: &Graph, line_of: &LineOf) -> Option<(&'static str, usize)> {
+    if let Some(hit) = graph.log().iter().find_map(|b| batch_text_hit(b, line_of)) {
         return Some(hit);
     }
     for (kind, key, _, _) in gated_fields() {
         for node in graph.nodes_of_kind(kind) {
             let value = fathom_ir::bag::typed::<Text, _>(node, key).ok();
-            if let Some(hit) = value.and_then(|t| credential_in_text(graph, kind, key, &t.0)) {
+            if let Some(hit) = value.and_then(|t| text_hit(kind, key, &t.0, line_of)) {
                 return Some(hit);
             }
             let Some(history) = graph.history(node.id.into(), key) else {
@@ -726,7 +773,7 @@ pub fn find_credential(graph: &Graph) -> Option<(&'static str, usize)> {
             };
             for entry in history.entries() {
                 let text = entry.value.as_ref().and_then(|v| v.downcast_ref::<Text>());
-                if let Some(hit) = text.and_then(|t| credential_in_text(graph, kind, key, &t.0)) {
+                if let Some(hit) = text.and_then(|t| text_hit(kind, key, &t.0, line_of)) {
                     return Some(hit);
                 }
             }
@@ -735,7 +782,7 @@ pub fn find_credential(graph: &Graph) -> Option<(&'static str, usize)> {
     for (kind, key, _, _) in gated_edge_fields() {
         for edge in graph.edges_of_kind(kind) {
             let value = fathom_ir::bag::typed::<Text, _>(edge, key).ok();
-            if let Some(hit) = value.and_then(|t| credential_in_edge_text(kind, key, &t.0)) {
+            if let Some(hit) = value.and_then(|t| edge_text_hit(kind, key, &t.0, line_of)) {
                 return Some(hit);
             }
             let Some(history) = graph.history(edge.id.into(), key) else {
@@ -743,7 +790,7 @@ pub fn find_credential(graph: &Graph) -> Option<(&'static str, usize)> {
             };
             for entry in history.entries() {
                 let text = entry.value.as_ref().and_then(|v| v.downcast_ref::<Text>());
-                if let Some(hit) = text.and_then(|t| credential_in_edge_text(kind, key, &t.0)) {
+                if let Some(hit) = text.and_then(|t| edge_text_hit(kind, key, &t.0, line_of)) {
                     return Some(hit);
                 }
             }
@@ -755,11 +802,15 @@ pub fn find_credential(graph: &Graph) -> Option<(&'static str, usize)> {
 /// A batch's own free text, its label and its "Why?" comment, read as prose. Both are stored
 /// and streamed with the change.
 fn batch_credential(batch: &fathom_graph::Batch) -> Option<(&'static str, usize)> {
-    credential_line(&batch.label, false)
+    batch_text_hit(batch, &|t, _| credential_line(t, false))
+}
+
+fn batch_text_hit(batch: &fathom_graph::Batch, line_of: &LineOf) -> Option<(&'static str, usize)> {
+    line_of(&batch.label, Read::Lines(false))
         .map(|l| ("Batch label", l))
         .or_else(|| {
             let comment = batch.comment.as_ref()?;
-            credential_line(&comment.0, false).map(|l| ("Batch comment", l))
+            line_of(&comment.0, Read::Lines(false)).map(|l| ("Batch comment", l))
         })
 }
 
@@ -771,10 +822,20 @@ fn credential_in_text(
     key: fathom_ir::bag::FieldKey,
     text: &str,
 ) -> Option<(&'static str, usize)> {
+    text_hit(kind, key, text, &|t, read| read_line(graph, t, read))
+}
+
+/// `line_of` for one value written to `key` of a `kind` node: `None` unless that field is gated.
+fn text_hit(
+    kind: NodeKind,
+    key: fathom_ir::bag::FieldKey,
+    text: &str,
+    line_of: &LineOf,
+) -> Option<(&'static str, usize)> {
     gated_fields()
         .into_iter()
         .find(|(k, f, _, _)| *k == kind && *f == key)
-        .and_then(|(_, _, label, read)| read_line(graph, text, read).map(|l| (label, l)))
+        .and_then(|(_, _, label, read)| line_of(text, read).map(|l| (label, l)))
 }
 
 /// [`find_credential`] for one node's current values; `None` for an ungated kind.
@@ -792,16 +853,48 @@ pub fn credential_in_node(graph: &Graph, id: NodeId) -> Option<(&'static str, us
 /// The 1-based line in `text` that first looks like a credential. `bare`
 /// selects `looks_like_credential_bare` over `looks_like_credential`.
 pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
+    first_line(text, |line| {
+        if bare {
+            fathom_ingest::redact::looks_like_credential_bare(line)
+        } else {
+            fathom_ingest::redact::looks_like_credential(line)
+        }
+    })
+}
+
+/// The longest line the checks read, in bytes. A longer one is refused unread (fail closed):
+/// every check is linear in a line's length, but on one 4 MiB line dense with keys the server
+/// spent 5.6 s in a release build (#525). 1 MiB, the director's call: a minified JSON or NetBox
+/// export can carry one line of a few hundred KiB, and 1 MiB costs about 1.4 s, linear.
+pub const MAX_CHECKED_LINE: usize = 1024 * 1024;
+
+/// What a person is told about a line longer than [`MAX_CHECKED_LINE`], after its line number.
+pub const LINE_TOO_LONG: &str = "this line is too long to check; break it into shorter lines";
+
+/// The 1-based line of `text` longer than [`MAX_CHECKED_LINE`], if any.
+pub fn long_line(text: &str) -> Option<usize> {
     text.lines()
-        .enumerate()
-        .find(|(_, line)| {
-            if bare {
-                fathom_ingest::redact::looks_like_credential_bare(line)
-            } else {
-                fathom_ingest::redact::looks_like_credential(line)
-            }
+        .position(|line| line.len() > MAX_CHECKED_LINE)
+        .map(|idx| idx + 1)
+}
+
+/// The 1-based line in `text` that first reads as a credential by `check`, is longer than
+/// [`MAX_CHECKED_LINE`], or holds the value of a name/value pair whose name, on the line before
+/// or after it, names a credential (`- name: DB_PASSWORD` then `value: Hunter22`, #525).
+pub fn first_line(text: &str, check: impl Fn(&str) -> bool) -> Option<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len())
+        .find(|&at| {
+            let line = lines.get(at).copied().unwrap_or_default();
+            line.len() > MAX_CHECKED_LINE
+                || check(line)
+                || fathom_ingest::redact::named_value_across(
+                    at.checked_sub(1).and_then(|i| lines.get(i)).copied(),
+                    line,
+                    lines.get(at + 1).copied(),
+                )
         })
-        .map(|(idx, _)| idx + 1)
+        .map(|idx| idx + 1)
 }
 
 /// [`credential_line`] for a `Capture`, the one field the ingest gate has been through. Its
@@ -810,9 +903,10 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
 /// <REDACTED:password>` is what arrives, and reading the marker as text refused every redacted
 /// paste. A word typed beside a marker is still read as the value.
 pub fn capture_credential_line(text: &str) -> Option<usize> {
-    text.lines()
-        .position(fathom_ingest::redact::looks_like_credential_after_gate)
-        .map(|idx| idx + 1)
+    first_line(
+        text,
+        fathom_ingest::redact::looks_like_credential_after_gate,
+    )
 }
 
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {

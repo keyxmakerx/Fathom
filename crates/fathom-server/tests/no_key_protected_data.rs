@@ -865,6 +865,15 @@ const TABLES: &[TableClaim] = &[
               `body_ct`; in the clear only the organisation id and when it was queued.",
     },
     TableClaim {
+        name: "log_ship_leaving",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "A log server shipping no longer goes to, for the day it is still sent what waited for \
+              it: the settings `organisation_log_shipping` held (host, port, path, level, the \
+              certificate's SHA-256, the vault login's id, who set it) and up to which spool \
+              number. No entry and no token.",
+    },
+    TableClaim {
         name: "scope_trail_reading",
         protection: Protection::NoKeyProtectedMaterial,
         why:
@@ -918,6 +927,13 @@ const TABLES: &[TableClaim] = &[
               read hands an attacker a hash and a hash cannot be fetched with. It is not \
               key-protected material either: it protects a public vendor image, it is single-use \
               and minutes long, and it wraps no key.",
+    },
+    TableClaim {
+        name: "firmware_windows",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "who opened a maintenance's firmware window, when it closes, and who closed it: \
+              ids and times. It holds no credential and wraps no key; the URLs it allows are \
+              the hashed rows in `firmware_fetch_tokens`.",
     },
     // ---- Sign-off r71: migration 0062's three firmware settings tables ----
     TableClaim {
@@ -1192,6 +1208,25 @@ const TABLES: &[TableClaim] = &[
               place. The design id, state, who decided and `step_count` are not secret.",
     },
     TableClaim {
+        name: "order_job_holds",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "which account holds which order job: the order id, the job's key from its \
+              definition and the account, of the same kind as `orders.status` and \
+              `order_events.by_account`. No answer, name or note.",
+    },
+    TableClaim {
+        name: "ai_order_notes",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under:
+                "the organisation's content key, under the tenant key; the note id, order, job, \
+                    key and owner are bound in the AEAD associated data",
+        },
+        why: "an AI's few words on an order job its person picked up, sealed whole after the \
+              credential check. Dismissing one seals an empty body in its place. The order, \
+              job, state and who decided are not secret.",
+    },
+    TableClaim {
         name: "ai_design_changes",
         protection: Protection::NoKeyProtectedMaterial,
         why: "that an AI connection made a change to a design (ADR-0077): the design, batch and \
@@ -1247,6 +1282,15 @@ const TABLES: &[TableClaim] = &[
         why: "one row per design (migration 0160, sign-off d86): every tag the design holds and \
               how many things carry it, sealed. In the clear: the design id and the version it \
               was built from.",
+    },
+    TableClaim {
+        name: "estate_addresses",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "one row per design (migrations 0308 and 0309): keyed hashes (HMAC under a key derived from the \
+              tenant key) of the IP addresses and address blocks drawn in it, beside the design id and the version it \
+              was built from. A hash cannot be read back; what the database learns is which \
+              designs share an address.",
     },
     TableClaim {
         name: "estate_built",

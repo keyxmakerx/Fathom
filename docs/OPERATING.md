@@ -253,8 +253,8 @@ keeps ciphertext it cannot open. What that means for you:
 A login's owner can let Fathom use it, so that Auto-populate can sign in to the device. Fathom then
 keeps a second copy, sealed by the server under a key derived from **`vault.key`**, a root key file
 of its own beside `master.key` and `chain.key` (`FATHOM_VAULT_KEY`, default
-`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it, and a server started
-without one makes it). The server refuses to start (exit code 10) if it is the same key as either
+`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it; a server started
+without one does not make it, and logins Fathom can use and outside vaults stay off). The server refuses to start (exit code 10) if it is the same key as either
 of the other two.
 
 - **This copy is readable by the server.** It protects a stolen database or backup, not a
@@ -391,8 +391,12 @@ it is off until you list where it may go.
 - **`FATHOM_LOG_SHIPPING_MAX_AGE_DAYS`** (default 7) and **`FATHOM_LOG_SHIPPING_MAX_ENTRIES`**
   (default 100000 per organisation): while a log server is down, entries wait, sealed, and are
   sent in order when it answers, each cut down to the level chosen at the time it is sent. Past
-  either bound the oldest are dropped and counted on the Steward's page; so are entries waiting
-  when a Steward points shipping at another host or turns it off, and the save says how many.
+  either bound the oldest are dropped and counted on the Steward's page. When a Steward points
+  shipping at another host or turns it off, the log server that is left is still sent what was
+  waiting for it, ending with a `log_shipping_set` entry whose `shipping` says `moved` or `off`;
+  what it has not taken after 24 hours (or the maximum age, if shorter) is dropped and counted.
+  Alert on that entry, and on silence: a changed port or certificate on the same host, or a host
+  taken off the list, also stops entries arriving, and no last entry says so.
 - The log server's certificate is **pinned**, not checked against a CA: the Steward fetches it,
   compares the fingerprint with the server's own, and accepts it. A renewed certificate stops
   shipping until a Steward accepts the new one; entries wait meanwhile. Fathom presents no client
@@ -424,6 +428,27 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   range is /8 or narrower for IPv4 and /32 or narrower for IPv6; loopback, link-local, multicast,
   reserved and unspecified addresses are refused whatever is listed. Each change is on the
   organisation's history as `device_read_set`.
+- **A login set for a range** serves anyone with Draw on a design, for a device drawn there with an
+  address in that range. It is refused where the same address is drawn in a design they cannot read, and
+  the answer is the one a range with no login gives. Someone who already knows the range has a login
+  can still infer that much from being refused.
+  - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
+    member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
+    should read the device, mark the login on that device.
+  - **A drawn range counts for every address in it**, however long: a DHCP range, a NAT pool's, an
+    overlay network's. So one very large range drawn in a design withholds range logins inside it from
+    everyone who cannot read that design. An interface's prefix counts for its own address only.
+  - **A design that cannot be read counts as holding the address.** Range logins are then refused to
+    everyone who cannot read that design until it is repaired or deleted. A login marked on the device
+    still works.
+  - **Words are not searched.** An address in a name, a note, a link or a captured config is not found.
+    Only fields that hold an address or a range count.
+  - **The server's log names the design** each time one withholds a range login.
+  - **After the upgrade that brings migration 0309, every design is indexed again**, a few at a time as
+    people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
+    is refused every range login.
+  - A database that ran 0308 from the unmerged branch of PR #538 before 22 December 2026 will not start
+    on this version, because the file changed. Recreate it.
 - Admin › Settings › Device reading shows whether this server reads and whether its reader is
   answering. It cannot change either: change the variable and restart.
 - This part carries the switches and the socket only. The reader answers a ping and nothing else
@@ -658,7 +683,9 @@ Fathom mails (ADR-0085, ADR-0106): a **password reset**, to an account whose sig
 address and which has an authenticator app, when someone asks on the sign-in page; an **invitation
 link**, when a Steward ticks *Email them the link* while adding someone; **work and order notices**,
 as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
-place, an AI key stopped, a changed notice address). The invitation mail never carries the sign-in
+place, an AI key stopped, a changed notice address, and a changed password, authenticator app or
+passkey). A mail about a changed credential goes to the address the person added **and** to their
+sign-in address. `recover-operator` mails nobody: tell the person yourself. The invitation mail never carries the sign-in
 name, and a reset still needs the authenticator code, so no mail lets anybody in by itself.
 
 Three things make it work:
@@ -687,10 +714,16 @@ the from address's domain and `Auto-Submitted: auto-generated`. Work and order n
 
 Mail is written to a sealed outbox in the same transaction as what caused it and sent by a worker
 every 20 seconds, with retries at 1, 5 and 30 minutes, then 2 and 12 hours; then it is marked
-failed. Each organisation's Stewards see their own mail, with the relay's reply, on Steward ›
-Mail. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
+failed. While the mail settings cannot be read, mail waits and no try is counted, until the mail expires. Each
+organisation's Stewards see their own mail, with the relay's reply, on Steward › Mail. For a mail
+to an address someone added for their notices they see the person's name and that a notice address is set, and the
+reply's codes without its words, which often repeat the address. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
 chain master is rekeyed cannot be opened and is marked failed, so send a test after a rekey. A
 mail's text is removed once it is sent or fails, and its line is kept for 90 days.
+
+**One address is sent at most three password resets in 15 minutes, and ten reset mails in a UTC day.** The
+answer on the page is the same either way. A stranger can spend that on someone else's address; the
+newest link they were mailed still works for 24 hours, and asking again works after midnight UTC.
 
 ## The setup password
 
@@ -864,7 +897,8 @@ the way they sign in to any remote MCP server. It exists only when this is set:
 `/oauth/register` from that range. The sign-in page, `/oauth/authorize`, is opened by the person's own
 browser and may stay internal (`FATHOM_AI_SIGN_IN_URL`). Claude Code and the helper run on the person's
 computer and reach Fathom wherever the person can. The source-address check needs the proxy named in
-`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does.
+`FATHOM_TRUSTED_PROXIES`, as the sign-in rate limit does. So does the limit on `/oauth/register`, 30 apps
+from one address in 15 minutes: with no proxy named, everybody behind it counts as one address.
 
 **Without the connector.** AI access does not need `FATHOM_AI_PUBLIC_URL`. A person can still connect an
 app on their own computer with the Fathom AI helper, which Fathom serves at `/fathom-ai.mjs` and which
@@ -933,6 +967,8 @@ page: the server seals `firmware_retired` on the organisation's chain, marks the
 then deletes the file. The record and every fetch of it stay. If the file can't be deleted, the
 log says so and the image still serves nothing, but its bytes count against the totals until you
 remove the file named `<image id>.img` from the firmware volume.
+
+**One-time links and addresses.** A firmware link is limited to the addresses listed when it is made (the plan's devices' management addresses, edited by the person). The server compares the address it sees. Behind a reverse proxy without `FATHOM_TRUSTED_PROXIES`, every device arrives as the proxy: a list of the devices' addresses then refuses all of them, and a list that covers the proxy admits everyone. Name the proxy in `FATHOM_TRUSTED_PROXIES` before relying on the list. A refused fetch is logged at warn level (`firmware fetch refused`) with the link's id, the address and the reason. **Done does not stop a download already under way:** it voids links not yet used, and an image being sent finishes.
 
 ## Engines
 
@@ -1086,6 +1122,19 @@ docker image ls --digests ghcr.io/keyxmakerx/fathom-server   # a row with sha256
   first one have no binding either; they cannot sign in, the start lists them, and they should be
   disabled from the console. `recover-operator` refuses an unbound operator, so run the server once
   on the new build before reaching for it.
+- **Upgrading an install whose compose file is older than `vault.key` (2026-12):** the new server
+  starts, but the log warns `vault.key does not exist and this server cannot create it` and logins
+  Fathom can use and outside vaults stay off; everything else works. Replace your compose file with
+  the current `compose.yaml` and redeploy: the `db` container's start makes `vault.key` in the
+  `keys` volume. Then copy it off the machine with the other keys, and make a new keys file
+  (`backup-keys`), since an older one does not hold it. Seen in a rehearsal on 2026-12-21: a
+  database from 2026-11-12 upgraded to main with this one warning.
+  Step by step: (1) save the current `compose.yaml` from the release you are moving to; (2) check
+  that its `db` start script has the line `key vault.key` (the server's default
+  `FATHOM_VAULT_KEY` is `file:///var/lib/fathom/keys/vault.key`, so nothing else changes); (3) `docker compose up -d`; (4) in
+  `docker compose logs server`, the warning is gone and a `vault key loaded` line names the key id;
+  (5) copy `vault.key` off the machine and make a new keys file. If you paste a release's
+  `compose.pinned.yaml` instead, it already has the line.
 - The startup log line naming `master_key_id` and `chain_key_id` — the same ids as before the
   upgrade. If the server exits instead with a wrong-key error, see Restore above; it did not start.
 - The migration count in the startup log — it should match what you expect for the version you

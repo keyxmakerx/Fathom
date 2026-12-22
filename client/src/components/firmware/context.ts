@@ -52,8 +52,8 @@ export interface FirmwareApi {
   loadActivity(): Promise<Refused | FirmwareActivity[]>;
   /** Deletes a staged image's file and keeps its record (steward). Reloads the list on success. */
   retireImage(imageId: string): Promise<Refused | { fileDeleted: boolean }>;
-  /** A one-time link. It is shown and dropped, never stored in the design. */
-  issueLink(imageId: string, warningsPassed?: readonly string[]): Promise<FetchLink | Refused>;
+  /** A one-time link, good only from `sources` (addresses or ranges; never empty), given inside a started maintenance (`planId` names it when the link is asked for from a plan). It is shown and dropped, never stored in the design. */
+  issueLink(imageId: string, sources: readonly string[], warningsPassed?: readonly string[], planId?: string): Promise<FetchLink | Refused>;
   /**
    * Makes one plan for these devices (all of one model, or one device with its own chosen version),
    * or goes to that model's page when it has no chosen version. `intoPlan` adds the steps to a plan

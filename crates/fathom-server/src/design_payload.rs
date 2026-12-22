@@ -74,6 +74,9 @@ pub(crate) fn validate_payload(body: &[u8]) -> Result<ValidPayload<'_>, RouteErr
         .into());
     }
 
+    if let Some((kind, line)) = fathom_workspace::find_long_line(&graph) {
+        return Err(DesignError::LineTooLong { kind, line }.into());
+    }
     if let Some((kind, line)) = fathom_workspace::find_credential(&graph) {
         return Err(DesignError::CredentialInPayload { kind, line }.into());
     }

@@ -1408,7 +1408,8 @@ export function movePlacement(doc: Document, itemId: string, placement: Placemen
 
 export interface AddSketchPortFields {
   label: string;
-  connector: string;
+  /** Left out when the source does not say (a BIG-IP's `1.1` names no optic): the schema's connector is 0..1. */
+  connector?: string;
   service?: string;
   face: PortFace;
 }
@@ -1427,7 +1428,7 @@ export function addSketchPort(doc: Document, chassisId: string, fields: AddSketc
   if (parseNodeId(chassisId).kind !== 'Chassis') throw new UnknownReferenceError(chassisId, 'Chassis');
   if (readChassisFields(node).model !== undefined) throw new SketchOnCatalogueChassisError(chassisId);
 
-  if (!(PORT_CONNECTOR_VALUES as readonly string[]).includes(fields.connector)) {
+  if (fields.connector !== undefined && !(PORT_CONNECTOR_VALUES as readonly string[]).includes(fields.connector)) {
     throw new FieldValueError('PhysicalPort.connector', fields.connector, `is not one of: ${PORT_CONNECTOR_VALUES.join(', ')}`);
   }
   if (fields.service !== undefined && !(PORT_SERVICE_VALUES as readonly string[]).includes(fields.service)) {
@@ -1443,16 +1444,18 @@ export function addSketchPort(doc: Document, chassisId: string, fields: AddSketc
   const portId = formatNodeId('PhysicalPort', newUlid(now));
   const labelField = setField(working, now, actor, portId, undefined, 'PhysicalPort.label', text(fields.label));
   working = labelField.doc;
-  const connectorField = setField(working, now, actor, portId, undefined, 'PhysicalPort.connector', token(fields.connector));
-  working = connectorField.doc;
+  const portFields: Record<string, FieldEntry> = { 'PhysicalPort.label': labelField.entry };
+  const fieldOps: Op[] = [labelField.op];
+  if (fields.connector !== undefined) {
+    const connectorField = setField(working, now, actor, portId, undefined, 'PhysicalPort.connector', token(fields.connector));
+    working = connectorField.doc;
+    portFields['PhysicalPort.connector'] = connectorField.entry;
+    fieldOps.push(connectorField.op);
+  }
   const faceField = setField(working, now, actor, portId, undefined, 'PhysicalPort.face', token(fields.face));
   working = faceField.doc;
-  const portFields: Record<string, FieldEntry> = {
-    'PhysicalPort.label': labelField.entry,
-    'PhysicalPort.connector': connectorField.entry,
-    'PhysicalPort.face': faceField.entry,
-  };
-  const fieldOps: Op[] = [labelField.op, connectorField.op, faceField.op];
+  portFields['PhysicalPort.face'] = faceField.entry;
+  fieldOps.push(faceField.op);
   if (fields.service !== undefined) {
     const serviceField = setField(working, now, actor, portId, undefined, 'PhysicalPort.service', token(fields.service));
     working = serviceField.doc;

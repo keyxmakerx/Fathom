@@ -647,7 +647,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 55;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 54;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -2966,8 +2966,11 @@ async fn a_two_mebibyte_body_with_an_invented_signature_on_a_large_body_route_is
     // `looks_like_credential_bare`'s own `base64ish` shape detector (any
     // run of 24+ base64-alphabet characters) trips on it, which would make
     // this test measure a credential-detector false positive instead of the
-    // signature-check residual it is for.
-    let big_line = "filler ".repeat(2 * 1024 * 1024 / "filler ".len());
+    // signature-check residual it is for. In lines of about 1 KiB, because a
+    // line longer than `MAX_CHECKED_LINE` (1 MiB) is refused unread (#525):
+    // the residual is about the body's size, not one line's.
+    let line = format!("{}\n", "filler ".repeat(1024 / "filler ".len()));
+    let big_line = line.repeat(2 * 1024 * 1024 / line.len());
     let capture_payload = a_payload_with_capture_text(310, &big_line);
     let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &capture_payload);
     let (status, _response) =
@@ -4229,6 +4232,30 @@ async fn a_capture_or_note_carrying_a_junos_psk_refuses_the_write_naming_the_kin
     assert_eq!(status, "422", "{text}");
     assert!(text.contains("Capture"), "{text}");
     assert!(text.contains("line 1"), "{text}");
+
+    // #525: a line one byte longer than the checks read is refused unread, named as too long.
+    let long = format!(
+        "show configuration\n{}",
+        "filler ".repeat(fathom_workspace::MAX_CHECKED_LINE / 7 + 1)
+    );
+    let long = &long[.."show configuration\n".len() + fathom_workspace::MAX_CHECKED_LINE + 1];
+    let long_payload = a_payload_with_capture_text(203, long);
+    let (status, body) = call(
+        addr,
+        &drawer,
+        "POST",
+        &versions_path,
+        &save_body(CURRENT_SCHEMA_WIRE_VERSION, &long_payload),
+    )
+    .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, "422", "{text}");
+    assert!(
+        text.contains(
+            "Capture text, line 2: this line is too long to check; break it into shorter lines"
+        ),
+        "{text}"
+    );
 
     let note_payload = a_payload_with_note_text(202, psk_line);
     let (status, body) = call(
@@ -12265,9 +12292,18 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
     tagged
         .by_element
         .insert("e3".into(), vec!["PCI scope".into()]);
-    estate::replace_design(&tx, &index, &org, &d, 2, &version_two, &tagged)
-        .await
-        .expect("indexed at version 2");
+    estate::replace_design(
+        &tx,
+        &index,
+        &org,
+        &d,
+        2,
+        &version_two,
+        &tagged,
+        &Default::default(),
+    )
+    .await
+    .expect("indexed at version 2");
     let ids = vec![d.clone()];
     let search = |q: &'static str, kind: Option<&'static str>| {
         let (tx, index, org, ids) = (&tx, &index, org.clone(), ids.clone());
@@ -12335,6 +12371,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         1,
         &version_one,
         &estate::DesignTags::default(),
+        &Default::default(),
     )
     .await
     .expect("an older rebuild is not an error");
@@ -12359,6 +12396,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         3,
         &version_three,
         &estate::DesignTags::default(),
+        &Default::default(),
     )
     .await
     .expect("indexed at version 3");
@@ -15970,6 +16008,230 @@ async fn a_rename_reaches_a_design_indexed_before_the_tag_list_existed() {
     let (names, label) = tags_now(addr, &estate.steward, org, design).await;
     assert_eq!(names, vec!["card-scope".to_string()]);
     assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
+}
+
+/// A design whose only address is a guest's NIC.
+fn a_payload_with_a_guest_nic_at(seed: u128, address: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{GuestField, GuestGuestType, GuestNicField};
+    let prov = || ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "guest nic")
+        .unwrap();
+    let mut node = |kind, n| g.insert_node(kind, Ulid(seed * 10 + n), prov()).unwrap();
+    let host = node(NodeKind::Device, 1);
+    let guest = node(NodeKind::Guest, 4);
+    let nic = node(NodeKind::GuestNic, 5);
+    g.insert_edge(EdgeKind::HasGuest, Ulid(seed * 10 + 6), host, guest, prov())
+        .unwrap();
+    g.insert_edge(
+        EdgeKind::HasGuestNic,
+        Ulid(seed * 10 + 7),
+        guest,
+        nic,
+        prov(),
+    )
+    .unwrap();
+    g.set_field(
+        guest.into(),
+        GuestField::Name.key(),
+        scalar::Text("vm".into()),
+        prov(),
+    )
+    .unwrap();
+    g.set_field(guest.into(), GuestField::Vmid.key(), 100u32, prov())
+        .unwrap();
+    g.set_field(
+        guest.into(),
+        GuestField::GuestType.key(),
+        GuestGuestType::Vm,
+        prov(),
+    )
+    .unwrap();
+    g.set_field(
+        nic.into(),
+        GuestNicField::Name.key(),
+        scalar::Identifier("net0".into()),
+        prov(),
+    )
+    .unwrap();
+    let address = <scalar::InterfaceAddress as scalar::Scalar>::parse(address).unwrap();
+    g.set_field(
+        nic.into(),
+        GuestNicField::Address.key(),
+        vec![address],
+        prov(),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    fathom_workspace::write_plain(&g).unwrap()
+}
+
+/// A design with one device at `address`.
+fn a_payload_with_a_device_at(seed: u128, address: &str) -> (Vec<u8>, String) {
+    use fathom_ir::generated::ir_types::DeviceField;
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "management address")
+        .expect("open batch");
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .expect("device");
+    g.set_field(
+        device.into(),
+        DeviceField::Hostname.key(),
+        scalar::Identifier(format!("sw-{seed}")),
+        prov.clone(),
+    )
+    .expect("hostname");
+    g.set_field(
+        device.into(),
+        DeviceField::ManagementAddress.key(),
+        scalar::IpAddr(address.parse().expect("an address")),
+        prov,
+    )
+    .expect("management address");
+    g.end_batch().expect("close batch");
+    (
+        fathom_workspace::write_plain(&g).expect("writes"),
+        device.to_string(),
+    )
+}
+
+/// Wait until the estate index has `design` at `version`.
+async fn indexed_at(design: &DesignId, version: i64) {
+    let su = support::superuser_client_on_test_database().await;
+    for _ in 0..40 {
+        let built = su
+            .query_opt(
+                "SELECT 1 FROM estate_addresses WHERE design_id = $1 AND design_version = $2",
+                &[&design.to_string(), &version],
+            )
+            .await
+            .unwrap();
+        if built.is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("the index never had version {version}");
+}
+
+/// **A range's login is not offered to someone who draws a device at an address already drawn in
+/// a design they cannot read, and the refusal is the one a range with no login gives** (security
+/// audit 2026-12-21, finding 3; Key Maker's option A). Asked over SSH, where the route answers a
+/// range's login and any other login differently before a vault login is even opened.
+#[tokio::test]
+async fn a_range_login_is_refused_where_the_address_is_drawn_out_of_the_persons_sight() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let (_, building_a, building_b, _) = a_scope_tree(&pool, &estate).await;
+    let mut made = Vec::new();
+    for scope in [building_a, building_b] {
+        made.push(
+            designs::create_design(&pool, org, steward.account, scope)
+                .await
+                .expect("design"),
+        );
+    }
+    let (own, theirs) = (made[0], made[1]);
+    // Draw on one folder and nothing on the other; and someone who draws on both.
+    let drawer = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "drawer",
+        building_a,
+        Capability::Draw,
+    )
+    .await;
+    let both = a_member_with(&pool, &ring, &estate, "both", Some(Capability::Draw)).await;
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(Sweeping)),
+        )
+        .await,
+    )
+    .await;
+
+    let login = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    let set_range = |login: Option<&str>| match login {
+        Some(l) => format!(r#"{{"on":true,"ranges":[{{"cidr":"10.20.0.0/16","login":"{l}"}}]}}"#),
+        None => r#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#.to_string(),
+    };
+    let settings = format!("/organisations/{org}/device-read");
+    let (status, body) = post(addr, steward, &settings, set_range(Some(login)).as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let (mine, element) = a_payload_with_a_device_at(9_301, "10.20.0.9");
+    let save = |design: DesignId, base: i64| {
+        format!("/organisations/{org}/designs/{design}/versions?base={base}")
+    };
+    let wire = |p: &[u8]| save_body(CURRENT_SCHEMA_WIRE_VERSION, p);
+    let (status, body) = call(addr, &drawer, "POST", &save(own, 0), &wire(&mine)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let read = format!("/organisations/{org}/designs/{own}/device-read");
+    let ask = format!(
+        r#"{{"confirm":"abcdefgh","element":"{element}","kind":"config","login":"{login}","platform":"junos-srx"}}"#
+    );
+    let text = |(status, body): (String, Vec<u8>)| (status, String::from_utf8(body).unwrap());
+
+    // Drawn nowhere else: the range's login is used, so a Steward must confirm the host key.
+    let as_range = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert!(as_range.1.contains("Steward"), "{as_range:?}");
+
+    // What a range with no login answers.
+    post(addr, steward, &settings, set_range(None).as_bytes()).await;
+    let as_none = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_ne!(as_none, as_range);
+    post(addr, steward, &settings, set_range(Some(login)).as_bytes()).await;
+
+    // The same address in a design the drawer cannot read, at first before the index has it.
+    let (other, _) = a_payload_with_a_device_at(9_302, "10.20.0.9");
+    let (status, body) = call(addr, steward, "POST", &save(theirs, 0), &wire(&other)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none, "the same words as a range with no login");
+
+    // And once the index has it.
+    indexed_at(&theirs, 1).await;
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none);
+
+    // The hidden address moves to a guest's NIC: still refused, before and after the rebuild.
+    let nic = a_payload_with_a_guest_nic_at(9_303, "10.20.0.9/24");
+    let (status, body) = call(addr, steward, "POST", &save(theirs, 1), &wire(&nic)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none, "a guest's NIC counts as drawn");
+    indexed_at(&theirs, 2).await;
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none);
+
+    // Someone who can read both designs still uses the range's login.
+    let allowed = text(post(addr, &both, &read, ask.as_bytes()).await);
+    assert_eq!(allowed, as_range);
 }
 
 // ---------------------------------------------------------------------------

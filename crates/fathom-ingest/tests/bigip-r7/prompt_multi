@@ -1,0 +1,3 @@
+root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# create ltm monitor http m {
+    recv Sq7kHunter22Zp4w
+}

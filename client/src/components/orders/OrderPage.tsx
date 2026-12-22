@@ -7,7 +7,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { openElsewhere } from '../../api/estate';
 import { actOnOrder, fetchOrder, refusalWords, type AnswerValue, type JobState, type Order, type OrderAct, type OrderField } from '../../api/orders';
+import { dismissAiOrderNote, fetchAiOrderNotes, type AiOrderNote } from '../../api/aiOrderNotes';
 import { fetchWork, type WorkRow } from '../../api/work';
+import { ago } from '../../time';
 import { FieldInput } from './FieldInput';
 import {
   JOB_WORDS,
@@ -45,6 +47,9 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
   const [refusal, setRefusal] = useState<{ where: string; words: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
+  // What the person's AI connections left on this order's jobs: only theirs, never a gap in the
+  // order itself, so a failure to ask is an empty list.
+  const [aiNotes, setAiNotes] = useState<AiOrderNote[]>([]);
 
   const load = useCallback(() => {
     fetchOrder(organisationId, orderId).then(
@@ -54,7 +59,13 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
       },
       (e: unknown) => setError(refusalWords(e)),
     );
+    fetchAiOrderNotes(organisationId, orderId).then(setAiNotes, () => setAiNotes([]));
   }, [organisationId, orderId]);
+
+  const dismissNote = (id: string) => {
+    setAiNotes((all) => all.filter((n) => n.id !== id));
+    dismissAiOrderNote(organisationId, orderId, id).catch(() => load());
+  };
 
   useEffect(() => {
     load();
@@ -152,7 +163,7 @@ export function OrderPage({ organisationId, orderId, initial, onBack }: { organi
                   </p>
                 ) : null}
                 {shown.map((job) => (
-                  <JobCard key={job.id} organisationId={organisationId} order={order} job={job} now={now} busy={busy} refusal={refusal?.where === `job:${job.id}` ? refusal.words : null} act={(a) => act(`job:${job.id}`, a)} names={names} />
+                  <JobCard key={job.id} organisationId={organisationId} order={order} job={job} now={now} busy={busy} refusal={refusal?.where === `job:${job.id}` ? refusal.words : null} act={(a) => act(`job:${job.id}`, a)} names={names} aiNotes={aiNotes.filter((n) => n.job === job.id)} dismissNote={dismissNote} />
                 ))}
               </div>
             );
@@ -231,6 +242,8 @@ function JobCard({
   refusal,
   act,
   names,
+  aiNotes,
+  dismissNote,
 }: {
   organisationId: string;
   order: Order;
@@ -240,10 +253,12 @@ function JobCard({
   refusal: string | null;
   act: (a: OrderAct) => void;
   names: Record<string, string>;
+  aiNotes: AiOrderNote[];
+  dismissNote: (id: string) => void;
 }) {
   const def = jobDef(order.definition, job.id);
   const working = mayWork(order, job);
-  const [open, setOpen] = useState(working);
+  const [open, setOpen] = useState(working || aiNotes.length > 0);
   const [reason, setReason] = useState<{ kind: 'send_back' | 'cancel'; text: string } | null>(null);
   const overdue = isOverdue(def, job, now);
   const due = dueAt(def, job);
@@ -285,6 +300,21 @@ function JobCard({
       </button>
       {open ? (
         <div className="order-job__body">
+          {aiNotes.map((n) => (
+            <div key={n.id} className="order-job__ai" data-testid={`ai-note-${n.id}`}>
+              <div className="order-job__ai-by">
+                <span>AI note{n.from ? ` · from ${n.from}` : ''}</span>
+                <span className="order-job__ai-when">{ago(n.createdAt, now)}</span>
+              </div>
+              <p className="order-job__ai-text">{n.text}</p>
+              <div className="order-job__ai-foot">
+                <span className="org-sub">It changes nothing on this order.</span>
+                <button type="button" className="btn-quiet" onClick={() => dismissNote(n.id)}>
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ))}
           {def && def.overdue.length > 0 && (job.status === 'ready' || job.fired.length > 0) ? (
             <div className="order-job__overdue" data-testid={`overdue-${job.id}`}>
               <span className="work-fields__label">If it runs late</span>

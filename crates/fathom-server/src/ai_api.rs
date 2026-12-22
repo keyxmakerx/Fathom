@@ -19,6 +19,7 @@
 //! - `POST /ai/v1/designs/{design}/recommendations`: recommend; canonical JSON body.
 //! - `GET  /ai/v1/ip-plan[/{kind}]`: the organisation's IP plan, at the addresses level.
 //! - `GET  /ai/v1/ip-plan/ideas`: what this key suggested for the IP plan.
+//! - `POST /ai/v1/ip-plan/ideas/batch`: up to 50 ideas in one call (one tick of the per-minute limit).
 //! - `POST /ai/v1/ip-plan/ideas`: suggest adding, changing or releasing one IP plan record,
 //!   which a person accepts or dismisses (`ai_ipam_ideas`).
 //!
@@ -51,6 +52,7 @@ use crate::keys::KeyRing;
 use crate::live::Live;
 use crate::oauth::{BearerRefusal, Connector, OAuthError, Refusal};
 use crate::repo::DesignId;
+use crate::sessions::SessionError;
 
 /// The most an AI request body may be: one recommendation or one change is a few kilobytes.
 pub const MAX_BODY: usize = 64 * 1024;
@@ -62,6 +64,8 @@ pub struct AiApiState {
     pub watch: Arc<EpochWatch>,
     pub live: Arc<Live>,
     pub client_address: crate::client_address::ClientAddress,
+    /// What one address may register, the one thing this router has of the session store.
+    pub registrations: crate::sessions::AppRegistrationBudget,
     /// The connector's settings; `None` and its routes do not exist.
     pub connector: Option<Arc<Connector>>,
 }
@@ -75,6 +79,10 @@ pub fn router(state: AiApiState) -> Router {
         .route(
             "/ai/v1/ip-plan/ideas",
             get(own_plan_ideas_handler).post(suggest_plan_handler),
+        )
+        .route(
+            "/ai/v1/ip-plan/ideas/batch",
+            post(suggest_plan_many_handler),
         )
         .route("/ai/v1/ip-plan/{kind}", get(ip_plan_kind_handler))
         .route("/ai/v1/designs/{design}", get(reading_handler))
@@ -314,6 +322,32 @@ async fn suggest_plan_handler(
     Ok(json(made.to_json()))
 }
 
+/// Up to 50 ideas for the IP plan in one call, for a first fill: one tick of the per-minute limit.
+async fn suggest_plan_many_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    // The batch's size is charged now, before any work, so a refusal or a hang-up costs the same.
+    ai::charge_batch(
+        &state.pool,
+        signed.verified.key_id(),
+        crate::ai_ipam_ideas::batch_size(&signed.body),
+    )
+    .await?;
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await?;
+    tx.commit().await?;
+    Ok(json(Json::Arr(made.iter().map(|i| i.to_json()).collect())))
+}
+
 async fn reading_handler(
     State(state): State<AiApiState>,
     Path(design): Path<String>,
@@ -509,10 +543,38 @@ async fn authorization_server_handler(State(state): State<AiApiState>) -> Respon
     answer(connector(&state).map(|c| oauth_json(StatusCode::OK, c.authorization_server())))
 }
 
-async fn register_handler(State(state): State<AiApiState>, body: axum::body::Body) -> Response {
+async fn register_handler(State(state): State<AiApiState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
     answer(
         async {
             connector(&state)?;
+            let address = state.client_address.of(&parts.headers, &parts.extensions);
+            match state.registrations.charge(&address).await {
+                Ok(()) => {}
+                Err(SessionError::RateLimited {
+                    retry_after_seconds,
+                }) => {
+                    let e = OAuthError {
+                        status: 429,
+                        error: "temporarily_unavailable",
+                        description: "too many registrations from this address; try again later",
+                    };
+                    let mut said = oauth_json(StatusCode::TOO_MANY_REQUESTS, e.to_json());
+                    said.headers_mut().insert(
+                        axum::http::header::RETRY_AFTER,
+                        axum::http::HeaderValue::from(retry_after_seconds),
+                    );
+                    return Ok(said);
+                }
+                Err(e) => {
+                    tracing::error!(reason = %e, "an app registration could not be counted");
+                    return Err(Refusal::OAuth(OAuthError {
+                        status: 500,
+                        error: "server_error",
+                        description: "refused",
+                    }));
+                }
+            }
             let body = read_body(body, MAX_OAUTH_BODY).await?;
             let j = crate::oauth::register(&state.pool, &body).await?;
             Ok(oauth_json(StatusCode::CREATED, j))

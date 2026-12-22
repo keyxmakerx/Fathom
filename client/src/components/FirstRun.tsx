@@ -671,9 +671,9 @@ export function TokenStage({
               the server tells the two shapes apart (`parse_recovery_code`);
               this client sends exactly what was typed (`setupSecretBytes`). */}
           <p className="signin__hint">
-            The FATHOM_SETUP_PASSWORD you set in the server&apos;s .env file. Given a setup code by
-            another admin, or a recovery code by <code>fathom-server recover-operator</code>? Enter
-            that instead.
+            The FATHOM_SETUP_PASSWORD you set in the server&apos;s .env file. If another admin gave you a
+            setup code, or you have a recovery code from <code>fathom-server recover-operator</code>,
+            enter that instead.
           </p>
         </div>
 

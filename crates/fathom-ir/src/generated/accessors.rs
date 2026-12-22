@@ -164,7 +164,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(542))
         }
         /// `Device.ha_group` — `Identifier`, card `0..1`, emit `—`.
-        /// 0.55 — the sync-failover device group whose configuration this is (BIG-IP `cm device-group NAME { type sync-failover }`). Its units each carry it; a unit's paste that names the group of a device already in the design is offered as that device's next Chassis (#444).
+        /// 0.54 — the sync-failover device group whose configuration this is (BIG-IP `cm device-group NAME { type sync-failover }`). Its units each carry it; a unit's paste that names the group of a device already in the design is offered as that device's next Chassis (#444).
         pub fn ha_group<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(902))
         }
@@ -202,7 +202,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(791))
         }
         /// `Chassis.hostname` — `Identifier`, card `0..1`, emit `—`.
-        /// 0.55 — the unit's own name, where each box of a Device is configured on its own: a BIG-IP in an HA pair, whose Device is the pair. Absent where the Device's hostname names its only box.
+        /// 0.54 — the unit's own name, where each box of a Device is configured on its own: a BIG-IP in an HA pair, whose Device is the pair. Absent where the Device's hostname names its only box.
         pub fn hostname<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(901))
         }
@@ -231,7 +231,7 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(26))
         }
         /// `RedundancyGroup.name` — `Identifier`, card `0..1`, emit `—`.
-        /// 0.55 — the group's name where the platform names it: a BIG-IP traffic group (`cm traffic-group traffic-group-1`), whose unit-id is `number`. Absent on Junos, which numbers its groups only.
+        /// 0.54 — the group's name where the platform names it: a BIG-IP traffic group (`cm traffic-group traffic-group-1`), whose unit-id is `number`. Absent on Junos, which numbers its groups only.
         pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(900))
         }
@@ -2787,6 +2787,11 @@ mod body {
         pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(582))
         }
+        /// `IpamPrefix.name` — `Text`, card `0..1`, emit `—`.
+        /// What the block is called, such as Personal or IoT (0.53). Free text; none reads as unnamed.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(890))
+        }
     }
     /// Typed reads for `IpamRange` fields.
     pub mod ipam_range {
@@ -2822,6 +2827,11 @@ mod body {
         /// `IpamRange.note` — `Text`, card `0..1`, emit `—`.
         pub fn note<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(590))
+        }
+        /// `IpamRange.name` — `Text`, card `0..1`, emit `—`.
+        /// What the range is called, such as DHCP guests (0.53). Free text; none reads as unnamed.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(891))
         }
     }
     /// Typed reads for `IpamAddress` fields.
@@ -3941,6 +3951,8 @@ mod body {
             799 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             860 => Some((core::any::TypeId::of::<bool>(), "bool")),
             870 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            890 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            891 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             900 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             901 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             902 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
@@ -4594,6 +4606,8 @@ mod body {
             799 => crate::canon::slot_to::<crate::scalar::Text>(799, "crate::scalar::Text", value),
             860 => crate::canon::slot_to::<bool>(860, "bool", value),
             870 => crate::canon::slot_to::<bool>(870, "bool", value),
+            890 => crate::canon::slot_to::<crate::scalar::Text>(890, "crate::scalar::Text", value),
+            891 => crate::canon::slot_to::<crate::scalar::Text>(891, "crate::scalar::Text", value),
             900 => crate::canon::slot_to::<crate::scalar::Identifier>(900, "crate::scalar::Identifier", value),
             901 => crate::canon::slot_to::<crate::scalar::Identifier>(901, "crate::scalar::Identifier", value),
             902 => crate::canon::slot_to::<crate::scalar::Identifier>(902, "crate::scalar::Identifier", value),
@@ -5245,6 +5259,8 @@ mod body {
             799 => crate::canon::slot_from::<crate::scalar::Text>(j),
             860 => crate::canon::slot_from::<bool>(j),
             870 => crate::canon::slot_from::<bool>(j),
+            890 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            891 => crate::canon::slot_from::<crate::scalar::Text>(j),
             900 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             901 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             902 => crate::canon::slot_from::<crate::scalar::Identifier>(j),

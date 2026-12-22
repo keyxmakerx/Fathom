@@ -242,3 +242,24 @@ fn every_credential_is_gone_from_the_redacted_capture() {
     assert!(text.contains("Access port - staff"));
     assert!(text.contains("Staff L3 gateway"));
 }
+
+/// The security round on #540: a BIG-IP rule (keep the first edge past a bound of one) had
+/// reached the shared binder, and an `l3-interface` to an irb unit the paste never defines,
+/// pending, then counted against the VLAN's one edge, so a defined one after it was lost. On
+/// Junos the binder is as it was: the defined unit's edge is written.
+#[test]
+fn an_undefined_l3_interface_does_not_cost_a_defined_one_its_edge() {
+    let out = run(
+        "set interfaces irb unit 20 family inet address 10.0.20.1/24\n\
+                   set vlans servers vlan-id 20\n\
+                   set vlans servers l3-interface irb.99\n\
+                   set vlans servers l3-interface irb.20\n",
+    );
+    let l3 = out
+        .fragment
+        .edges
+        .iter()
+        .filter(|e| e.kind == fathom_ir::generated::ir_types::EdgeKind::L3Interface)
+        .count();
+    assert_eq!(l3, 1, "{:?} {:?}", out.fragment.edges, out.fragment.pending);
+}

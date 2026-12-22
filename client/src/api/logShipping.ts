@@ -114,8 +114,8 @@ export function shipBody(req: ShipRequest): Uint8Array {
   });
 }
 
-/** Saves the settings. `dropped` counts entries that waited for the old host, or for a log server now turned off, and were
- * not sent. */
+/** Saves the settings. What waits for a log server now left or turned off is still sent there for a time; `dropped` counts
+ * entries queued while shipping was off, which are not sent. */
 export async function saveLogShipping(organisation: string, req: ShipRequest): Promise<{ changed: boolean; dropped: number }> {
   const bytes = await signedFetch('POST', base(organisation), shipBody(req));
   const r = JSON.parse(new TextDecoder().decode(bytes)) as { changed?: unknown; dropped?: unknown };
@@ -123,9 +123,9 @@ export async function saveLogShipping(organisation: string, req: ShipRequest): P
 }
 
 /** What a save says about entries it did not send. */
-export function droppedWords(n: number, on: boolean): string {
+export function droppedWords(n: number): string {
   const what = n === 1 ? '1 waiting entry was' : `${n} waiting entries were`;
-  return on ? `${what} not sent: they were meant for the previous host.` : `${what} not sent, because shipping is now off.`;
+  return `${what} not sent, because shipping was off.`;
 }
 
 /** Reads the certificate the log server presents. Nothing is sent to it. */

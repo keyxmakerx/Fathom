@@ -62,6 +62,7 @@ import { PORT_CLICK_DRAG_THRESHOLD_PX } from './connectThreshold';
 import { decodePaletteDrag, getDraggedUnits, PALETTE_DRAG_MIME } from './dnd';
 import {
   CAMERA_STOPS,
+  COVER_GAP_PX,
   FIT_PADDING,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -1129,7 +1130,18 @@ function DrawingInner({
       const note = pane?.querySelector<HTMLElement>('.drawing-empty-hint')?.getBoundingClientRect();
       const paneBox = pane?.getBoundingClientRect();
       const noteReach = note != null && paneBox != null && note.height > 0 && note.top > paneBox.top ? Math.max(0, paneBox.bottom - note.top) : 0;
-      void rf.fitView(useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(phoneOpen ? view.racks.slice(0, 1) : view.racks, phoneOpen ? [] : alsoFramed()), noteReach));
+      const opening = useWhole ? wholeOptions : clearOfCovers(rackFitViewOptions(phoneOpen ? view.racks.slice(0, 1) : view.racks, phoneOpen ? [] : alsoFramed()), noteReach);
+      void Promise.resolve(rf.fitView(opening)).then(() => {
+        // A pane too short for the rack at its lowest fitting zoom crops the rack's top and foot equally, so the
+        // header and the top units sit under the tool row (a laptop's 700px pane). Hang it from the top instead:
+        // the first thing seen is the rack's name, and the foot is a scroll away.
+        const now = coversNow();
+        if (now == null) return;
+        const bounds = rf.getNodesBounds(opening.nodes.map((n) => n.id));
+        const vp = rf.getViewport();
+        const clearTop = now.reach.top + COVER_GAP_PX;
+        if (bounds.y * vp.zoom + vp.y < clearTop) void rf.setViewport({ x: vp.x, y: clearTop - bounds.y * vp.zoom, zoom: vp.zoom });
+      });
     });
     return () => cancelAnimationFrame(raf);
     // `view.racks` itself is deliberately not a dependency: `rackIdsKey` is
@@ -1878,7 +1890,15 @@ function DrawingInner({
     const sides: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
     const rackOf = (chassisId: string) => realEndsOf(bundle.members[0]!).find((e) => e.chassisId === chassisId)?.rackId;
     const stubbedHere = stubForBundle(bundle, sides[0], sides[1]);
+    // Neither end boxed (rear ports): each line starts at its device's bundle handle, the left centre of the plate.
+    // Worked out here, once, so the band can hang on its racks' reaches and its dip count towards what is on screen.
+    const anchorOf = (chassisId: string) => {
+      const plate = plates.get(chassisId);
+      return plate == null ? null : { x: plate.x, y: plate.y + (plate.node.height ?? 0) / 2 };
+    };
+    const [anchorA, anchorB] = large && sides[0] == null && sides[1] == null && stubbedHere == null ? [anchorOf(bundle.chassisA), anchorOf(bundle.chassisB)] : [null, null];
     const bundleData: BundleEdgeData = {
+      ...(anchorA != null && anchorB != null ? { anchors: [anchorA, anchorB] as [{ x: number; y: number }, { x: number; y: number }] } : {}),
       bundle,
       fanned,
       onFan: setFannedBundleKey,

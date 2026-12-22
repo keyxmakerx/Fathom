@@ -243,6 +243,10 @@ struct Builder {
     /// (kind index, owner, key text) -> node. A BTreeMap, never a HashMap:
     /// iteration order is part of the output (invariant 9).
     index: BTreeMap<(usize, Option<u32>, String), FragNodeId>,
+    /// The same nodes by (kind index, key text, owner), for [`Builder::find`]: a lookup by
+    /// name is then a range, not a walk over every node (the security round on #540: 20,000
+    /// self IPs naming undefined traffic groups took 46 s).
+    by_name: BTreeMap<(usize, String, Option<u32>), FragNodeId>,
     deferred: Vec<Deferred>,
     hops: Vec<DeferredHop>,
     /// Edges between two nodes the same statement bound (`to: { node: n0 }`):
@@ -257,6 +261,36 @@ pub(crate) fn bind(
     dict: &Dictionary,
     outcomes: &mut [Outcome],
 ) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, None)
+}
+
+/// [`bind`] for BIG-IP, where a second edge past a bound of one keeps the first. An HA unit
+/// gives one VLAN two self IPs, its own and the floating one, and `L3Interface` is `0..1` from
+/// the VLAN: without this the store refuses the whole paste. Only the edge is not written; the
+/// line and its nodes stand. A second edge to a name the paste never defines (a second
+/// `traffic-group` on one self) is not written either, and its line is left unread and added to
+/// `unread`, so the allowlist destroys the whole line. Not shared: on Junos the last value set
+/// wins, so keeping the first would be wrong there (the security round on #540).
+pub(crate) fn bind_keep_first(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    unread: &mut BTreeSet<u32>,
+) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, Some(unread))
+}
+
+fn bind_with(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    mut unread: Option<&mut BTreeSet<u32>>,
+) -> Fragment {
+    let keep_first = unread.is_some();
     let mut b = Builder {
         nodes: vec![FragNode {
             kind: NodeKind::Device,
@@ -264,12 +298,17 @@ pub(crate) fn bind(
             fields: Vec::new(),
         }],
         index: BTreeMap::new(),
+        by_name: BTreeMap::new(),
         deferred: Vec::new(),
         hops: Vec::new(),
         local_edges: Vec::new(),
     };
     b.index.insert(
         (NodeKind::Device.index(), None, String::new()),
+        FragNodeId(0),
+    );
+    b.by_name.insert(
+        (NodeKind::Device.index(), String::new(), None),
         FragNodeId(0),
     );
 
@@ -344,23 +383,17 @@ pub(crate) fn bind(
     // 14 §7.3's deferred resolution, restricted to the fragment: scope is
     // pinned `Fragment`, so unresolved is always Pending, never Broken.
     let mut edges: Vec<FragEdge> = Vec::new();
+    let mut bounds = Bounds::default();
     for edge in std::mem::take(&mut b.local_edges) {
-        if edges.iter().any(|e| same_edge(e, &edge)) {
+        if bounds.said(&edges, &edge) || keep_first && bounds.over(&edge) {
             continue;
         }
-        // A second edge where the schema allows one (a BIG-IP VLAN with two self IPs, a
-        // static and a floating one: L3Interface is `0..1` from the VLAN) would make the
-        // store refuse the whole paste. The first stands; the line that said the second is
-        // kept as text, not read.
-        if over_bound(&edges, &edge) {
-            if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
-                o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
-            }
-            continue;
-        }
+        bounds.add(&edge);
         edges.push(edge);
     }
     let mut pending: Vec<PendingEdge> = Vec::new();
+    // Which pending edges each (kind, from) has, so a duplicate is found among those alone.
+    let mut pending_from: BTreeMap<(usize, u32), Vec<usize>> = BTreeMap::new();
     let deferred_all = std::mem::take(&mut b.deferred);
     for deferred in &deferred_all {
         let found = resolve(&b, &deferred.target).or_else(|| {
@@ -379,7 +412,9 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !edges.iter().any(|e| same_edge(e, &edge)) {
+                let said = bounds.said(&edges, &edge);
+                if !(said || keep_first && bounds.over(&edge)) {
+                    bounds.add(&edge);
                     edges.push(edge);
                 }
             }
@@ -411,7 +446,8 @@ pub(crate) fn bind(
                         fields: deferred.fields.clone(),
                         prov: deferred.prov,
                     };
-                    if !edges.iter().any(|e| same_edge(e, &edge)) {
+                    if !bounds.said(&edges, &edge) {
+                        bounds.add(&edge);
                         edges.push(edge);
                     }
                     if let Some(o) = outcomes.get_mut(deferred.prov.line.0 as usize) {
@@ -427,11 +463,37 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !pending.iter().any(|e| same_pending(e, &edge)) {
+                let from = pending_from
+                    .entry((edge.kind.index(), edge.from.0))
+                    .or_default();
+                if !from
+                    .iter()
+                    .any(|at| pending.get(*at).is_some_and(|e| same_pending(e, &edge)))
+                {
+                    from.push(pending.len());
                     pending.push(edge);
                 }
             }
         }
+    }
+    if keep_first {
+        // An edge to a name the paste never defines does not count against the bound: every
+        // resolved edge was written above. Past a bound of one, a pending edge is not kept when
+        // its `from` already has a resolved one, or an earlier pending one; its line is unread.
+        let mut kept: Vec<PendingEdge> = Vec::new();
+        for edge in pending {
+            if out_bound_one(edge.kind) && !bounds.out.insert((edge.kind.index(), edge.from.0)) {
+                if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                    o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+                }
+                if let Some(lines) = unread.as_deref_mut() {
+                    lines.insert(edge.prov.line.0);
+                }
+                continue;
+            }
+            kept.push(edge);
+        }
+        pending = kept;
     }
 
     Fragment {
@@ -441,17 +503,57 @@ pub(crate) fn bind(
     }
 }
 
-/// Would `edge` give its `from` more edges of its kind than the schema's upper bound, or its
-/// `to` more than the inward one? Only a bound of one is checked: it is the only one a
-/// statement-by-statement reader meets.
-fn over_bound(edges: &[FragEdge], edge: &FragEdge) -> bool {
-    let one = |b: Option<u32>| b == Some(1);
-    (one(edge.kind.out_bound_l0().max)
-        && edges
-            .iter()
-            .any(|e| e.kind == edge.kind && e.from == edge.from))
-        || (one(edge.kind.in_bound_l0().max)
-            && edges.iter().any(|e| e.kind == edge.kind && e.to == edge.to))
+/// The `from` and `to` ends the written edges already use, for each kind with a bound of one,
+/// so a bound is checked without a walk over every edge.
+/// It also holds which written edges each (kind, from) has, so a duplicate is found among those
+/// alone and not by a walk over every edge (as for pending ones).
+#[derive(Default)]
+struct Bounds {
+    out: BTreeSet<(usize, u32)>,
+    inn: BTreeSet<(usize, u32)>,
+    from: BTreeMap<(usize, u32), Vec<usize>>,
+    written: usize,
+}
+
+impl Bounds {
+    /// Whether `edge` is already written, as [`same_edge`] says.
+    fn said(&self, edges: &[FragEdge], edge: &FragEdge) -> bool {
+        self.from
+            .get(&(edge.kind.index(), edge.from.0))
+            .is_some_and(|ats| {
+                ats.iter()
+                    .any(|at| edges.get(*at).is_some_and(|e| same_edge(e, edge)))
+            })
+    }
+
+    /// Would `edge` give its `from` more edges of its kind than the schema's upper bound, or its
+    /// `to` more than the inward one? Only a bound of one is checked: it is the only one a
+    /// statement-by-statement reader meets.
+    fn over(&self, edge: &FragEdge) -> bool {
+        let k = edge.kind.index();
+        (out_bound_one(edge.kind) && self.out.contains(&(k, edge.from.0)))
+            || (edge.kind.in_bound_l0().max == Some(1) && self.inn.contains(&(k, edge.to.0)))
+    }
+
+    /// Records `edge`, which the caller pushes onto the written edges next.
+    fn add(&mut self, edge: &FragEdge) {
+        let k = edge.kind.index();
+        self.from
+            .entry((k, edge.from.0))
+            .or_default()
+            .push(self.written);
+        self.written += 1;
+        if out_bound_one(edge.kind) {
+            self.out.insert((k, edge.from.0));
+        }
+        if edge.kind.in_bound_l0().max == Some(1) {
+            self.inn.insert((k, edge.to.0));
+        }
+    }
+}
+
+fn out_bound_one(kind: EdgeKind) -> bool {
+    kind.out_bound_l0().max == Some(1)
 }
 
 fn same_edge(a: &FragEdge, b: &FragEdge) -> bool {
@@ -812,6 +914,8 @@ impl Builder {
             owner,
             fields: Vec::new(),
         });
+        self.by_name
+            .insert((kind.index(), key.to_owned(), index_key.1), id);
         self.index.insert(index_key, id);
         (id, true)
     }
@@ -832,10 +936,13 @@ impl Builder {
         }
     }
 
+    /// The node of `kind` keyed `key` under any owner: the one with no owner, else the lowest,
+    /// as the walk over [`Builder::index`] in its order found it.
     fn find(&self, kind: NodeKind, key: &str) -> Option<FragNodeId> {
-        self.index
-            .iter()
-            .find(|((k, _, text), _)| *k == kind.index() && text == key)
+        self.by_name
+            .range((kind.index(), key.to_owned(), None)..)
+            .next()
+            .filter(|((k, text, _), _)| *k == kind.index() && text == key)
             .map(|(_, id)| *id)
     }
 }

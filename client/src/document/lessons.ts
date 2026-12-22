@@ -73,7 +73,7 @@ export interface LessonStepInput {
   expectFirstMatch?: string;
   expectRule?: string;
   expectNow?: ExpectNow;
-  /** On a trace step: the learner also steps through the path (schema 0.55). */
+  /** On a trace step: the learner also steps through the path (schema 0.52). */
   walk?: boolean;
 }
 

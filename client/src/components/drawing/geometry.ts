@@ -226,7 +226,7 @@ export interface FitCovers {
 export type FitSides = Record<'top' | 'right' | 'bottom' | 'left', `${number}px`>;
 
 /** Between a cover and the nearest thing drawn. */
-const COVER_GAP_PX = 12;
+export const COVER_GAP_PX = 12;
 
 /**
  * A fit's padding with room left for `covers`. What is framed sits between the tool row and the zoom buttons, and

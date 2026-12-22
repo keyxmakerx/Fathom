@@ -39,7 +39,11 @@ GET.
 
 5. **Security mails, always on:** a sign-in from a new place (a browser not seen before on that
    /24 of IPv4 or /48 of IPv6, masked by `client_address::network_of`, kept only as a keyed hash; an account's first sign-in is not mailed), an AI key stopped by someone else or
-   by an operator, and a changed notice address. **Device approval by mail** (ADR-0065 decision 6)
+   by an operator, and a changed notice address. Since 2026-12-22 also a changed or reset password, an
+   authenticator app added or changed, and a passkey added or removed (NIST SP 800-63B-4 §4.1.2.1
+   and §4.6, read 2026-12-21). These go to the added address and the sign-in address, so taking
+   over one mailbox does not hide the change from the other. A first password is not mailed.
+   **Device approval by mail** (ADR-0065 decision 6)
    is left to its own change: it is part of approving a device, not a notice.
 
 6. **Titles.** A root Steward may turn work titles, order types and names out of notices for
@@ -57,6 +61,9 @@ GET.
    List-Unsubscribe=One-Click` (RFC 8058 §3.1, as ADR-0085 records it, read 2026-11-02). The URL
    holds a keyed hash only the mail carried; a POST turns that kind off, a GET changes nothing and
    opens the choices. Security mails carry neither.
+
+   **An added address is its person's own.** Steward › Mail says "Sam Lee, a notice address is set"
+   in its place and cuts the relay's reply to its codes (2026-12-22).
 
 8. **No new chain entry types.** Choices, addresses and the titles switch are settings in their
    own tables (`0136`), not history: a new entry type would have to widen the one constraint every

@@ -98,6 +98,14 @@ pub(super) fn routes() -> Router<DesignApiState> {
             "/organisations/{organisation}/orders/{id}/act",
             post(act_handler),
         )
+        .route(
+            "/organisations/{organisation}/orders/{id}/ai-notes",
+            get(ai_notes_handler),
+        )
+        .route(
+            "/organisations/{organisation}/orders/{id}/ai-notes/{note}/dismiss",
+            post(dismiss_ai_note_handler),
+        )
 }
 
 fn json_status(status: StatusCode, j: Json) -> Response {
@@ -523,6 +531,54 @@ async fn order_handler(
     }
     .await, or order_error_response);
     Ok(json_response(view))
+}
+
+/// An AI note's refusal as an order's: not found stays not found, a store failure is one.
+fn ai_note_error(e: crate::ai::AiError) -> OrderError {
+    use crate::ai::AiError;
+    match e {
+        AiError::NotFound => OrderError::NotFound,
+        AiError::Db(e) => e.into(),
+        AiError::Keys(e) => e.into(),
+        AiError::Crypto(e) => e.into(),
+        other => {
+            tracing::warn!(error = %other, "an AI order note could not be read");
+            OrderError::Malformed("AI order notes")
+        }
+    }
+}
+
+/// The waiting notes the signed-in person's own AI connections left on this order's jobs.
+async fn ai_notes_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, id)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let notes = in_org!(state, signed, organisation, |tx, auth| async {
+        // Anyone who may read the order may ask; the notes are still only the caller's own.
+        orders::get_order(&tx, &auth, &id).await?;
+        crate::ai_order_notes::for_order(&tx, &auth, &id)
+            .await
+            .map_err(ai_note_error)
+    }
+    .await, or order_error_response);
+    Ok(json_response(notes))
+}
+
+/// Dismiss one of the signed-in person's AI notes: what the AI wrote is sealed over with nothing.
+async fn dismiss_ai_note_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, id, note)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let done = in_org!(state, signed, organisation, |tx, auth| async {
+        crate::ai_order_notes::dismiss(&tx, &auth, &id, &note)
+            .await
+            .map_err(ai_note_error)?;
+        Ok::<Json, OrderError>(obj(vec![("dismissed", Json::Bool(true))]))
+    }
+    .await, or order_error_response);
+    Ok(json_response(done))
 }
 
 async fn act_handler(

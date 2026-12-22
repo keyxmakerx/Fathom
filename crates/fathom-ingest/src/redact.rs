@@ -951,6 +951,71 @@ pub(crate) struct Gated {
     pub(crate) spans: Vec<ByteSpan>,
 }
 
+/// Sorts the edits and folds each one that overlaps the edit before into it. Returns the edits
+/// to write and the ones folded into them.
+fn fold(mut edits: Vec<Edit>) -> (Vec<Edit>, Vec<Edit>) {
+    edits.sort_by_key(|e| (e.start, e.end));
+    let mut kept: Vec<Edit> = Vec::new();
+    // Edits folded into another: their bytes are the other's, but the node each one marks and
+    // the line each one quarantines are still theirs (#524's ninth round).
+    let mut folded: Vec<Edit> = Vec::new();
+    for edit in edits {
+        // An edit that overlaps the one before is folded into it: its bytes past that one's end
+        // are destroyed too, under the first edit's marker, and its detectors join that marker's.
+        // Dropping it whole (the rule before #524's eighth round) left those bytes in clear.
+        if let Some(last) = kept.last_mut().filter(|k| k.end > edit.start) {
+            // A quarantine is the sweep's verdict on the bytes it covers. One wholly inside an
+            // edit that already destroys them (a dictionary-named secret the sweep also caught)
+            // leaves nothing on its line to judge, so it does not quarantine the line; one that
+            // reaches past it does.
+            let reaches = edit.end > last.end;
+            last.end = last.end.max(edit.end);
+            last.detectors |= edit.detectors;
+            folded.push(Edit {
+                quarantine: edit.quarantine && reaches,
+                ..edit
+            });
+            continue;
+        }
+        kept.push(edit);
+    }
+
+    (kept, folded)
+}
+
+/// The tree rewrite: a redacted position's segment is re-pointed at a fresh marker segment and
+/// flagged, for a folded edit too. Never rewritten in place — interning is shared, and a secret
+/// whose text collides with a literal segment used elsewhere would otherwise corrupt unrelated
+/// statements (§4.6 rule 1). A quarantine sets its line's outcome.
+fn mark(tree: &mut StmtTree, outcomes: &mut [Outcome], kept: &[Edit], folded: &[Edit]) {
+    let all = kept
+        .iter()
+        .map(|e| (e, false))
+        .chain(folded.iter().map(|e| (e, true)));
+    for (edit, was_folded) in all {
+        if let Some(StmtIdx(node)) = edit.node {
+            let seg = shape::SegId(tree.segs.len() as u32);
+            tree.segs.push(edit.text.clone());
+            if let Some(n) = tree.arena.get_mut(node as usize) {
+                n.seg = seg;
+                n.redacted = Some(edit.label);
+            }
+        }
+        if edit.quarantine {
+            // A folded edit's flag does not replace a quarantine its line already has.
+            if let Some(o) = outcomes
+                .get_mut(edit.ordinal.0 as usize)
+                .filter(|o| !(was_folded && matches!(o.outcome, LineOutcome::Quarantined { .. })))
+            {
+                o.outcome = LineOutcome::Quarantined {
+                    label: edit.label,
+                    orig_len: edit.end.saturating_sub(edit.start),
+                };
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gate(
     capture: &mut String,
@@ -1140,16 +1205,7 @@ pub(crate) fn gate_with_decoded(
     // Deterministic, non-overlapping edit order. A bracket list expands into
     // several statements sharing their head tokens, so the same position can
     // be proposed twice; the first proposal stands.
-    edits.sort_by_key(|e| (e.start, e.end));
-    edits.dedup_by_key(|e| e.start);
-    let mut kept: Vec<Edit> = Vec::new();
-    for edit in edits {
-        if kept.last().map(|k| k.end > edit.start).unwrap_or(false) {
-            continue;
-        }
-        kept.push(edit);
-    }
-
+    let (kept, folded) = fold(edits);
     // Rewrite the buffer, recording each marker's post-redaction span.
     let mut rebuilt = String::with_capacity(capture.len());
     let mut cursor = 0u32;
@@ -1204,28 +1260,7 @@ pub(crate) fn gate_with_decoded(
         })
         .collect();
 
-    // The tree rewrite: a redacted position's segment is re-pointed at a
-    // fresh marker segment and flagged. Never rewritten in place — interning
-    // is shared, and a secret whose text collides with a literal segment used
-    // elsewhere would otherwise corrupt unrelated statements (§4.6 rule 1).
-    for edit in &kept {
-        if let Some(StmtIdx(node)) = edit.node {
-            let seg = shape::SegId(tree.segs.len() as u32);
-            tree.segs.push(edit.text.clone());
-            if let Some(n) = tree.arena.get_mut(node as usize) {
-                n.seg = seg;
-                n.redacted = Some(edit.label);
-            }
-        }
-        if edit.quarantine {
-            if let Some(o) = outcomes.get_mut(edit.ordinal.0 as usize) {
-                o.outcome = LineOutcome::Quarantined {
-                    label: edit.label,
-                    orig_len: edit.end.saturating_sub(edit.start),
-                };
-            }
-        }
-    }
+    mark(tree, outcomes, &kept, &folded);
 
     Gated {
         drops: DropManifest {
@@ -2445,6 +2480,7 @@ fn hint(text: &str) -> bool {
         || secret_word_then_password(text)
         || keyed_credential(text)
         || basic_credential(text)
+        || named_value(text)
 }
 
 /// A word that names a secret with a password right after it and no `:`/`=` between: `enable
@@ -3974,6 +4010,144 @@ fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
     named(r).is_some_and(|n| r.get(n..).is_some_and(ends))
 }
 
+/// A field of a name/value pair: the name's field (`name`, `key`, CloudFormation's
+/// `ParameterKey`) or the value's (`value`, `ParameterValue`), in any case.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairField {
+    Name,
+    Value,
+}
+
+/// The name and value fields written on one line, in order, each with what it holds: `name:
+/// DB_PASSWORD`, `"value": "Hunter22"`, `<property name="password" value="Px77"/>`. A field is
+/// one of [`PairField`]'s words standing alone (not the end of `username` or `sort_key`), an
+/// optional closing quote, `:` or `=`, then a value, quoted or bare. Read once along the line,
+/// each value for at most [`KEYED_VALUE_CHARS`] characters.
+fn pair_fields(line: &str) -> Vec<(PairField, String)> {
+    let lower = line.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some(c) = bytes.get(at).copied() else {
+            break;
+        };
+        let starts = at == 0
+            || bytes
+                .get(at - 1)
+                .is_some_and(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'-');
+        if !starts || !c.is_ascii_alphabetic() {
+            at += 1;
+            continue;
+        }
+        let rest = lower.get(at..).unwrap_or_default();
+        let found = [
+            ("parameterkey", PairField::Name),
+            ("parametervalue", PairField::Value),
+            ("name", PairField::Name),
+            ("key", PairField::Name),
+            ("value", PairField::Value),
+        ]
+        .into_iter()
+        .find(|(w, _)| {
+            rest.starts_with(w)
+                && rest
+                    .as_bytes()
+                    .get(w.len())
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_' && *b != b'-')
+        });
+        let Some((word, field)) = found else {
+            at += 1;
+            continue;
+        };
+        at += word.len();
+        let tail = line.get(at..).unwrap_or_default();
+        let tail = tail.strip_prefix(['"', '\'']).unwrap_or(tail).trim_start();
+        let Some(tail) = tail.strip_prefix([':', '=']) else {
+            continue;
+        };
+        let tail = tail.trim_start();
+        let quote = tail.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let body = if quote.is_some() {
+            tail.get(1..).unwrap_or_default()
+        } else {
+            tail
+        };
+        let value: String = body
+            .chars()
+            .take(KEYED_VALUE_CHARS)
+            .take_while(|c| match quote {
+                Some(q) => *c != q,
+                None => !c.is_whitespace() && !matches!(c, ',' | '}' | ']' | '>' | '/' | '"'),
+            })
+            .collect();
+        out.push((field, value));
+    }
+    out
+}
+
+/// Whether a value field's value is one: not empty, not a gate marker or a placeholder, and
+/// with a letter or digit in it.
+fn pair_value_is_set(value: &str) -> bool {
+    !value.is_empty()
+        && marker_len(value).is_none()
+        && !placeholder_at(value)
+        && value.chars().any(char::is_alphanumeric)
+}
+
+/// Whether the name fields of a line name a credential ([`names_a_credential_key`]: `DB_PASSWORD`,
+/// `api_key`, `password`), and whether its value fields hold a value.
+fn pair_reading(line: &str) -> (bool, bool, bool) {
+    let fields = pair_fields(line);
+    let named = fields
+        .iter()
+        .any(|(f, v)| *f == PairField::Name && names_a_credential_key(v));
+    let has_name = fields.iter().any(|(f, _)| *f == PairField::Name);
+    let set = fields
+        .iter()
+        .any(|(f, v)| *f == PairField::Value && pair_value_is_set(v));
+    (named, has_name, set)
+}
+
+/// A credential written as a name/value pair on one line, its name in one field and its value
+/// in another, so no key names it: `<property name="password" value="Px77"/>`, `{"name":
+/// "api_key", "value": "Ak9q"}`, CloudFormation's `{"ParameterKey": "DbPassword",
+/// "ParameterValue": "Pw77"}`, `- {name: DB_PASSWORD, value: Hunter22}`. #525. Sources, read
+/// 2026-12-21: Kubernetes, "Define Environment Variables for a Container" (`env` "specifying a
+/// value directly for each variable that you name", `- name: …` / `value: …`); AWS
+/// CloudFormation API Reference, `Parameter` (`ParameterKey`, "The key associated with the
+/// parameter"; `ParameterValue`, "The input value associated with the parameter").
+fn named_value(text: &str) -> bool {
+    if !text.contains([':', '=']) {
+        return false;
+    }
+    let (named, _, set) = pair_reading(text);
+    named && set
+}
+
+/// A name/value pair written over two lines, as a Kubernetes `env` list and pretty-printed JSON
+/// write it: `line` holds a value field with a value and no name field, and the line before it
+/// names a credential in a name field and holds no value field. The line after it counts too
+/// when the pair goes on there, as JSON's `"value": "Ak9q",` then `"name": "client_secret"`
+/// does: `line` ends in a comma and the next does not start a YAML list item (`- name: …`),
+/// which is another pair. `prev` and `next` are the lines around it, if any. #525.
+pub fn named_value_across(prev: Option<&str>, line: &str, next: Option<&str>) -> bool {
+    if !line.contains([':', '=']) {
+        return false;
+    }
+    let (_, has_name, set) = pair_reading(line);
+    if has_name || !set {
+        return false;
+    }
+    let names = |other: &str| {
+        let (named, _, other_set) = pair_reading(other);
+        named && !other_set
+    };
+    let goes_on = line.trim_end().ends_with(',');
+    prev.is_some_and(names)
+        || next.is_some_and(|n| goes_on && !n.trim_start().starts_with('-') && names(n))
+}
+
 /// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of bytes with a `:`
 /// after a non-empty printable-ASCII user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
 /// read 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
@@ -4180,6 +4354,84 @@ pub(crate) fn placeholder_of(spec: &ValueSpec) -> Option<fathom_ir::scalar::Secr
 )]
 mod tests {
     use super::*;
+
+    /// #524's ninth round: an edit folded into one that overlaps it still marks its own node and
+    /// quarantines its own line, its detectors join the marker it is folded under, and a folded
+    /// flag does not replace the label a line's own quarantine gave it.
+    #[test]
+    fn a_folded_edit_keeps_its_node_mark_and_its_quarantine() {
+        let edit = |start, end, line, label, node: Option<u32>, quarantine, detectors| Edit {
+            start,
+            end,
+            text: "<REDACTED>".to_owned(),
+            ordinal: LineOrdinal(line),
+            label,
+            detectors,
+            node: node.map(StmtIdx),
+            quarantine,
+        };
+        let edits = vec![
+            // A sketch over line 0 and a value inside it, carrying a node.
+            edit(10, 20, 1, RedactLabel::Password, Some(1), false, 0b10),
+            edit(0, 15, 0, RedactLabel::Unknown, None, true, 0b01),
+            // Line 1's own quarantine first, then a folded one with another label.
+            edit(30, 40, 1, RedactLabel::Password, None, true, 0),
+            edit(35, 38, 1, RedactLabel::Unknown, Some(0), true, 0),
+            // A value the sweep also caught, the same bytes: the line is not quarantined.
+            edit(50, 60, 2, RedactLabel::CertKey, None, false, 0),
+            edit(50, 60, 2, RedactLabel::CertKey, None, true, 0),
+            // A quarantine reaching past the value it overlaps: the line is.
+            edit(70, 75, 3, RedactLabel::Password, None, false, 0),
+            edit(72, 80, 3, RedactLabel::Unknown, None, true, 0),
+        ];
+        let (kept, folded) = fold(edits);
+        assert_eq!(
+            kept.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(),
+            [(0, 20), (30, 40), (50, 60), (70, 80)]
+        );
+        assert_eq!(kept[0].detectors, 0b11);
+        assert_eq!(folded.len(), 4);
+        let node = |line| shape::StmtNode {
+            seg: shape::SegId(0),
+            parent: None,
+            children: Vec::new(),
+            span: ByteSpan { start: 0, end: 0 },
+            line: LineOrdinal(line),
+            terminal: true,
+            redacted: None,
+        };
+        let mut tree = StmtTree {
+            arena: vec![node(1), node(0)],
+            roots: Vec::new(),
+            segs: vec!["S3cretValue".to_owned()],
+        };
+        let mut outcomes: Vec<Outcome> = (0..4)
+            .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+            .collect();
+        mark(&mut tree, &mut outcomes, &kept, &folded);
+        assert_eq!(tree.arena[1].redacted, Some(RedactLabel::Password));
+        assert_eq!(tree.arena[0].redacted, Some(RedactLabel::Unknown));
+        assert!(tree
+            .arena
+            .iter()
+            .all(|n| tree.segs[n.seg.0 as usize] != "S3cretValue"));
+        assert!(matches!(
+            outcomes[0].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+        assert!(matches!(
+            outcomes[1].outcome,
+            LineOutcome::Quarantined {
+                label: RedactLabel::Password,
+                ..
+            }
+        ));
+        assert!(matches!(outcomes[2].outcome, LineOutcome::Unmapped { .. }));
+        assert!(matches!(
+            outcomes[3].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+    }
 
     #[test]
     fn crypt_prefix_detector() {
@@ -5397,5 +5649,89 @@ mod tests {
             "four times the length took {:.1} times as long ({short:?}, then {long:?})",
             long.as_secs_f64() / short.as_secs_f64()
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod named_value_tests {
+    use super::*;
+
+    /// #525: a credential whose name is in one field and its value in another, on one line, in
+    /// XML, JSON, CloudFormation's parameters and YAML's flow form, is refused by every check.
+    #[test]
+    fn a_name_value_pair_on_one_line_is_refused_by_every_check() {
+        for line in [
+            r#"<property name="password" value="Px77"/>"#,
+            r#"<add key="ApiKey" value="Ak9qZ"/>"#,
+            r#"{"name": "api_key", "value": "Ak9q"}"#,
+            r#"{"name":"API_TOKEN","value":"Tk3m9"}"#,
+            r#"{"value": "Ak9q", "name": "client_secret"}"#,
+            r#"{"ParameterKey": "DbPassword", "ParameterValue": "Pw77"}"#,
+            "- {name: DB_PASSWORD, value: Hunter22}",
+            r#"{"Key": "SMTP_PASS", "Value": "Sm7tp"}"#,
+        ] {
+            assert!(looks_like_credential(line), "prose: {line}");
+            assert!(looks_like_credential_bare(line), "bare: {line}");
+            assert!(looks_like_credential_after_gate(line), "after gate: {line}");
+        }
+    }
+
+    /// The pairs that carry no credential: a name that only mentions one, an empty, marked,
+    /// placeholder or shell-sourced value, and the gate's own marker.
+    #[test]
+    fn a_name_value_pair_that_carries_no_credential_is_left() {
+        for line in [
+            r#"{"name": "password_policy", "value": "strict"}"#,
+            r#"{"name": "token_ttl", "value": "3600"}"#,
+            r#"{"name": "username", "value": "ops"}"#,
+            r#"{"name": "password", "value": ""}"#,
+            r#"<property name="password" value="<REDACTED:password>"/>"#,
+            r#"{"name": "DB_HOST", "value": "db.example.net"}"#,
+        ] {
+            assert!(!named_value(line), "{line}");
+        }
+    }
+
+    /// Over two lines, as a Kubernetes `env` list (Kubernetes, "Define Environment Variables
+    /// for a Container", read 2026-12-21) and pretty-printed JSON write it: the value line is
+    /// refused, in either order, and a value sourced elsewhere (`valueFrom`) or a name that
+    /// names none is not.
+    #[test]
+    fn a_name_value_pair_over_two_lines_is_read_together() {
+        let across =
+            |prev: &str, line: &str, next: &str| named_value_across(Some(prev), line, Some(next));
+        assert!(across(
+            "    - name: DB_PASSWORD",
+            "      value: Hunter22",
+            "    - name: X"
+        ));
+        // The next item's name is not this value's.
+        assert!(!across(
+            "    - name: DB_HOST",
+            "      value: db.example.net",
+            "    - name: DB_PASSWORD"
+        ));
+        assert!(across(
+            "  \"name\": \"api_key\",",
+            "  \"value\": \"Ak9q\"",
+            "}"
+        ));
+        assert!(across(
+            "{",
+            "  \"value\": \"Ak9q\",",
+            "  \"name\": \"client_secret\""
+        ));
+        assert!(!across(
+            "    - name: DEMO_GREETING",
+            "      value: \"Hello\"",
+            ""
+        ));
+        assert!(!across(
+            "    - name: DB_PASSWORD",
+            "      valueFrom:",
+            "        secretKeyRef:"
+        ));
+        assert!(!across("    - name: DB_PASSWORD", "      value: \"\"", ""));
     }
 }

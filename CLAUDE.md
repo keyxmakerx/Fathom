@@ -6,14 +6,13 @@ it. Teaching and estate-of-record are co-equal goals.
 **Server product.** Data lives on the server; the browser is a window onto it. Multi-tenant, live
 multi-user editing, thousands of devices per design.
 
-**Status: built and green, not yet usable** (2026-12-18). Engine, server and client are in and every
-gate passes. Main is at combined PR 7 (#480, 2026-12-13); migrations run through 0302; ADRs through 0108.
+**Status: built and green, not yet usable** (2026-12-22). Engine, server and client are in and every
+gate passes. Main is at #548 (2026-12-22); migrations run through 0310; ADRs through 0109 (in-app AI, accepted; not built).
 Work follows the owner's sign-off page rounds (ADR-0060, one canvas with detail added by degrees).
 Decisions are in `docs/decisions/`; what exists is in `docs/STATE.md`.
-**Before beta:** close security gaps #104 and #120 and decide the PDF reader review; the owner reads the
-Checks rules and the vendor pages the trace cites; organisation-wide tags (#439) and F5 scope are open;
-estate-size speed (#459, #72); rehearse an upgrade and one restore (#382). The full list is
-`reviews/loose-ends-2026-12-18.md` in the project files.
+**Before the beta tag:** BIG-IP HA pairs (#540) merges; the owner walks a release candidate, reads the 17 Checks rules
+and the vendor pages the trace cites, and rehearses an upgrade and one restore (#382). PDFs ship marked "Not checked"
+(approved). The list is `reviews/beta-readiness-2026-12-21.md` in the project files; release notes are in `docs/RELEASE-NOTES.md`.
 **"Usable" is the owner's word and means beta: polished, the app basically done, a few features allowed to be missing.** Green gates do not
 grant it; a walkthrough by the owner does. The backlog is in GitHub issues; `docs/NEXT.md` says how
 to work, and `docs/REBUILD-PLAN.md` holds the rebuild's reasoning.
