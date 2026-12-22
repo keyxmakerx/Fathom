@@ -319,6 +319,9 @@ export function usePlansController({
   const planId = plan?.id ?? null;
   const [windowTick, setWindowTick] = useState(0);
   const [windowNote, setWindowNote] = useState<string | null>(null);
+  // A refusal belongs to the plan it happened on.
+  const windowPlanId = plan?.id ?? null;
+  useEffect(() => setWindowNote(null), [windowPlanId]);
   const elsewhere = useElsewhereClashes(loadElsewhere, planId, stage, doc);
   const clashes = useMemo(() => [...work.clashes, ...elsewhere.clashes.map(fromElsewhere)], [work.clashes, elsewhere.clashes]);
   const touchedFindings = useMemo(() => {

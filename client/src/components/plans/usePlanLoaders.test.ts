@@ -17,6 +17,13 @@ describe('the firmware window calls', () => {
     expect(note).toMatch(/stays open/);
   });
 
+  it('say a server error or a lost connection too, where a window might stay open', async () => {
+    api.closeFirmwareWindow.mockRejectedValueOnce(new ApiRefusal(500, 'boom', null));
+    expect(await firmwareWindowCalls('org', 'design').close('plan')).toMatch(/server had a problem/);
+    api.closeFirmwareWindow.mockRejectedValueOnce(new TypeError('network'));
+    expect(await firmwareWindowCalls('org', 'design').close('plan')).toMatch(/could not be reached/);
+  });
+
   it('say so when opening is refused, and say nothing when it worked or the server keeps no windows', async () => {
     api.openFirmwareWindow.mockRejectedValueOnce(new ApiRefusal(403, 'forbidden', null));
     expect(await firmwareWindowCalls('org', 'design').open('plan')).toMatch(/could not be opened/);

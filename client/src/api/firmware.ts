@@ -453,9 +453,10 @@ export async function retireImage(organisationId: string, imageId: string): Prom
 /** One thing that happened to an image, read from the organisation's sealed history. */
 export interface FirmwareActivity {
   seq: number;
-  type: 'firmware_staged' | 'firmware_fetch_issued' | 'firmware_fetch_redeemed' | 'firmware_models_changed' | 'firmware_retired' | string;
+  type: 'firmware_window_opened' | 'firmware_window_closed' | 'firmware_staged' | 'firmware_fetch_issued' | 'firmware_fetch_redeemed' | 'firmware_models_changed' | 'firmware_retired' | string;
   atUnix: number;
-  imageId: string;
+  /** The image it was about; null for a maintenance's firmware window entries, which have none. */
+  imageId: string | null;
   /** Who did it, or for a download, who asked for its link. Null when the account is gone. */
   byName: string | null;
   /** A download's address, as the server saw the request. */
@@ -478,7 +479,7 @@ export function parseActivity(bytes: Uint8Array): FirmwareActivity[] {
       seq: numField(o, 'seq', `activity ${i}`),
       type: strField(o, 'type', `activity ${i}`),
       atUnix: numField(o, 'at_unix', `activity ${i}`),
-      imageId: strField(o, 'image', `activity ${i}`),
+      imageId: optStr(o, 'image'),
       byName: optStr(o, 'by_name'),
       source: optStr(o, 'source'),
       warningsPassed: strings(o.warnings_passed),

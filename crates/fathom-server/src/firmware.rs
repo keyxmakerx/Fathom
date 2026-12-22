@@ -3005,7 +3005,7 @@ fn parse_issue_body(body: &[u8]) -> Result<IssueBody, FirmwareError> {
                 .map(|item| match item {
                     // A /0 is "everyone", which is no limit at all: refused.
                     Json::Str(s) => crate::client_address::Cidr::parse(&s)
-                        .filter(|c| c.prefix() != 0)
+                        .filter(|c| c.prefix() != 0 && !c.is_ipv4_mapped_range())
                         .map(|c| c.to_string())
                         .ok_or_else(bad),
                     _ => Err(bad()),
@@ -3776,6 +3776,10 @@ mod tests {
             br#"{"allowed_sources":["0.0.0.0/0"]}
 "#,
             br#"{"allowed_sources":["::/0"]}
+"#,
+            br#"{"allowed_sources":["::ffff:0:0/96"]}
+"#,
+            br#"{"allowed_sources":["::ffff:10.0.0.5"]}
 "#,
             br#"{"allowed_sources":["10.0.0.5","10.0.0.0/0"]}
 "#,

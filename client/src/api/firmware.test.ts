@@ -16,6 +16,7 @@ import {
   listFirmware,
   modelsBody,
   modelsProblem,
+  parseActivity,
   parseImages,
   sendImageBytes,
   setImageModels,
@@ -407,5 +408,21 @@ describe('words', () => {
     expect(sizeWords(900)).toBe('900 bytes');
     expect(shortHash(HASH)).toBe('abab…abab');
     expect(shortHash(null)).toBe('');
+  });
+});
+
+describe('the activity list', () => {
+  it('reads a window entry, which has no image, beside an image entry', () => {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify([
+        { seq: 9, type: 'firmware_window_opened', at_unix: 5, by_name: 'Ana', design: 'D', plan: 'maintenance-plan:P', window: 'W', expires_at_unix: 99 },
+        { seq: 8, type: 'firmware_staged', at_unix: 4, image: 'IMG', by_name: null, filename: 'a.tgz' },
+      ]),
+    );
+    const list = parseActivity(bytes);
+    expect(list.map((a) => [a.type, a.imageId])).toEqual([
+      ['firmware_window_opened', null],
+      ['firmware_staged', 'IMG'],
+    ]);
   });
 });

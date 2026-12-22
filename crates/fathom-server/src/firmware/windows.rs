@@ -158,7 +158,26 @@ fn window_metadata(
     Json::Obj(map).to_canonical_bytes()
 }
 
-/// Close a window row and void its unused URLs, sealing the entry. Returns the voided count.
+/// One open, close or replace at a time for a plan: opens racing opens, and Done racing Open, wait
+/// their turn and then read what the last one left, instead of failing on the unique index or
+/// sealing two closes. Held to the end of the transaction.
+async fn lock_plan(
+    tx: &Transaction<'_>,
+    organisation: &str,
+    design: &str,
+    plan: &str,
+) -> Result<(), FirmwareError> {
+    let key = format!("firmware-window:{organisation}:{design}:{plan}");
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&key],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Close a window row and void its unused URLs, sealing the entry. Returns the voided count, or
+/// `None` when the window was no longer open once the lock was held (nothing is sealed).
 async fn close_window(
     tx: &Transaction<'_>,
     state: &FirmwareState,
@@ -167,12 +186,19 @@ async fn close_window(
     plan: &str,
     window: &str,
     reason: &str,
-) -> Result<i64, FirmwareError> {
-    tx.query_opt(
-        "SELECT id FROM firmware_windows WHERE id = $1 AND closed_at IS NULL FOR UPDATE",
-        &[&window],
-    )
-    .await?;
+) -> Result<Option<i64>, FirmwareError> {
+    // Acted on what the row holds now, under the lock: a window someone else just closed is
+    // not closed twice, and its closer is not overwritten.
+    if tx
+        .query_opt(
+            "SELECT id FROM firmware_windows WHERE id = $1 AND closed_at IS NULL FOR UPDATE",
+            &[&window],
+        )
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
     let voided = tx
         .execute(
             "UPDATE firmware_fetch_tokens SET voided_at = now() \
@@ -208,7 +234,7 @@ async fn close_window(
         &[&window, &ctx.actor().to_string(), &appended.seq],
     )
     .await?;
-    Ok(voided)
+    Ok(Some(voided))
 }
 
 /// `POST /organisations/{organisation}/firmware/windows`: open the window for a plan.
@@ -232,6 +258,7 @@ pub(super) async fn open_handler(
         Capability::Firmware
     };
     let ctx = authorise_on_plan(&tx, &state, &session, tenant, &design, needed).await?;
+    lock_plan(&tx, &ctx.tenant().to_string(), &design, &plan).await?;
 
     let earlier: Option<String> = tx
         .query_opt(
@@ -309,6 +336,7 @@ pub(super) async fn close_handler(
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     let ctx =
         authorise_on_plan(&tx, &state, &session, tenant, &design, Capability::Firmware).await?;
+    lock_plan(&tx, &ctx.tenant().to_string(), &design, &plan).await?;
 
     let open: Option<String> = tx
         .query_opt(
@@ -322,10 +350,17 @@ pub(super) async fn close_handler(
     let mut map = BTreeMap::new();
     match open {
         Some(window) => {
-            let voided = close_window(&tx, &state, &ctx, &design, &plan, &window, "done").await?;
-            map.insert("closed".to_string(), Json::Bool(true));
-            map.insert("urls_voided".to_string(), Json::Int(voided));
-            tracing::info!(plan = %plan, window = %window, voided, "firmware window closed");
+            match close_window(&tx, &state, &ctx, &design, &plan, &window, "done").await? {
+                Some(voided) => {
+                    map.insert("closed".to_string(), Json::Bool(true));
+                    map.insert("urls_voided".to_string(), Json::Int(voided));
+                    tracing::info!(plan = %plan, window = %window, voided, "firmware window closed");
+                }
+                None => {
+                    map.insert("closed".to_string(), Json::Bool(false));
+                    map.insert("urls_voided".to_string(), Json::Int(0));
+                }
+            }
         }
         None => {
             map.insert("closed".to_string(), Json::Bool(false));

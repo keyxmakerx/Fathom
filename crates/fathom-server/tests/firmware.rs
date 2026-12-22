@@ -4075,3 +4075,87 @@ async fn a_whole_internet_source_list_is_refused_and_window_entries_are_in_the_a
         String::from_utf8_lossy(&activity)
     );
 }
+
+#[tokio::test]
+async fn concurrent_opens_and_dones_on_one_plan_neither_fail_nor_seal_twice() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let close = format!("{windows}/close");
+    let su = support::superuser_client_on_test_database().await;
+
+    for round in 0..4 {
+        let plan = format!("01P{:011}{:012}", now_ms() % 100_000_000_000, 500 + round);
+        let body = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+        // Four opens at once: every one answers 200, and exactly one window is left open.
+        let opens = futures_join(addr, &estate.steward, &windows, &body, 4).await;
+        assert!(
+            opens.iter().all(|s| s == "200"),
+            "round {round}: opens answered {opens:?}"
+        );
+        let open: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(open, 1, "round {round}");
+        // Four Dones at once: exactly one says it closed it, one close is sealed, none fail.
+        let dones = futures_join(addr, &estate.steward, &close, &body, 4).await;
+        assert!(
+            dones.iter().all(|s| s == "200"),
+            "round {round}: dones answered {dones:?}"
+        );
+        let closes: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NOT NULL \
+                 AND closed_seq IS NOT NULL AND closed_by IS NOT NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        let still: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE plan_id = $1 AND closed_at IS NULL",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(still, 0, "round {round}");
+        assert_eq!(
+            closes, 4,
+            "round {round}: four opens, each window closed once"
+        );
+        let sealed: i64 = su
+            .query_one(
+                "SELECT count(DISTINCT closed_seq) FROM firmware_windows WHERE plan_id = $1",
+                &[&format!("maintenance-plan:{plan}")],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(sealed, 4, "round {round}: no window shares a sealed close");
+    }
+}
+
+/// Four signed POSTs of one body at once; the statuses.
+async fn futures_join(
+    addr: SocketAddr,
+    who: &Person,
+    path: &str,
+    body: &str,
+    _n: usize,
+) -> Vec<String> {
+    let one = || async { call(addr, who, "POST", path, body.as_bytes()).await.0 };
+    let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
+    vec![a, b, c, d]
+}

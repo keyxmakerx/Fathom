@@ -55,6 +55,13 @@ impl Cidr {
     pub fn prefix(&self) -> u8 {
         self.prefix
     }
+
+    /// An IPv6 range written inside the IPv4-mapped block (`::ffff:a.b.c.d/n`, n of 96 or more).
+    /// A client's mapped address is read as plain IPv4 before it is compared, so such a range can
+    /// never match anything; it is refused where a list is written, not accepted and dead.
+    pub fn is_ipv4_mapped_range(&self) -> bool {
+        matches!(self.network, IpAddr::V6(v6) if self.prefix >= 96 && v6.to_ipv4_mapped().is_some())
+    }
 }
 
 impl std::fmt::Display for Cidr {
