@@ -398,21 +398,24 @@ fn instance(out: &IngestOutput, has: &str) -> u32 {
 fn a_route_domain_is_a_routing_instance_and_its_addresses_are_in_it() {
     let out = read(ROUTE_DOMAINS);
     let instances = names(&out, NodeKind::RoutingInstance);
-    // The default table (route domain 0, and every route with no `%`), tenant-a by its block's
-    // name, and route domain 3, which no block names, by its id.
-    assert_eq!(instances.len(), 3, "{instances:#?}");
+    // The default table (route domain 0, and every route with no `%`) and tenant-a by its
+    // block's name. Route domain 3 has no block, so the address that names it is destroyed
+    // (#539's check: only an id a kept block defines is read).
+    assert_eq!(instances.len(), 2, "{instances:#?}");
     let tenant = instance(&out, "tenant-a");
-    let three = instance(&out, "\"3\"");
+    assert!(
+        !out.capture.text().contains("10.1.30.2"),
+        "{}",
+        out.capture.text()
+    );
     assert!(
         !instances.iter().any(|i| i.contains("\"0\"")),
         "{instances:#?}"
     );
 
     let v20 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v20"));
-    let v30 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v30"));
     let ext = unit_of(&out, index_of(&out, NodeKind::Interface, "self-ext"));
     assert!(edge(&out, EdgeKind::InRoutingInstance, v20, tenant));
-    assert!(edge(&out, EdgeKind::InRoutingInstance, v30, three));
     assert!(!out
         .fragment
         .edges
@@ -421,7 +424,7 @@ fn a_route_domain_is_a_routing_instance_and_its_addresses_are_in_it() {
 
     // Every address is read without its `%ID`.
     let addresses = names(&out, NodeKind::Address).join("\n");
-    for a in ["10.1.20.2", "10.1.30.2", "203.0.113.2"] {
+    for a in ["10.1.20.2", "203.0.113.2"] {
         assert!(addresses.contains(a), "{a} in {addresses}");
     }
     assert!(!addresses.contains('%'), "{addresses}");
@@ -1681,4 +1684,71 @@ fn the_tenth_rounds_repros_are_destroyed() {
         "{}",
         out.capture.text()
     );
+}
+
+/// #539's check, 2026-12-22: a route domain's id is a number; a `%` is read only joined to its
+/// address and only for an id a kept block defines; a route-domain line inside a script or a
+/// quoted description names nothing; a quoted name makes no instance.
+#[test]
+fn route_domain_repros_from_the_check_are_destroyed() {
+    let block = "net route-domain /Common/rd2 {\n    id 2\n}\n";
+    for (paste, gone) in [
+        ("net route-domain /Common/rd {\n    id hunter22\n}\n".to_owned(), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % hunter22\n    vlan v20\n}}\n"), "hunter22"),
+        (format!("{block}net route /Common/r {{\n    gw 10.1.20.1 % hunter22\n    network 0.0.0.0 % hunter22\n}}\n"), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % 2\n    vlan v20\n}}\n"), "% 2"),
+        (
+            "ltm rule /Common/r1 {\nwhen HTTP_REQUEST {\nnet route-domain hunter22 {\n    id 7\n}\n}\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+        (
+            "net vlan /Common/v {\n    description \"net route-domain hunter22 {\n    id 7\n}\"\n    tag 20\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+    ] {
+        let out = read(&paste);
+        let text = out.capture.text();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+        let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+        assert!(!instances.contains("hunter22"), "{instances}");
+    }
+    let out = read("net route-domain \"/Common/rd x\" {\n    id 2\n}\nnet self /Common/s {\n    address 10.1.20.2%2/24\n}\n");
+    let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+    assert!(
+        !instances.contains("\\\"") && !instances.contains("rd x"),
+        "{instances}"
+    );
+    // Joined, with its block, it reads.
+    let out = read(&format!(
+        "{block}net self /Common/s {{\n    address 10.1.20.2%2/24\n    vlan v20\n}}\n"
+    ));
+    assert!(names(&out, NodeKind::RoutingInstance)
+        .join("\n")
+        .contains("rd2"));
+    assert!(
+        out.capture.text().contains("10.1.20.2%2/24"),
+        "{}",
+        out.capture.text()
+    );
+}
+
+/// #539's check: a 150 KB paste with a 100,000-character name and 5,000 `%2` addresses took 44 s
+/// and 1.47 GB. No word over 255 bytes is kept, and nothing resolves a `%ID` against the paste.
+#[test]
+fn a_long_name_and_many_route_domain_addresses_read_quickly() {
+    let name = "a".repeat(100_000);
+    let mut paste = format!("net route-domain /Common/{name} {{\n    id 2\n}}\nnet route-domain /Common/rd2 {{\n    id 2\n}}\nltm pool /Common/p {{\n    members {{\n");
+    for i in 0..5_000 {
+        paste += &format!(
+            "        1.1.{}.{}%2:80 {{ address 1.1.1.1%2 }}\n",
+            i / 250,
+            i % 250
+        );
+    }
+    paste += "    }\n}\n";
+    let started = std::time::Instant::now();
+    let out = read(&paste);
+    let took = started.elapsed();
+    assert!(!out.capture.text().contains(&name[..300]));
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
 }

@@ -590,71 +590,6 @@ fn port_split(text: &str) -> Option<usize> {
     (at > 0 && is_port(text.get(at + 1..)?)).then_some(at)
 }
 
-/// Route domain ids to the names their `net route-domain NAME { id N }` blocks give them, as
-/// [`segs_of`] reads a `%N` (#445). A paste that holds no such block for an id leaves the id as
-/// its own name.
-#[derive(Debug, Default)]
-pub(crate) struct RouteDomains(BTreeMap<String, String>);
-
-impl RouteDomains {
-    /// Every `net route-domain NAME { … id N … }` in the paste: `id N` read one block deep, its
-    /// braces counted by word (a quoted brace is a word's text, not a brace). Only names the
-    /// tables: what the gate destroys is decided by the read itself, never by this.
-    fn of(capture: &str, lines: &[frame::LogicalLine]) -> Self {
-        let mut ids = BTreeMap::new();
-        let mut open: Option<(String, i64)> = None;
-        for line in lines {
-            let Some(span) = line.pieces.first().copied() else {
-                continue;
-            };
-            let ws = strip_bullets(words(capture, span));
-            let texts: Vec<&str> = ws
-                .iter()
-                .map(|w| if w.quoted { "\"" } else { w.text.as_str() })
-                .collect();
-            let mut at = 0;
-            if open.is_none() {
-                if let ["net", "route-domain", name, "{", ..] = texts.as_slice() {
-                    let name = name.strip_prefix("/Common/").unwrap_or(name);
-                    open = Some((name.to_owned(), 0));
-                    at = 3;
-                } else {
-                    continue;
-                }
-            }
-            let Some((name, depth)) = open.as_mut() else {
-                continue;
-            };
-            let mut i = at;
-            while let Some(t) = texts.get(i) {
-                match *t {
-                    "{" => *depth += 1,
-                    "}" => *depth -= 1,
-                    "{}" => {}
-                    "id" if *depth == 1 => {
-                        if let Some(id) = texts.get(i + 1).filter(|n| is_route_domain_id(n)) {
-                            ids.entry((*id).to_owned()).or_insert_with(|| name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-                if *depth <= 0 {
-                    break;
-                }
-                i += 1;
-            }
-            if open.as_ref().is_some_and(|(_, d)| *d <= 0) {
-                open = None;
-            }
-        }
-        RouteDomains(ids)
-    }
-
-    fn name(&self, id: &str) -> String {
-        self.0.get(id).cloned().unwrap_or_else(|| id.to_owned())
-    }
-}
-
 /// A route domain id: digits, as `A.B.C.D%ID` writes it (F5, BIG-IP TMOS Routing
 /// Administration 14.1.0, "About route domain IDs", read 2026-12-21). Bounded, so no paste can
 /// make one long.
@@ -681,9 +616,9 @@ fn route_domain_split(text: &str) -> Option<(usize, usize)> {
 
 /// A word's segments: `/Common/` left off, and `ADDR:PORT` as two. An address in a route domain
 /// (`10.1.20.11%2`) is the address (with its `/LEN`, if any), then `%` and the route domain's
-/// name, then any port (#445); route domain 0 is the default table, so `%0` adds nothing
+/// id as written, then any port (#445); route domain 0 is the default table, so `%0` adds nothing
 /// ("The BIG-IP system includes a default route domain with an ID of 0", the same page).
-fn segs_of(w: &Word, rds: &RouteDomains) -> Vec<Seg> {
+fn segs_of(w: &Word) -> Vec<Seg> {
     if w.quoted {
         return vec![(w.text.clone(), bare(w.span))];
     }
@@ -714,7 +649,7 @@ fn segs_of(w: &Word, rds: &RouteDomains) -> Vec<Seg> {
         }
         if id.bytes().any(|b| b != b'0') {
             out.push(piece(pct, pct + 1));
-            out.push((rds.name(id), bare(at_span(pct + 1, id_end))));
+            out.push(piece(pct + 1, id_end));
         }
         if text.get(id_end..).is_some_and(|p| p.starts_with(':')) {
             out.push(piece(id_end + 1, text.len()));
@@ -730,17 +665,11 @@ fn segs_of(w: &Word, rds: &RouteDomains) -> Vec<Seg> {
 /// A run's segments, and whether its last is a value to destroy ([`cut_at`]): the words before
 /// it, then the rest of the run from its first byte as one segment, quotes and all. A cut inside
 /// a quoted word keeps what comes before it there as a segment of its own.
-fn run_segs(
-    capture: &str,
-    ctx: &[Seg],
-    run: &[Word],
-    place: Place,
-    rds: &RouteDomains,
-) -> (Vec<Seg>, bool) {
+fn run_segs(capture: &str, ctx: &[Seg], run: &[Word], place: Place) -> (Vec<Seg>, bool) {
     let found = cut_at(capture, ctx, run, place)
         .and_then(|(from, byte)| Some((from, byte, run.get(from)?, run.last()?)));
     let Some((from, byte, first, last)) = found else {
-        return (run.iter().flat_map(|w| segs_of(w, rds)).collect(), false);
+        return (run.iter().flat_map(segs_of).collect(), false);
     };
     // A quoted word's span is what is inside its quotes; take the closing quote too.
     let closes = last.quoted && capture.as_bytes().get(last.span.end as usize) == Some(&b'"');
@@ -748,11 +677,7 @@ fn run_segs(
         start: byte,
         end: last.span.end + u32::from(closes),
     };
-    let mut path: Vec<Seg> = run
-        .iter()
-        .take(from)
-        .flat_map(|w| segs_of(w, rds))
-        .collect();
+    let mut path: Vec<Seg> = run.iter().take(from).flat_map(segs_of).collect();
     if byte > first.span.start {
         let head = ByteSpan {
             start: first.span.start,
@@ -845,6 +770,10 @@ fn scan(quoted: bool, text: &str) -> Scan {
 /// rules, conditions and values), so 32 leaves room for deeper real ones, which no real config
 /// shared with this project could confirm: past it, a block fails closed, not open.
 const MAX_BLOCK_DEPTH: usize = 32;
+
+/// The longest word the allowlist keeps (#539's check: a 100,000-character name). BIG-IP's own
+/// limit on an object name was not established; 255 bytes is the cap the check asked for.
+const MAX_NAME: usize = 255;
 
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
@@ -1006,6 +935,45 @@ fn allowlist(
         if !members {
             continue;
         }
+        // #539's check: a route domain's id, and the id after an address's `%`, only as a
+        // number; and a `%` only joined to its address (`10.1.20.2%2/24`), never a word apart.
+        let tok = |name: &str| {
+            entry
+                .capture_pos(name)
+                .and_then(|pos| stmt.tokens.get(pos))
+                .map(|t| (t.span, frame::slice(capture, t.span)))
+        };
+        let numbered = ["$id", "$rd", "id", "rd"]
+            .iter()
+            .all(|n| tok(n).is_none_or(|(_, t)| t.parse::<u16>().is_ok()));
+        if !numbered {
+            continue;
+        }
+        let pct = entry
+            .path
+            .iter()
+            .position(|seg| matches!(seg, crate::dict::PathSeg::Literal(l) if l == "%"));
+        if let Some(at) = pct {
+            let span = |i: usize| stmt.tokens.get(i).map(|t| t.span);
+            let joined = match (at.checked_sub(1).and_then(span), span(at), span(at + 1)) {
+                (Some(a), Some(p), Some(r)) => {
+                    let from = a.start.min(p.start).min(r.start);
+                    let to = a.end.max(p.end).max(r.end);
+                    !frame::slice(
+                        capture,
+                        ByteSpan {
+                            start: from,
+                            end: to,
+                        },
+                    )
+                    .contains(char::is_whitespace)
+                }
+                _ => false,
+            };
+            if !joined {
+                continue;
+            }
+        }
         // Nor a quoted word, nor one that runs over a line break: a quoted word is free text, and
         // one whose quote does not close where it opened holds text the checks never see whole.
         // An object whose name is quoted is lost whole by this (#524's ninth round).
@@ -1013,6 +981,7 @@ fn allowlist(
         let whole = stmt.tokens.iter().take(m.consumed).all(|t| {
             let text = frame::slice(capture, t.span);
             t.kind != crate::lex::TokenKind::Quoted
+                && text.len() <= MAX_NAME
                 && !text.contains(['\n', '\r', '"'])
                 && !quote_at(t.span.end)
                 && !t.span.start.checked_sub(1).is_some_and(quote_at)
@@ -1057,6 +1026,38 @@ fn allowlist(
         }
         keep.insert(at);
     }
+    // A `%ID` is kept only when a kept `net route-domain NAME { id ID }` defines that id: the
+    // instance then has the block's name, and no word from anywhere else names a table.
+    let entry_of = |at: &usize| {
+        matches
+            .get(*at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+    };
+    let token_of = |at: &usize, name: &str| {
+        let entry = entry_of(at)?;
+        let pos = entry.capture_pos(name)?;
+        out.stmts
+            .get(*at)
+            .and_then(|st| st.tokens.get(pos))
+            .map(|t| frame::slice(capture, t.span).to_owned())
+    };
+    let defined: BTreeSet<String> = keep
+        .iter()
+        .filter(|at| entry_of(at).is_some_and(|e| e.id == "bigip/route-domain.id"))
+        .filter_map(|at| token_of(at, "$id").or_else(|| token_of(at, "id")))
+        .collect();
+    keep.retain(|at| {
+        let in_domain = entry_of(at).is_some_and(|e| {
+            e.path
+                .iter()
+                .any(|seg| matches!(seg, crate::dict::PathSeg::Literal(l) if l == "%"))
+        });
+        !in_domain
+            || token_of(at, "$rd")
+                .or_else(|| token_of(at, "rd"))
+                .is_some_and(|id| defined.contains(&id))
+    });
     // Bound together, a statement that asserts what an earlier one already did with another value
     // (a second `hostname`, a second `tag`) is diagnosed, and the first value stands: the later
     // one is not kept, since nothing of the design reads it (#524's ninth round).
@@ -1300,7 +1301,6 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let framed = frame::frame(paste)?;
     let mut capture = framed.capture;
     let lines = logical_lines(&capture);
-    let rds = RouteDomains::of(&capture, &lines);
 
     let mut out = Out {
         tree: StmtTree {
@@ -1709,7 +1709,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             }
             let ctx: Vec<Seg> = blocks.last().map(|b| b.ctx.clone()).unwrap_or_default();
             if w.text.starts_with('{') {
-                let (segs, secret) = run_segs(&capture, &ctx, &run, Place::Opener, &rds);
+                let (segs, secret) = run_segs(&capture, &ctx, &run, Place::Opener);
                 line_secret |= secret;
                 let script = is_script(&run);
                 // A block deeper than any tmsh prints is read whole and destroyed (fail closed):
@@ -1780,13 +1780,13 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                     } else {
                         Place::Property
                     };
-                    let (segs, secret) = run_segs(&capture, &ctx, &run, place, &rds);
+                    let (segs, secret) = run_segs(&capture, &ctx, &run, place);
                     line_secret |= secret;
                     if inline && !secret {
                         // `vlans { external internal }`: one statement per word.
                         for (pos, item) in run.iter().enumerate() {
                             let mut path = ctx.clone();
-                            path.extend(segs_of(item, &rds));
+                            path.extend(segs_of(item));
                             out.push(&path, line.ordinal, span, false, pos as u32);
                         }
                     } else {
@@ -1812,7 +1812,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         if !run.is_empty() && !destroyed_block {
             // A property: `destination 203.0.113.10:443`, `encrypted-password $6$…`.
             let mut path: Vec<Seg> = blocks.last().map(|b| b.ctx.clone()).unwrap_or_default();
-            let (segs, secret) = run_segs(&capture, &path, &run, Place::Property, &rds);
+            let (segs, secret) = run_segs(&capture, &path, &run, Place::Property);
             path.extend(segs);
             out.push(&path, line.ordinal, span, secret, 0);
             if secret {

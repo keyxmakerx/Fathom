@@ -371,6 +371,40 @@ fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
                 format!("{head}\n{body}\n{desc}\n}}\n")
             };
         }
+        // #539's check: route domains, with the secret as an id, after a `%` (spaced or joined),
+        // as the name a script's or a description's route-domain line gives, and quoted.
+        if rng.chance(2) {
+            let id = 1 + n;
+            let block = format!("net route-domain /Common/rd{id} {{\n    id {id}\n}}\n");
+            let self_ip = format!(
+                "net self /Common/s{n} {{\n    address 10.2.{n}.2%{id}/24\n    vlan /Common/v{n}\n}}\n"
+            );
+            allowed.extend(block.split_whitespace().map(str::to_owned));
+            allowed.extend(self_ip.split_whitespace().map(str::to_owned));
+            let planted = match rng.below(7) {
+                0 => format!("net route-domain /Common/rdx{n} {{\n    id {s}\n}}\n"),
+                1 => format!("net self /Common/t{n} {{\n    address 10.3.{n}.2/24 % {s}\n}}\n"),
+                2 => format!("net route /Common/r{n} {{\n    gw 10.3.{n}.1 % {s}\n    network 0.0.0.0%{s}/0\n}}\n"),
+                3 => format!("net self /Common/t{n} {{\n    address 10.3.{n}.2%{s}/24\n}}\n"),
+                4 => format!("ltm rule /Common/r{n} {{\nwhen HTTP_REQUEST {{\nnet route-domain {s} {{\n    id {id}\n}}\n}}\n}}\n"),
+                5 => format!("net vlan /Common/w{n} {{\n    description \"net route-domain {s} {{\n    id {id}\n}}\"\n    tag {id}\n}}\n"),
+                _ => format!("net route-domain \"/Common/{s}\" {{\n    id {id}\n}}\n"),
+            };
+            // The planted object's own name is one the reader reads: only the secret may not stay.
+            let head = planted.lines().next().unwrap_or_default();
+            // And the description case's VLAN tag.
+            allowed.extend(["tag".to_owned(), id.to_string()]);
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|w| !w.contains(s))
+                    .map(str::to_owned),
+            );
+            return match rng.below(3) {
+                0 => format!("{planted}{block}{self_ip}"),
+                1 => format!("{block}{planted}{self_ip}"),
+                _ => format!("{block}{self_ip}{planted}"),
+            };
+        }
         if rng.chance(5) {
             let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
             allowed.extend(t.split_whitespace().map(str::to_owned));

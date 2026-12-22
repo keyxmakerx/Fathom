@@ -61,7 +61,7 @@ reader does not take.
 | `ltm virtual V { destination A:PORT ip-protocol tcp pool P source-address-translation { type automap } }` | a virtual server: address, port, protocol, enabled, source translation, its pool (`UsesPool`) |
 | `source-address-translation { type snat pool S }`, `ltm snatpool S` | source translation `snat_pool` and `SnatFrom` to a NAT pool named S |
 | `net route-domain R { id 2 }` (#445) | a routing instance named R, as an EOS VRF; route domain 0 is the default table |
-| `net self S { address 10.1.20.2%2/24 }`, `net route T { gw 10.1.20.1%2 network 0.0.0.0%2/0 }` | the self IP's unit, and the route, in route domain 2's table (named by its block, or `2` when the paste has none); `%0` is the default table |
+| `net self S { address 10.1.20.2%2/24 }`, `net route T { gw 10.1.20.1%2 network 0.0.0.0%2/0 }` | the self IP's unit, and the route, in route domain 2's table, named by its block; `%0` is the default table |
 
 The F5-3 trace runs on what this reads: a trace to a pasted virtual address lists each member of its
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
@@ -119,7 +119,10 @@ line to judge).
   another table's); a route domain's `parent`, `strict`, `vlans` and `routing-protocol` (the trace
   never falls back to a parent's table); an IPv6 address with `%` (F5's pages give `A.B.C.D%ID`
   only, and an IPv6 `%` is also a zone); a partition's default route domain other than 0 (only
-  `/Common` is read, and its default is 0).
+  `/Common` is read, and its default is 0). Since #539's check (2026-12-22): an address whose
+  `%ID` no kept `net route-domain` block defines, a `%` standing apart from its address
+  (`10.1.20.2/24 % 2`), and an `id` or `%ID` that is not a number are destroyed; a route
+  domain's instance is keyed by its id and named only by its block.
 - **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
 - **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
   name, not as an aggregate of its links.
