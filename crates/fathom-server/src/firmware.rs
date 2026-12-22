@@ -3031,6 +3031,17 @@ async fn retire_handler(
         return Err(FirmwareError::NotStaged);
     }
     let computed = computed.ok_or(FirmwareError::NotStaged)?;
+    // Lock order (round 7 review): the image row (above), the grant rows in id order, then the chain.
+    let live: Vec<String> = tx
+        .query(
+            "SELECT id FROM firmware_ssh_grants \
+             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL ORDER BY id FOR UPDATE",
+            &[&ctx.tenant().to_string(), &image.to_string()],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
 
     let tenant_key = keys::tenant_key(&tx, &state.ring, &ctx).await?;
     let metadata = retired_metadata(
@@ -3062,17 +3073,8 @@ async fn retire_handler(
     }
     // A retired image serves nothing, by any door: its SCP/SFTP grants end with it. As for Done, each spool file
     // is renamed away here and only the grants that went are marked ended; one that will not go stays live and
-    // listed ("still ending") and the retire goes ahead (the https door is shut by the state above).
-    let live: Vec<String> = tx
-        .query(
-            "SELECT id FROM firmware_ssh_grants \
-             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL FOR UPDATE",
-            &[&ctx.tenant().to_string(), &image.to_string()],
-        )
-        .await?
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
+    // listed ("still ending") and the retire goes ahead (the https door is shut by the state above). The grants
+    // were locked above, before the chain entry (lock order: image, grants in id order, chain).
     let ending = match state.store.ssh_fetch() {
         Some(cfg) => ssh::Ending::begin(&cfg.spool, &live),
         None => ssh::Ending {

@@ -151,9 +151,11 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
     if (win) {
       if (method === 'GET') return reply(route, 200, { windows: state.windows });
       const sent = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
-      if (win[2]) {
+      if (win[2] || win[1] === 'close') {
         state.windows = state.windows.filter((w) => w.plan !== sent.plan);
-        return reply(route, 200, { closed: true, urls_voided: 0 });
+        // A grant whose file would not go: after Done it is still there, now "still ending".
+        for (const g of state.sshLive) g.ending = true;
+        return reply(route, 200, { closed: true, urls_voided: 0, ssh_still_ending: state.sshLive.length });
       }
       const opened = { window: fwId(91 + state.windows.length), plan: sent.plan, expires_at_unix: NOW + 86400 };
       state.windows = state.windows.filter((w) => w.plan !== sent.plan).concat(opened);
@@ -654,7 +656,7 @@ try {
     const saved = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
     check('[gate] the one-time link is never written to the design', saved.length > 0 && saved.every((b) => !b.includes('Zk3Jq9XvT2mP7sLw4NcR8tYb')), `${saved.length} saves`);
     // After Done (Record mode), a grant whose access would not end is still shown, with Try again (round 6 review).
-    server.sshLive = [{ grant: 'G'.repeat(26), image: 'I', sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: ['10.20.0.5/32'], expires_at_unix: NOW + 3600, issued_at_unix: NOW, ending: true }];
+    server.sshLive = [{ grant: 'G'.repeat(26), image: 'I', sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: ['10.20.0.5/32'], expires_at_unix: NOW + 3600, issued_at_unix: NOW }];
     // The plan is part-way through its steps: mark the rest done, and the panel goes to Record (the maintenance is done).
     for (let i = 0; i < 10 && (await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).count()) > 0; i++) {
       await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).first().click();
@@ -663,7 +665,18 @@ try {
     await settle(page, 900);
     check('[ssh] the panel is in Record mode', (await T(page, 'plans-panel').getAttribute('data-mode')) === 'record', String(await T(page, 'plans-panel').getAttribute('data-mode')));
     const endingList = T(page, 'plans-panel').locator('[data-testid=fw-ssh-live]');
-    check('[ssh] after Done, access that is still ending is still listed, with Try again', (await endingList.count()) === 1 && /still ending/i.test(await endingList.innerText()) && (await endingList.getByRole('button', { name: 'Try again' }).count()) === 1, (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
+    check('[ssh] in Record before Done, the access is live (End now), not ending', (await endingList.count()) === 1 && (await endingList.getByRole('button', { name: 'End now' }).count()) === 1 && !/still ending/i.test(await endingList.innerText()), (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
+    // Press Record: that is Done, and the window is closed. The list is read again after the close.
+    // Record wants the checks after the work answered and an outcome chosen.
+    const checkRows = T(page, 'plans-panel').locator('[data-testid=plans-check]');
+    for (let i = 0, n = await checkRows.count(); i < n; i++) {
+      await checkRows.nth(i).locator('.plans-chip').first().click();
+      await settle(page, 300);
+    }
+    await T(page, 'plans-panel').locator('.plans-chips').last().locator('.plans-chip').first().click();
+    await T(page, 'plans-panel').getByRole('button', { name: 'Record', exact: true }).click();
+    await settle(page, 1200);
+    check('[ssh] after Record (Done) the access that would not end shows as still ending, with Try again', (await endingList.count()) === 1 && /still ending/i.test(await endingList.innerText()) && (await endingList.getByRole('button', { name: 'Try again' }).count()) === 1, (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
     await endingList.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await shot(page, '14i-plan-ssh-still-ending');
     await page.emulateMedia({ colorScheme: 'dark' });

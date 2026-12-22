@@ -201,6 +201,17 @@ async fn close_window(
     {
         return Ok(None);
     }
+    // LOCK ORDER, everywhere (round 7 review: Done and End deadlocked): the window (or image) row, then the grant
+    // rows in id order, then the organisation's chain. Done takes the grants here, before it seals its entry.
+    let live: Vec<String> = tx
+        .query(
+            "SELECT id FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL ORDER BY id FOR UPDATE",
+            &[&window],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     let voided = tx
         .execute(
             "UPDATE firmware_fetch_tokens SET voided_at = now() \
@@ -240,15 +251,6 @@ async fn close_window(
     // the accounts and kills their sessions) and only the grants that went are marked ended. A file that will
     // not go leaves that grant live and listed ("still ending") and holds nothing else up: the https links are
     // voided above whatever happens here.
-    let live: Vec<String> = tx
-        .query(
-            "SELECT id FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL FOR UPDATE",
-            &[&window],
-        )
-        .await?
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
     let part = match state.store.ssh_fetch() {
         Some(cfg) => super::ssh::Ending::begin(&cfg.spool, &live),
         None => super::ssh::Ending {

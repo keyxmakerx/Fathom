@@ -1103,6 +1103,24 @@ pub(super) async fn end_handler(
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
+    // LOCK ORDER, as in Done and retire (round 7 review: End and Done deadlocked, one of them left the window
+    // open): the window row first (shared: a Done running waits for this, or this waits for it), then the grant
+    // row, then the chain. The grant is looked at once without a lock only to learn which window to lock.
+    let window_of: Option<String> = tx
+        .query_opt(
+            "SELECT window_id FROM firmware_ssh_grants \
+             WHERE id = $1 AND organisation_id = $2 AND ended_at IS NULL",
+            &[&grant, &ctx.tenant().to_string()],
+        )
+        .await?
+        .map(|r| r.get(0));
+    if let Some(w) = &window_of {
+        tx.query_opt(
+            "SELECT id FROM firmware_windows WHERE id = $1 AND organisation_id = $2 FOR SHARE",
+            &[w, &ctx.tenant().to_string()],
+        )
+        .await?;
+    }
     let row = tx
         .query_opt(
             "SELECT window_id, image_id FROM firmware_ssh_grants \

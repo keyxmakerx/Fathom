@@ -5694,3 +5694,69 @@ async fn the_sweep_waits_for_a_done_that_is_running_and_never_restores_a_file_un
     assert!(!spool.join(format!("{grant}.grant")).exists());
     assert!(!spool.join(format!("{grant}.ending")).exists());
 }
+
+// ---- Round 8 (review of round 7, 2026-12-22) ----
+
+#[tokio::test]
+async fn done_and_end_pressed_together_never_deadlock_and_done_always_closes_the_window() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _first, _spool, _body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let su = support::superuser_client_on_test_database().await;
+    for round in 0..16 {
+        let window = a_window(addr, &estate.steward, org).await;
+        let body = format!("{{\"allowed_sources\":[\"10.0.0.5\"],\"window\":\"{window}\"}}\n");
+        let (status, answer) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &grant_path(org, &image),
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, "200");
+        let grant = json_str(&answer, "grant");
+        let design: String = su
+            .query_one(
+                "SELECT design_id FROM firmware_windows WHERE id = $1",
+                &[&window],
+            )
+            .await
+            .expect("the window")
+            .get(0);
+        let close = format!("{{\"design\":\"{design}\",\"plan\":\"maintenance-plan:{design}\"}}\n");
+        let end_path = format!("/organisations/{org}/firmware/ssh-grants/{grant}/end");
+        let close_path = format!("/organisations/{org}/firmware/windows/close");
+        let ((end_status, _), (done_status, done_body)) = tokio::join!(
+            call(addr, &estate.steward, "POST", &end_path, b""),
+            call(addr, &estate.steward, "POST", &close_path, close.as_bytes()),
+        );
+        assert_eq!(
+            done_status,
+            "200",
+            "round {round}: Done must not fail: {}",
+            String::from_utf8_lossy(&done_body)
+        );
+        assert_eq!(end_status, "200", "round {round}: End must not fail");
+        let open: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_windows WHERE id = $1 AND closed_at IS NULL",
+                &[&window],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(open, 0, "round {round}: Done left the window open");
+        let live: i64 = su
+            .query_one(
+                "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
+                &[&grant],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(live, 0, "round {round}: the grant is over either way");
+    }
+}

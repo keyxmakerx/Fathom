@@ -4,6 +4,11 @@
 # operator to compare at the device's first-connection prompt.
 set -eu
 . /usr/local/lib/fathom-ssh-lib.sh
+# First of all: is this the container compose.yaml describes? (lib.sh says what is checked and why.)
+if ! why=$(fathom_selfcheck); then
+  echo "fathom-ssh: refusing to start: $why" >&2
+  exit 1
+fi
 PORT=$(fathom_port "${FATHOM_SSH_FETCH_PORT:-}") || { echo 'FATHOM_SSH_FETCH_PORT must be a number from 1024 to 65535' >&2; exit 1; }
 key=/etc/ssh/hostkeys/ssh_host_ed25519_key
 if [[ ! -f $key ]]; then

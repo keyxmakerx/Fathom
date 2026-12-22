@@ -251,8 +251,10 @@ export function firmwareSectionFor(mode: PlanPanelMode): 'full' | 'ending-only' 
   return mode === 'plan' || mode === 'do' ? 'full' : 'ending-only';
 }
 
-export function FirmwareStillEnding({ plan }: { plan: Plan }) {
-  return <SshLiveList planId={plan.id} refreshKey={0} />;
+export function FirmwareStillEnding({ plan, refreshKey }: { plan: Plan; refreshKey: number }) {
+  // `refreshKey` moves when Done (or a call-off) has closed the window, so the list is read AGAIN after the close
+  // and shows what the close left: access "still ending" is not the "End now" the first read showed (round 7 review).
+  return <SshLiveList planId={plan.id} refreshKey={refreshKey} />;
 }
 
 export function FirmwarePlanExtras({ plan }: { plan: Plan }) {

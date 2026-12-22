@@ -548,7 +548,7 @@ export function PlanPanel({ controller, plan, besideChecks }: { controller: Plan
           {mode === 'do' && <DoMode controller={controller} plan={plan} />}
           {mode === 'record' && <RecordMode key={plan.stage} controller={controller} plan={plan} />}
           {mode === 'off' && <CalledOffMode controller={controller} plan={plan} />}
-          {firmwareSectionFor(mode) === 'full' ? <FirmwarePlanExtras plan={plan} /> : <FirmwareStillEnding plan={plan} />}
+          {firmwareSectionFor(mode) === 'full' ? <FirmwarePlanExtras plan={plan} /> : <FirmwareStillEnding plan={plan} refreshKey={controller.firmwareWindowTick} />}
         </UpgradeLinkScope>
         <WorkFields id={plan.id} />
       </div>

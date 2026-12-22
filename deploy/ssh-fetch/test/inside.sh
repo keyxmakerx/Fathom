@@ -407,6 +407,31 @@ fake=$W/fake; rm -rf "$fake"; mkdir -p "$fake"
 sed -e "s#/usr/local/bin/fathom-grants.sh#$fake/grants#g" -e "s#/usr/sbin/sshd#$fake/sshd#g" \
     -e "s#/usr/local/lib/fathom-ssh-lib.sh#$LIB#" -e "s#/etc/ssh/hostkeys#$fake/hk#g" "$ENTRY" >"$fake/entry"
 mkdir -p "$fake/hk"; ssh-keygen -q -t ed25519 -N '' -f "$fake/hk/ssh_host_ed25519_key"
+# What the container looks like from inside, as /proc shows it (the real files cannot be bent for a test, so the
+# entrypoint reads these two through FATHOM_PROC_STATUS and FATHOM_PROC_MOUNTINFO). The good ones are what compose.yaml
+# gives: the four capabilities (0x400e0), no_new_privs, and the declared named volumes.
+status_with() { # CapEff CapPrm CapBnd NoNewPrivs
+  printf 'Name:\tentry\nCapInh:\t0000000000000000\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t%s\nCapAmb:\t0000000000000000\nNoNewPrivs:\t%s\nSeccomp:\t2\n' "$2" "$1" "$3" "$4"
+}
+GOODCAP=00000000000400e0
+mounts_good() {
+  printf '%s\n' \
+    '1 0 8:1 / / rw,relatime - overlay overlay rw,lowerdir=x' \
+    '2 1 0:5 / /proc rw - proc proc rw' \
+    '3 1 0:6 / /dev rw - tmpfs tmpfs rw' \
+    '4 3 0:7 / /dev/pts rw - devpts devpts rw' \
+    '5 1 0:8 / /sys ro - sysfs sysfs ro' \
+    '6 5 0:9 / /sys/fs/cgroup ro - cgroup2 cgroup rw' \
+    '7 1 8:1 /var/lib/docker/containers/abc/hostname /etc/hostname rw - ext4 /dev/sda1 rw' \
+    '8 1 8:1 /var/lib/docker/containers/abc/hosts /etc/hosts rw - ext4 /dev/sda1 rw' \
+    '9 1 8:1 /var/lib/docker/containers/abc/resolv.conf /etc/resolv.conf rw - ext4 /dev/sda1 rw' \
+    '10 1 8:1 /var/lib/docker/volumes/fathom_ssh-spool/_data /spool ro - ext4 /dev/sda1 rw' \
+    '11 1 8:1 /var/lib/docker/volumes/fathom_ssh-info/_data /run/fathom-info rw - ext4 /dev/sda1 rw' \
+    '12 1 8:1 /var/lib/docker/volumes/fathom_ssh-hostkey/_data /etc/ssh/hostkeys rw - ext4 /dev/sda1 rw' \
+    '13 1 8:1 /var/lib/docker/volumes/fathom_firmware/_data /srv/images ro - ext4 /dev/sda1 rw'
+}
+status_with $GOODCAP $GOODCAP $GOODCAP 1 >"$fake/status.good"; mounts_good >"$fake/mountinfo.good"
+export FATHOM_PROC_STATUS=$fake/status.good FATHOM_PROC_MOUNTINFO=$fake/mountinfo.good
 entry_dies() { # which: helper | sshd
   if [[ $1 != custom ]]; then
   printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\necho $$ >%s/helper.pid\n%s\n' "$fake" "$([[ $1 == helper ]] && echo 'sleep 1; exit 3' || echo 'exec sleep 60')" >"$fake/grants"
@@ -424,6 +449,38 @@ entry_dies helper
 ((entry_rc == 1 && entry_left == 0)); check "when the grants helper dies the container exits non-zero and sshd goes with it (exit $entry_rc, left $entry_left)" "$?" "$(cat "$fake/entry.log")"
 entry_dies sshd
 ((entry_rc == 1 && entry_left == 0)); check "when sshd dies the container exits non-zero and the helper goes with it (exit $entry_rc, left $entry_left)" "$?" "$(cat "$fake/entry.log")"
+
+# The container looks at itself first and refuses to start when it is not what compose.yaml describes (review round 7).
+refuse_case() { # name, status file, mountinfo file, text the refusal must say
+  rm -f "$fake"/*.pid
+  FATHOM_PROC_STATUS=$2 FATHOM_PROC_MOUNTINFO=$3 FATHOM_HEARTBEAT_DIR=$fake/heart timeout 20 bash "$fake/entry" 2>"$fake/entry.log"; local rc=$?
+  [[ $rc == 1 && ! -e $fake/helper.pid && ! -e $fake/sshd.pid ]] && grep -q 'refusing to start' "$fake/entry.log" && grep -qF -- "$4" "$fake/entry.log"
+  check "refuses to start: $1 (exit $rc)" "$?" "$(cat "$fake/entry.log")"
+}
+ALLCAPS=ffffffffffffffff
+status_with $ALLCAPS $ALLCAPS $ALLCAPS 1 >"$fake/status.priv"
+refuse_case "a privileged container (every capability)" "$fake/status.priv" "$fake/mountinfo.good" "more privileged"
+status_with 00000000000400e4 $GOODCAP $GOODCAP 1 >"$fake/status.dac"   # + DAC_READ_SEARCH (2) in the effective set
+refuse_case "DAC_READ_SEARCH given back (effective set)" "$fake/status.dac" "$fake/mountinfo.good" "CapEff=00000000000400e4"
+status_with $GOODCAP $GOODCAP 00000000002400e0 1 >"$fake/status.bnd"   # + SYS_ADMIN (21) in the bounding set
+refuse_case "SYS_ADMIN left in the bounding set" "$fake/status.bnd" "$fake/mountinfo.good" "CapBnd="
+status_with $GOODCAP $GOODCAP $GOODCAP 0 >"$fake/status.nnp"
+refuse_case "no_new_privs off" "$fake/status.nnp" "$fake/mountinfo.good" "no_new_privs"
+sed 's#/var/lib/docker/volumes/fathom_ssh-spool/_data /spool#/ /spool#' "$fake/mountinfo.good" >"$fake/mountinfo.hostroot"
+refuse_case "the host's / mounted at /spool" "$fake/status.good" "$fake/mountinfo.hostroot" "/spool is not the volume fathom_ssh-spool"
+sed 's#fathom_ssh-info/_data /run/fathom-info#fathom_keys/_data /run/fathom-info#' "$fake/mountinfo.good" >"$fake/mountinfo.keys"
+refuse_case "the keys volume mounted as ssh-info" "$fake/status.good" "$fake/mountinfo.keys" "fathom_keys"
+sed 's#fathom_firmware/_data /srv/images#fathom_firmware/_data /srv/images#; $a 20 1 8:1 /etc /host rw - ext4 /dev/sda1 rw' "$fake/mountinfo.good" >"$fake/mountinfo.extra"
+refuse_case "an undeclared mount at /host" "$fake/status.good" "$fake/mountinfo.extra" "undeclared mount at /host"
+sed '/ \/srv\/images /d' "$fake/mountinfo.good" >"$fake/mountinfo.missing"
+refuse_case "a declared volume missing" "$fake/status.good" "$fake/mountinfo.missing" "not mounted"
+sed 's#fathom_ssh-spool/_data /spool#fathom_firmware/_data /spool#' "$fake/mountinfo.good" >"$fake/mountinfo.swap"
+refuse_case "the firmware volume mounted as the spool" "$fake/status.good" "$fake/mountinfo.swap" "fathom_firmware"
+# The mask is right for the real thing: in the CI container (the four capabilities, no_new_privs from the gate's
+# `docker run`) the real /proc/self/status passes; on a host it is not run.
+if [[ -z ${FATHOM_TEST_HOST:-} ]]; then
+  ( . "$LIB"; FATHOM_PROC_MOUNTINFO=$fake/mountinfo.good fathom_selfcheck ) >"$fake/real.out" 2>&1; check "the real capabilities of this container pass the self-check (exactly the four)" "$?" "$(cat "$fake/real.out"; grep -E '^(Cap|NoNew)' /proc/self/status)"
+fi
 
 # ---- 6f. round 3: size and space, ends that never wait on a copy, a heartbeat, a first-seen expiry ----------
 echo "# round 3"
@@ -486,6 +543,12 @@ t0=$SECONDS; rm -f "$W/spool/$DONE_ID.grant"
 for i in $(seq 1 40); do getent passwd "$DONE_U" >/dev/null || break; sleep 0.25; done
 took=$((SECONDS - t0))
 getent passwd "$DONE_U" >/dev/null; check "Done ends a grant while a large image copy is running" "$((! $?))"
+# THE BOUND, and why it is 10 s and not 5 (round 7 review item 4): what proves "an end never waits on a copy" is the
+# NEXT check below, that the 3 GB copy was STILL RUNNING when the end took effect: a helper that waited for the copy
+# could not pass it, at any speed. The time is only a guard against a gross slowdown. Measured on CI runners, with
+# the same helper: 6 s (eac8cb37), 5 s (2d8d014f), 7 s (91524f02), against 0 s on a quiet machine: the runner is
+# shared and the copy is writing 3 GB to its disk while this runs, so 5 s fails on a loaded runner with no fault in
+# the helper. Waiting for the copy to finish takes minutes, so 10 s still fails that.
 ((took <= 10)); check "within 10 s, the copy of a 3 GB image still running (took ${took}s; a runner under load needs a few seconds, a wait for the copy needs minutes)" "$?"
 [[ ! -e $W/store/$BIG3_SHA.img ]]; check "and the copy was still running when it ended" "$?"
 for i in $(seq 1 30); do getent passwd "$EXP_U" >/dev/null || break; sleep 0.5; done

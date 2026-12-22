@@ -26,3 +26,63 @@ fathom_annotate_line() {
     printf 'fathom-ssh: result=%s user=%s protocol=%s source=%s\n' "$result" "$user" "$proto" "$source"
   fi
 }
+
+# ---- What this container actually is (review round 7, director's direction) --------------------------------
+# Compose can be bent in ways no text check of its files foresees, so the container looks at itself and refuses
+# to start unless it is what compose.yaml says it is. Three checks, each from /proc (the paths can be pointed
+# elsewhere by the test only through these two variables, which compose.yaml does not let anyone set):
+#   1. Capabilities: the effective, permitted and bounding sets hold nothing but KILL (5), SETGID (6),
+#      SETUID (7) and SYS_CHROOT (18). A privileged container holds them all.
+#   2. no_new_privs is on (compose: security_opt no-new-privileges:true).
+#   3. Mounts: every mount point is the container's own root, /proc, /sys, /dev (pts, shm, mqueue, console) or
+#      Docker's own /etc/hosts, hostname and resolv.conf, or one of the four declared volumes, and each declared
+#      volume is the named volume of that name (never the host's `/`, never another volume such as the keys).
+# Sources (read 2026-12-22): proc_pid_status(5), man-pages 6.20 (2026-02-08): "CapInh, CapPrm, CapEff: Masks
+# (expressed in hexadecimal) of capabilities enabled in inheritable, permitted, and effective sets", "CapBnd:
+# Capability bounding set", "NoNewPrivs: Value of the no_new_privs bit (since Linux 4.10)"; proc_pid_mountinfo(5),
+# man-pages 6.20: fields "mount ID, parent ID, major:minor, root, mount point, mount options, optional fields,
+# separator, filesystem type, mount source, super options"; capabilities(7), man-pages 6.20 (2026-09-17), for what
+# the four do; the numbers KILL 5, SETGID 6, SETUID 7, SYS_CHROOT 18 (and DAC_READ_SEARCH 2, SYS_ADMIN 21) are
+# the #defines in the kernel's include/uapi/linux/capability.h (read 2026-12-22); Docker's docs, "Volumes"
+# (docs.docker.com/engine/storage/volumes, read 2026-12-22): a named volume's data is at
+# /var/lib/docker/volumes/<name>/_data, which is what the `root` field of its mountinfo line shows. compose.yaml
+# names the volumes fathom_<name>. A runtime that lays its mounts out differently (rootless, Podman) is refused
+# until its paths are added here: failing closed is the point.
+FATHOM_CAP_MASK=$(((1 << 5) | (1 << 6) | (1 << 7) | (1 << 18)))
+
+# Why this container is not the one compose.yaml describes, on stdout; non-zero if it is not.
+fathom_selfcheck() {
+  local status=${FATHOM_PROC_STATUS:-/proc/self/status} mounts=${FATHOM_PROC_MOUNTINFO:-/proc/self/mountinfo}
+  local field hex nnp root mp mp_seen declared why
+  for field in CapEff CapPrm CapBnd; do
+    hex=$(awk -v f="$field:" '$1 == f {print $2}' "$status" 2>/dev/null)
+    [[ $hex =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo "cannot read $field from $status"; return 1; }
+    if (((16#$hex) & ~FATHOM_CAP_MASK)); then
+      echo "the container holds capabilities beyond SETUID, SETGID, SYS_CHROOT and KILL ($field=$hex): it is more privileged than compose.yaml says"
+      return 1
+    fi
+  done
+  nnp=$(awk '$1 == "NoNewPrivs:" {print $2}' "$status" 2>/dev/null)
+  [[ $nnp == 1 ]] || { echo "no_new_privs is not set (NoNewPrivs=${nnp:-unreadable}): compose.yaml asks for no-new-privileges"; return 1; }
+  declared=" /spool:ssh-spool /run/fathom-info:ssh-info /etc/ssh/hostkeys:ssh-hostkey /srv/images:firmware "
+  mp_seen=" "
+  [[ -r $mounts ]] || { echo "cannot read $mounts"; return 1; }
+  while read -r root mp; do
+    # The kernel escapes a space, tab, newline or backslash in a path as \040 \011 \012 \134.
+    case $mp in *\\*) echo "a mount point with an escape in it: $mp"; return 1 ;; esac
+    case $mp in
+      / | /proc | /proc/* | /sys | /sys/* | /dev | /dev/pts | /dev/shm | /dev/mqueue | /dev/console | /etc/hosts | /etc/hostname | /etc/resolv.conf) ;;
+      /spool | /run/fathom-info | /etc/ssh/hostkeys | /srv/images)
+        why=${declared#* "$mp":}
+        why=${why%% *}
+        # The named volume, by its name: `/var/lib/docker/volumes/fathom_<name>/_data`, whatever is above `volumes`.
+        [[ $root =~ /volumes/fathom_${why}/_data$ ]] || { echo "$mp is not the volume fathom_$why (its source is $root): a host path or another volume was mounted there"; return 1; }
+        mp_seen="$mp_seen$mp " ;;
+      *) echo "an undeclared mount at $mp (source $root)"; return 1 ;;
+    esac
+  done < <(awk '{print $4, $5}' "$mounts")
+  for mp in /spool /run/fathom-info /etc/ssh/hostkeys /srv/images; do
+    [[ $mp_seen == *" $mp "* ]] || { echo "the declared volume at $mp is not mounted"; return 1; }
+  done
+  return 0
+}

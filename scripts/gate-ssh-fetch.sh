@@ -73,76 +73,17 @@ if [ -f compose.yaml ]; then
   [ "$envkeys" = "FATHOM_SSH_FETCH_PORT FATHOM_SSH_FETCH_STORE_MAX_GIB " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT and FATHOM_SSH_FETCH_STORE_MAX_GIB: $envkeys"
 fi
 
-# No interpolation where it can build a mount or a privilege (review round 7): `${VAR:+/}` in a volume is "/" once
-# the variable is set, and the rendered check below sees only what the gate's own environment renders. So in the
-# SOURCE of every compose file at the repo root, the ssh-fetch service's volumes, cap_add, group_add, security_opt,
-# privileged, network_mode, pid, ipc, devices, build and image fields, and the whole top-level `volumes:`
-# section, hold no `${`. The one allowed line is the image's own tag and digest. Needs python3 (CI has it).
-if command -v python3 >/dev/null 2>&1; then
-  for f in compose.yaml compose.yml compose.override.yaml compose.override.yml docker-compose.yaml docker-compose.yml docker-compose.override.yaml docker-compose.override.yml; do
-    [ -f "$f" ] || continue
-    python3 -I - "$f" <<'PYEOF' || fail=1
-import re, sys
-name = sys.argv[1]
-text = open(name, encoding="utf-8").read().splitlines()
-SENSITIVE = {"volumes", "cap_add", "cap_drop", "group_add", "security_opt", "privileged", "network_mode", "pid", "ipc",
-             "devices", "build", "image", "userns_mode", "profiles", "sysctls", "cgroup", "cgroup_parent", "tmpfs"}
-ALLOWED_IMAGE = "    image: ghcr.io/keyxmakerx/fathom-ssh-fetch:${FATHOM_TAG:-latest}${FATHOM_SSH_FETCH_DIGEST:+@${FATHOM_SSH_FETCH_DIGEST}}"
-bad = []
-section = None      # the top-level key we are in
-service = None      # the service we are in
-key = None          # the service key we are in
-for n, raw in enumerate(text, 1):
-    line = raw.rstrip()
-    if not line.strip() or line.lstrip().startswith("#"):
-        continue
-    indent = len(line) - len(line.lstrip(" "))
-    if indent == 0:
-        section = line.split(":")[0].strip()
-        service = key = None
-        if section == "volumes" and "${" in line:
-            bad.append("%s:%d: interpolation in the top-level volumes" % (name, n))
-        continue
-    if section == "volumes":
-        if "${" in line:
-            bad.append("%s:%d: interpolation in the top-level volumes: %s" % (name, n, line.strip()))
-        continue
-    if section != "services":
-        continue
-    if indent == 2:
-        service = line.strip().split(":")[0].strip("\"'")
-        key = None
-        if service == "ssh-fetch" and line.strip() != "ssh-fetch:":
-            bad.append("%s:%d: the ssh-fetch service must start on its own line (no flow style)" % (name, n))
-        continue
-    if service != "ssh-fetch":
-        continue
-    if indent == 4:
-        m = re.match(r"\s*[\"']?([A-Za-z_<][A-Za-z0-9_<-]*)[\"']?\s*:", line)
-        key = m.group(1) if m else "?"
-        if key == "<<":
-            bad.append("%s:%d: a merge key in the ssh-fetch service" % (name, n))
-    if (key in SENSITIVE or key == "?") and "${" in line and line != ALLOWED_IMAGE:
-        bad.append("%s:%d: interpolation in ssh-fetch %s: %s" % (name, n, key, line.strip()))
-for b in bad:
-    print("FAIL: " + b, file=sys.stderr)
-sys.exit(1 if bad else 0)
-PYEOF
-  done
-fi
-
-# THE check (review rounds 4 and 6): ask Compose what it would actually run, as JSON, and hold that to an allowlist.
-# Quoting, spacing, anchors, blank lines and merge keys cannot hide anything from Compose's own parse, and what is
-# not on the list fails. The text checks above stay as a second, cruder line. It reads the WHOLE merged project from
-# the repo root (no `-f`, so compose.override.yaml and anything it includes are part of it, and every profile is
-# on): every service, the top-level volumes, and the ssh-fetch image and build context. Needs `docker compose` and
-# python3; without them it is skipped with a note, except in CI (CI set), where that is a failure.
-if [ -f compose.yaml ]; then
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    json=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid docker compose --profile '*' config --format json 2>/dev/null) \
-      || bad "docker compose could not read the project (compose.yaml and any override)"
-    if [ -n "$json" ]; then
-      printf '%s' "$json" | python3 -I -c '
+# THE check (review rounds 4 to 8): ask Compose what it would actually run, as JSON, and hold that to an allowlist. No text
+# rule can keep up with YAML (indentation, escapes, anchors, `extends`, flow style all got past one), so none is kept
+# beyond the crude ones above: what counts is what Compose RENDERS. The whole merged project is read from the repo
+# root (no `-f`, so compose.override.yaml and anything it includes are part of it, every profile on), and it is
+# rendered MANY times: with every variable unset, with every variable set to a sentinel, and with each variable
+# set alone, because `${VAR:+/}` is harmless until the variable is set. The variable names come from Compose itself
+# (`config --variables`), which reads every spelling of an interpolation. Every render must pass the same
+# allowlist. The runtime check in the add-on's entrypoint (deploy/ssh-fetch/entrypoint.sh) is the other half: it
+# looks at what the container actually got. Needs `docker compose` and python3; without them this is skipped with
+# a note, except in CI (CI set), where that is a failure.
+CHECK_PY=$(cat <<'PYEOF'
 import json, os, sys
 project = json.load(sys.stdin)
 bad = []
@@ -216,16 +157,45 @@ else:
     if vols != good:
         bad.append("ssh-fetch volumes are %r, not the four it is cleared for" % (vols,))
 for m in bad:
-    print("FAIL: compose (from `docker compose config`): " + m, file=sys.stderr)
+    print("FAIL: compose (rendered with %s): %s" % (sys.argv[1], m), file=sys.stderr)
 sys.exit(1 if bad else 0)
-' || fail=1
-    fi
+PYEOF
+)
+# One render, checked. Returns 2 when Compose could not render at all (a sentinel it does not accept, say), so
+# the caller can try another sentinel; a render that fails the allowlist sets `fail`.
+render() { # label, then NAME=value pairs
+  label=$1; shift
+  json=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR "$@" docker compose --profile '*' config --format json 2>/dev/null) || return 2
+  printf '%s' "$json" | python3 -I -c "$CHECK_PY" "$label" || fail=1
+  return 0
+}
+if [ -f compose.yaml ]; then
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    base="FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid"
+    names=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR $base docker compose --profile '*' config --variables --format json 2>/dev/null \
+      | python3 -I -c 'import json, sys; print(" ".join(sorted(k for k in json.load(sys.stdin) if k.startswith("FATHOM_") and k != "FATHOM_OPERATOR_NOTICE_ADDRESS")))') \
+      || { bad "docker compose could not list the project's variables"; names=; }
+    render "every FATHOM_ variable unset" "$base" || bad "docker compose could not render the project with every variable unset"
+    # Each variable alone, with the first sentinel Compose accepts (an address, a number, a word): a harmless
+    # `${VAR:+/}` becomes "/" only when VAR is set, and this sets it.
+    all=$base
+    for n in $names; do
+      used=
+      for sv in 127.0.0.1 1 x; do
+        rc=0; render "only $n set (to $sv)" "$base" "$n=$sv" || rc=$?
+        if [ "$rc" -ne 2 ]; then used=$sv; break; fi
+      done
+      if [ -z "$used" ]; then bad "docker compose renders the project with no sentinel for $n set"; else all="$all $n=$used"; fi
+    done
+    # shellcheck disable=SC2086
+    render "every FATHOM_ variable set" $all || bad "docker compose could not render the project with every variable set"
   elif [ -n "${CI:-}" ]; then
     bad "CI needs docker compose and python3 for the compose allowlist check"
   else
     echo "note: docker compose or python3 not found; the compose allowlist check was skipped (CI runs it)" >&2
   fi
 fi
+
 
 # One FROM, and it is the Debian base: a second stage (an Alpine one, say) is not what is pinned above.
 [ "$(grep -c '^FROM ' "$D/Dockerfile")" = 1 ] || bad "Dockerfile has more than one FROM"
@@ -247,6 +217,6 @@ if [ "${1:-}" = "--build" ]; then
   got=$(docker run --rm --entrypoint dpkg-query fathom-ssh-fetch:ci -W -f '${Version}' openssh-server)
   [ "$got" = "$CLEARED_OPENSSH" ] || { echo "FAIL: the built image has openssh-server $got" >&2; exit 1; }
   # With exactly the capabilities compose.yaml gives the container, so a missing one fails here, not on a host.
-  docker run --rm --cap-drop ALL --group-add 42 --group-add 65532 --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
+  docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --group-add 42 --group-add 65532 --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
     -v "$PWD/$D/test:/t:ro" --entrypoint /bin/bash fathom-ssh-fetch:ci /t/inside.sh
 fi
