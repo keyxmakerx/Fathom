@@ -1209,3 +1209,85 @@ fn a_mid_word_quote_outside_a_stretch_holds_it_too() {
 /// What the heuristic for a quote opened on a line holding `\"` reads in clear: 150 of the
 /// 1,120 such pastes, read off the run at 0c18fea8's re-check fix (2026-12-21). It may only shrink.
 const RESIDUAL: usize = 150;
+
+/// #524's fifth security round (2026-12-21), each repro as the round wrote it: S is destroyed.
+#[test]
+fn the_fifth_rounds_repros_are_destroyed() {
+    let long = "x".repeat(90);
+    let cases: Vec<(String, &str)> = vec![
+        // 1. A secret line long enough to have wrapped, then a quoted value over lines.
+        (
+            format!("ltm monitor external /Common/m {{\n    user-defined URL \"{long}\"\n    user-defined TOKENS \"first\nSq7k\n\"\n}}\n"),
+            "Sq7k",
+        ),
+        (
+            format!("ltm monitor http /Common/m {{\n    password {long}\n    recv \"first\nSq7k\n\"\n}}\n"),
+            "Sq7k",
+        ),
+        // 2. A prompt inside a quoted value is not a prompt.
+        (
+            "ltm monitor external /Common/m {\n    description \"from (tmos)# list\"\n    args \"monitor Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "ltm data-group internal /Common/dg {\n    description \"root@(b)(tmos)# list\"\n    records {\n        k1 {\n            data Sq7k\n        }\n    }\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "ltm policy /Common/p {\n    description \"(tmos)# x\"\n    rules {\n        r1 {\n            conditions {\n                0 {\n                    tcl\n                    expression Sq7k\n                }\n            }\n        }\n    }\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        // 3. sys snmp's and sys syslog's include text is net-snmp's and syslog-ng's own config.
+        (
+            "sys snmp {\n    include \"com2sec notConfigUser default Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys snmp {\n    include \"createUser bob SHA Sq7k AES Sp2x\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys snmp {\n    include \"createUser bob SHA Sq7k AES Sp2x\"\n}\n".to_owned(),
+            "Sp2x",
+        ),
+        (
+            "sys snmp {\n    include \"view all included .1\nrocommunity Sq7k\n\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys syslog {\n    include \"destination d { network(\\\"10.0.0.1\\\" password('Sq7k')); };\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        // Lesser: a multi-line secret that closes with more after it on the line.
+        (
+            "ltm monitor http /Common/m {\n    password \"abc\n\" send \"Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "auth user ops {\n    password \"abc\n\"\n    description Sq7k-kept\n}\n".to_owned(),
+            "",
+        ),
+    ];
+    let mut kept = Vec::new();
+    for (at, (paste, secret)) in cases.iter().enumerate() {
+        let out = read(paste);
+        let text = out.capture.text();
+        if !secret.is_empty() && text.contains(secret) {
+            kept.push(format!(
+                "case {at}: `{secret}` survives\n{paste}\n---\n{text}"
+            ));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+
+    // What is not a secret still reads: a VLAN after a quoted "prompt", and after a long line.
+    let out = read("ltm monitor external /Common/m {\n    description \"from (tmos)# list\"\n}\nnet vlan /Common/v20 {\n    tag 20\n}\n");
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+    let out = read(&format!("ltm monitor http /Common/m {{\n    password {long}\n    recv \"first\nSq7k\n\"\n}}\nnet vlan /Common/v20 {{\n    tag 20\n}}\n"));
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        1,
+        "{}",
+        out.capture.text()
+    );
+}

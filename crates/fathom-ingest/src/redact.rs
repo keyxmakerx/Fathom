@@ -4761,10 +4761,25 @@ mod tests {
     /// after its own timings, not as a test of its own: run beside them, its seconds of work
     /// slowed theirs past their bound on CI.
     fn a_line_of_shell_openers_costs_its_length_in_every_check() {
-        let time = |check: fn(&str) -> bool, text: &str| {
+        let once = |check: fn(&str) -> bool, text: &str| {
             let started = std::time::Instant::now();
             let _ = check(text);
             started.elapsed()
+        };
+        // Read again, up to three times, keeping the fastest of each, only while the bound fails:
+        // on a machine running other tests, load that arrives during one run slowed it alone
+        // (the 2 MiB run once took 8.2 times the 512 KB one in the parallel suite, and 4.0 times
+        // alone), and the fastest run is the check's own cost. A square fails every time.
+        let time = |check: fn(&str) -> bool, short: &str, long: &str| {
+            let (mut a, mut b) = (once(check, short), once(check, long));
+            for _ in 1..3 {
+                if b < a * 8 {
+                    break;
+                }
+                a = a.min(once(check, short));
+                b = b.min(once(check, long));
+            }
+            (a, b)
         };
         let short = "PGPASSWORD=$( ".repeat(40_000 / 14);
         let long = "PGPASSWORD=$( ".repeat(160_000 / 14);
@@ -4773,7 +4788,7 @@ mod tests {
             ("bare", looks_like_credential_bare),
             ("after_gate", looks_like_credential_after_gate),
         ] {
-            let (a, b) = (time(check, &short), time(check, &long));
+            let (a, b) = time(check, &short, &long);
             assert!(
                 b < a * 8,
                 "{name}: 40 KB took {a:?} and 160 KB took {b:?}, more than linear"
@@ -4783,10 +4798,7 @@ mod tests {
         // byte scan runs shows its square: 512 KB and 2 MiB.
         let short = "PGPASSWORD=$( ".repeat(512 * 1024 / 14);
         let long = "PGPASSWORD=$( ".repeat(2 * 1024 * 1024 / 14);
-        let (a, b) = (
-            time(keyed_credential, &short),
-            time(keyed_credential, &long),
-        );
+        let (a, b) = time(keyed_credential, &short, &long);
         assert!(
             b < a * 8,
             "keyed: 512 KB took {a:?} and 2 MiB took {b:?}, more than linear"
@@ -4828,10 +4840,29 @@ mod tests {
         let mut lines: Vec<(&str, &str)> = units.iter().map(|u| (*u, "")).collect();
         lines.push(("://", "a@b"));
         lines.push(("a://", "@b"));
-        let time = |check: fn(&str) -> bool, text: &str| {
+        let once = |check: fn(&str) -> bool, text: &str| {
             let started = std::time::Instant::now();
             let _ = check(text);
             started.elapsed()
+        };
+        // Read again, up to three times, keeping the fastest of each, only while the bound fails:
+        // in the parallel suite, load that arrived during one 320 KB run slowed it alone (`x@`:
+        // 38 ms against 728 ms), and the fastest run is the check's own cost. A square fails
+        // every time.
+        let linear = |a: std::time::Duration, b: std::time::Duration| {
+            b < a * 16 + std::time::Duration::from_millis(100)
+                && b < std::time::Duration::from_secs(10)
+        };
+        let time = |check: fn(&str) -> bool, short: &str, long: &str| {
+            let (mut a, mut b) = (once(check, short), once(check, long));
+            for _ in 1..3 {
+                if linear(a, b) {
+                    break;
+                }
+                a = a.min(once(check, short));
+                b = b.min(once(check, long));
+            }
+            (a, b)
         };
         for (unit, tail) in lines {
             let (short, long) = (line(unit, 40_000, tail), line(unit, 320_000, tail));
@@ -4839,10 +4870,9 @@ mod tests {
                 ("prose", looks_like_credential as fn(&str) -> bool),
                 ("bare", looks_like_credential_bare),
             ] {
-                let (a, b) = (time(check, &short), time(check, &long));
+                let (a, b) = time(check, &short, &long);
                 assert!(
-                    b < a * 16 + std::time::Duration::from_millis(100)
-                        && b < std::time::Duration::from_secs(10),
+                    linear(a, b),
                     "{name}: `{unit}{tail}` over 40 KB took {a:?} and over 320 KB {b:?}"
                 );
             }

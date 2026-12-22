@@ -140,6 +140,13 @@ pub fn looks_like_bigip(paste: &[u8]) -> bool {
 /// (README-bigip.md, "Open").
 fn prompt_end(text: &str) -> Option<usize> {
     if let Some(at) = text.find("(tmos)#") {
+        // Inside a quoted value it is the value's text (`description "from (tmos)# list"`), not
+        // a prompt: a prompt clears the blocks around it, and the place rules with them
+        // (#524's fifth round). A prompt is printed before anything is typed, so no quote
+        // stands before it.
+        if text.get(..at).is_some_and(|before| before.contains('"')) {
+            return None;
+        }
         return Some(at + "(tmos)#".len());
     }
     if text.starts_with('[') {
@@ -318,7 +325,13 @@ fn value_from(ctx: &[Seg], run: &[Word], place: Place) -> Option<usize> {
     let named = run.iter().enumerate().find_map(|(at, w)| {
         let after = match w.text.as_str() {
             _ if w.quoted => return None,
-            "value" | "header-insert" => 1,
+            // `include` hands its text to the daemon behind the object unread: net-snmp's own
+            // config under `sys snmp` (`com2sec … COMMUNITY`, `createUser … PASSWORD`), syslog-ng's
+            // under `sys syslog`. "The system does not validate the commands issued using the
+            // include parameter" (tmsh reference 17.0.0, sys snmp and sys syslog, read 2026-12-21
+            // from the fetcher's stored copies of 2026-12-18 and 2026-12-19). Destroyed wherever
+            // it stands (#524's fifth round).
+            "value" | "header-insert" | "include" => 1,
             "user-defined" => 2,
             "args" if external => 1,
             "send" | "recv" | "recv-disable" if monitor => 1,
@@ -856,6 +869,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 for _ in delta..0 {
                     blocks.pop();
                 }
+                // A quote it leaves open runs on, and is read as a credential's, as the line
+                // was: a value over lines after a long secret line was read in clear from its
+                // second line (#524's fifth round).
+                if quote {
+                    in_quote = Some(true);
+                }
             }
             may_continue = wrappable(&capture, span);
             outcomes.push(unmapped());
@@ -888,6 +907,9 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // The words this line is read from: all of them, or what follows a prompt or the
         // close of a quoted value begun on an earlier line.
         let mut from_byte = span.start;
+        // A line that began inside a quoted value holds no prompt: a prompt is printed before
+        // anything is typed (#524's fifth round).
+        let began_quoted = in_quote.is_some();
         if let Some(secret) = in_quote {
             // A credential on a later line of a quoted value (a monitor's `send` over lines, a
             // description's `Basic YTpi`) makes the rest of the value a credential too.
@@ -913,12 +935,31 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                     let lead = raw_text.len() - text.len();
                     let end = span.start + (lead + at) as u32;
                     if secret {
-                        let head = ByteSpan {
-                            start: span.start + lead as u32,
-                            end,
-                        };
-                        let path = vec![(frame::slice(&capture, head).to_owned(), bare(head))];
-                        out.push(&path, line.ordinal, span, true, 0);
+                        // The line is destroyed whole: what the value ends with, and anything
+                        // after its close on the same line (`" send "S"`), which tmsh never
+                        // prints and which no reading can place (#524's fifth round). A value
+                        // closing on a lone `"` has nothing before it to destroy, and an empty
+                        // segment is no statement (frame.rs, invariant L).
+                        out.destroy(&capture, span, line.ordinal);
+                        // Its braces after the close still count (`" }`), quote-aware.
+                        let mut quote = false;
+                        let rest = text.get(at + 1..).unwrap_or_default();
+                        let delta = brace_delta_quoted(rest, &mut quote);
+                        if delta > 0 {
+                            // An object opened after it is read whole, as a long line's is.
+                            whole_depth = delta;
+                            whole_tcl = false;
+                            whole_quote = quote;
+                        } else {
+                            for _ in delta..0 {
+                                blocks.pop();
+                            }
+                            if quote {
+                                in_quote = Some(true);
+                            }
+                        }
+                        outcomes.push(unmapped());
+                        continue;
                     }
                     from_byte = end + 1;
                 }
@@ -929,7 +970,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(Outcome::new(LineOutcome::Header { columns: 0 }));
             continue;
         }
-        let prompt = prompt_end(&text);
+        let prompt = if began_quoted {
+            None
+        } else {
+            prompt_end(&text)
+        };
         if let Some(cut) = prompt {
             // Typed at a prompt: never config, but a credential typed there is destroyed.
             let lead = raw_text.len() - text.len();
