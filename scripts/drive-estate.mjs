@@ -356,16 +356,28 @@ try {
       }
     }
     // A pan is mouse events the browser works through in its own time, and a loaded runner is slow at it: the
-    // camera can still be moving a second or two after the drive let go (seen under load, 2026-12-21: 80 px
-    // further on between two reads, and the stop 6 of the 20 December run compared two different pictures).
-    // So wait for both cameras to stop, bring them together, wait for that to stop too, and only then draw
-    // breath for the stubs and tags to follow. The comparison itself is unchanged.
-    await Promise.all([cameraStill(all), cameraStill(cam)]);
-    const apart = await sameCamera();
-    if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
-    await Promise.all([cameraStill(all), cameraStill(cam)]);
-    await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
-    const [want, have] = await Promise.all([stableSeen(all.page, true), stableSeen(cam.page, false)]);
+    // camera can still be moving a second or two after the drive let go, and a page can drift a few dozen pixels
+    // after the cameras were brought together (seen under load, 2026-12-21: 80 px, then 35 px, so a stop compared
+    // two different pictures, as the stop 6 of the 20 December run did). A stop is compared only when both
+    // cameras were still and the same before the two pages were read and after: otherwise the stop is taken again
+    // from the cameras' sync, up to six times, and fails with the cameras' positions if it never holds. The
+    // comparison itself is unchanged.
+    const near = (a, b) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(Math.log(a.zoom / b.zoom)) < 1e-3;
+    const views = () => Promise.all([all.viewport(), cam.viewport()]);
+    let want;
+    let have;
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      await Promise.all([cameraStill(all), cameraStill(cam)]);
+      const apart = await sameCamera();
+      if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
+      await Promise.all([cameraStill(all), cameraStill(cam)]);
+      await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
+      const before = await views();
+      [want, have] = await Promise.all([stableSeen(all.page, true), stableSeen(cam.page, false)]);
+      const after = await views();
+      if (near(before[0], before[1]) && near(before[0], after[0]) && near(before[1], after[1])) break;
+      console.log(`    stop ${n + 1}: the cameras moved while the pages were read (attempt ${attempt}): ${JSON.stringify([before, after])}`);
+    }
     const missing = want.cables.filter((c) => !have.cables.includes(c));
     const left = [...have.tags];
     const tagsMissing = want.tags.filter((t) => {
