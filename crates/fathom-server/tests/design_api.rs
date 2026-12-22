@@ -4090,8 +4090,8 @@ async fn doc_files_are_checked_by_content_sealed_served_as_downloads_and_survive
     assert_eq!(stale, 0, "every file was re-sealed under the new epoch");
 }
 
-/// A real photo from an Apple iPhone 4 with a GPS position (`tests/photos/SOURCE.md`).
-const PHONE_PHOTO: &[u8] = include_bytes!("photos/apple-iphone-4-gps.jpg");
+/// A real photo from an Apple iPhone 5 with a GPS position (`tests/photos/SOURCE.md`).
+const PHONE_PHOTO: &[u8] = include_bytes!("photos/apple-iphone-5-gps.jpg");
 
 fn png_with(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     // Pillow's one-pixel PNG, with one extra chunk before the picture.
@@ -4222,7 +4222,10 @@ async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
 }
 
 #[tokio::test]
-async fn a_real_phone_photo_received_is_kept_without_its_location() {
+async fn receive_keeps_a_jpeg_without_its_metadata_and_takes_no_other_picture() {
+    // Receive's photos are at most 1 MB, which a real phone photo is not once it is not redrawn
+    // by the phone, so the real photo is tried on the files route above; this checks Receive's own
+    // rule: a JPEG, cleaned, and no PNG even when it is clean.
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
@@ -4233,20 +4236,18 @@ async fn a_real_phone_photo_received_is_kept_without_its_location() {
     let path = unsorted_path(&estate, design);
     let entry = receive(addr, &ann, &path, "ZQX-9001-PHONE-BOX").await;
     let entry = text_of(&entry, "id");
-    let (status, body) = call(
+    let (status, _) = call(
         addr,
         &ann,
         "POST",
         &format!("{path}/{entry}/photos"),
-        PHONE_PHOTO,
+        &a_jpeg("here"),
     )
     .await;
-    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert_eq!(status, "200");
     let (status, got) = call(addr, &ann, "GET", &format!("{path}/{entry}/photos/1"), b"").await;
     assert_eq!(status, "200");
-    assert!(!got.windows(4).any(|w| w == b"Exif"), "no Exif is kept");
-    assert!(got.len() < PHONE_PHOTO.len());
-    // Receive takes the JPEG a phone makes and nothing else.
+    assert_eq!(got, a_clean_jpeg("here"));
     let png = png_with(b"tEXt", b"GPS\0here");
     let (status, _) = call(addr, &ann, "POST", &format!("{path}/{entry}/photos"), &png).await;
     assert_eq!(status, "400");

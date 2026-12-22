@@ -1,5 +1,5 @@
 //! Every picture the server keeps is cleaned first (`image_clean`). The JPEG here is a real photo
-//! from an Apple iPhone 4 with a GPS position (`tests/photos/SOURCE.md` names where it came from
+//! from an Apple iPhone 5 with a GPS position (`tests/photos/SOURCE.md` names where it came from
 //! and on what terms). The PNG, GIF and WebP pictures are tiny ones that real encoders wrote
 //! (Pillow 13.0.0 and libwebp, 22 December 2026); metadata is put around them using the real
 //! phone's own Exif block, because no real GPS-tagged file in those formats was found.
@@ -9,7 +9,7 @@ use fathom_server::image_clean::{clean, ImageError, ImageKind};
 fn photo() -> Vec<u8> {
     std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/photos/apple-iphone-4-gps.jpg"
+        "/tests/photos/apple-iphone-5-gps.jpg"
     ))
     .expect("the committed phone photo")
 }
@@ -86,12 +86,14 @@ fn jpeg_markers(jpeg: &[u8]) -> Vec<u8> {
     found
 }
 
+/// From the scan's marker to the end, found by walking the segments (a phone's Exif can hold a
+/// whole thumbnail JPEG, with a scan marker of its own, so a byte search would find the wrong one).
 fn scan_data(jpeg: &[u8]) -> &[u8] {
-    let sos = jpeg
-        .windows(2)
-        .position(|w| w == [0xff, 0xda])
-        .expect("a scan");
-    &jpeg[sos..]
+    let mut i = 2;
+    while jpeg[i] == 0xff && jpeg[i + 1] != 0xda {
+        i += 2 + usize::from(u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]));
+    }
+    &jpeg[i..]
 }
 
 #[test]
