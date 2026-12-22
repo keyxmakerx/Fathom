@@ -35,6 +35,7 @@ reader does not take.
 | `ltm virtual`: `destination [ipv4:port \| ipv6.port]`, default `any:any`; `ip-protocol`, default `any`; `pool`; `source-address-translation { type [automap \| lsn \| snat \| none] pool NAME }`; `disabled \| enabled`; `vlans`, `profiles` | docs.f5.com/cli/tmsh-reference/17.0.0/modules/ltm/ltm_virtual/ |
 | `ltm pool`: `members { node_name:port … }`, a member's `address`, `state`, `session`, `monitor`; the example `10.2.3.11:http` (a service name as the port) | …/modules/ltm/ltm_pool/ |
 | `net self`: `address ip/netmask`, `vlan NAME` (required), `traffic-group`, `allow-service` | …/modules/net/net_self/ |
+| `cm device-group`: `type [ sync-only \| sync-failover ]`; `cm traffic-group`: `unit-id` ("between 1 and 15"), `ha-order`, `auto-failback-enabled`; a floating self IP is "shared by all devices in a BIG-IP traffic group" (read 2026-12-21) | …/modules/cm/cm_device-group/, …/modules/cm/cm_traffic-group/, …/modules/net/net_self/; F5, BIG-IP Device Service Clustering: Administration 14.0, "Managing Failover" |
 | `net vlan`: `interfaces { NAME { tagged \| untagged } }`, `tag`; "a list of tagged or untagged interfaces and trunks" | …/modules/net/net_vlan/ |
 | `net route`: `gw`, `network ip/netmask \| default \| default-inet6`, `interface`, `pool`, `blackhole` | …/modules/net/net_route/ |
 | `net route-domain`: "Using route domains, you can assign the same IP address to more than one device on a network"; `id` "required during creation", `parent`, `strict`, `vlans` (read 2026-12-21) | …/modules/net/net_route-domain/ |
@@ -62,6 +63,9 @@ reader does not take.
 | `source-address-translation { type snat pool S }`, `ltm snatpool S` | source translation `snat_pool` and `SnatFrom` to a NAT pool named S |
 | `net route-domain R { id 2 }` (#445) | a routing instance named R, as an EOS VRF; route domain 0 is the default table |
 | `net self S { address 10.1.20.2%2/24 }`, `net route T { gw 10.1.20.1%2 network 0.0.0.0%2/0 }` | the self IP's unit, and the route, in route domain 2's table, named by its block; `%0` is the default table |
+| `cm device-group G { type sync-failover }` (#444) | the device's HA group G: the pair is one device, whose units each paste their own config (a second unit's paste joins the first's device, #444 P2) |
+| `cm traffic-group T { unit-id U auto-failback-enabled enabled }` (#444) | a redundancy group named T, numbered U, preempting when auto-failback is enabled; `traffic-group-local-only` is no group (it never fails over) |
+| `net self S { traffic-group T }` (#444) | the self IP's unit floats in T (`FloatsIn`): its address is the pair's, never one unit's. `traffic-group-local-only` floats in nothing |
 
 The F5-3 trace runs on what this reads: a trace to a pasted virtual address lists each member of its
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
@@ -105,6 +109,21 @@ What the reader loses by this, against the seventh round:
 - **Comments and prompt lines**, always.
 - **Everything after a state the scan cannot be certain of**, to the end of the paste (before: to
   the end of the object). A quote that never closes loses the rest of the paste.
+- **A block whose path is too long to keep** (#540's check, 2026-12-22): a word over 255 bytes in
+  its path, or more than 2 KB of names, and the block is read whole and destroyed, since nothing
+  under it could be kept. Every line under a block is read with the block's whole path, so a
+  100,000-character name over 150 KB of lines had cost 165 s.
+- **Everything past a million words or 250,000 statements** (#540's check): the line cap does not
+  bound a list on one line (`x { a a a … }`), which gives a statement per word. Words are counted
+  wherever the tokenizer splits them: any whitespace, NBSP and vertical tab included, and any
+  control character (`a\x01a\x01…` is as many words as `a a …`). The first line that reaches
+  either cap, and every line after it to the end of the paste, is destroyed unread: the cap
+  latches, because a skipped line's quotes and braces are not tracked. tmsh's multi-line form gives
+  about one statement a line, so only a paste near the 250,000-line cap that is full of one-line
+  lists reaches it. What the caps still allow is slow (measured in the security round on #540,
+  release builds, 2026-12-22): a pool member list of 249,000 words just under the statement cap
+  takes about 18 s, and the same list nested in further blocks about 79 s and 679 MB, against
+  about 6 s for a real-shaped paste of 240,000 lines. That cost predates #540; #551 tracks it.
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still
@@ -123,7 +142,10 @@ line to judge).
   `%ID` no kept `net route-domain` block defines, a `%` standing apart from its address
   (`10.1.20.2/24 % 2`), and an `id` or `%ID` that is not a number are destroyed; a route
   domain's instance is keyed by its id and named only by its block.
-- **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
+- **HA** (#444): which unit is active (it is state, not config: a `cm device` block's
+  `failover-state` and a traffic group's status are never read, and nothing claims a unit is
+  active); a traffic group's `ha-order`, `ha-group` and `ha-load-factor`; `sync-only` device groups;
+  config sync itself; `cm device` and `cm trust-domain` blocks.
 - **Trunks** (`net trunk`): a VLAN's member that is a trunk is read as an interface of the trunk's
   name, not as an aggregate of its links.
 - Health monitors, persistence, load-balancing method, profiles, policies, iRules (an iRule's body,

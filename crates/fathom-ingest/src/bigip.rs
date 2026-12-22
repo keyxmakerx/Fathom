@@ -57,8 +57,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blockcfg::{
-    bare, destroy_line, joined_secret, logical_lines, node, secret_from, words_escaped as words,
-    wrappable, Seg, Word,
+    bare, destroy_line, joined_secret, logical_lines, node, secret_from, word_spans,
+    words_escaped as words, wrappable, Seg, Word,
 };
 use crate::dict::Dictionary;
 use crate::frame::{self, ByteSpan, LineClass, LineOrdinal, LineOutcome, Outcome};
@@ -775,6 +775,25 @@ const MAX_BLOCK_DEPTH: usize = 32;
 /// limit on an object name was not established; 255 bytes is the cap the check asked for.
 const MAX_NAME: usize = 255;
 
+/// The most bytes of names a block's path may carry (#540's check). Every line under a block is
+/// read with the block's whole path, so a long name, or many nested ones, cost their length again
+/// on each line: a 100,000-character trunk name over 150 KB of lines took 165 s and 2.47 GB. A
+/// path past this is never kept (no word over [`MAX_NAME`] is), so its block is read whole and
+/// destroyed. Real paths are a few names deep: 32 levels of the longest name would be 8 KB.
+const MAX_PATH_BYTES: usize = 2 * 1024;
+
+/// The most words, and statements, a paste is read for (#540's check). A list on one line
+/// (`x { a a a … }`) gives a statement per word, and the line cap does not bound words: 32 MB of
+/// one-word list items is 16 million statements, at about 3 µs a word and 20 µs a statement (the
+/// credential checks) in a release build. tmsh's multi-line form gives about one statement a
+/// line and a few words, so only a paste near the line cap full of one-line lists reaches either.
+/// Past either, nothing more is read, and every line is destroyed whole before its words are even
+/// split (fail closed). What the caps still allow is slow, measured in release builds: a pool
+/// member list of 249,000 words takes about 18 s, nested in further blocks about 79 s and 679 MB,
+/// against about 6 s for a real-shaped paste of 240,000 lines (#551).
+const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
+const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
+
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
 fn interface_shaped(name: &str) -> bool {
@@ -943,10 +962,19 @@ fn allowlist(
                 .and_then(|pos| stmt.tokens.get(pos))
                 .map(|t| (t.span, frame::slice(capture, t.span)))
         };
-        let numbered = ["$id", "$rd", "id", "rd"]
+        let numbered = ["$id", "$rd", "$u", "id", "rd", "u"]
             .iter()
             .all(|n| tok(n).is_none_or(|(_, t)| t.parse::<u16>().is_ok()));
         if !numbered {
+            continue;
+        }
+        // `auto-failback-enabled` reads `enabled` or `disabled`, and nothing else (the security
+        // round on #540: under traffic-group-local-only its value was a bare capture).
+        let on_off = ["$onoff", "onoff"]
+            .iter()
+            .filter_map(|n| tok(n))
+            .all(|(_, t)| matches!(t, "enabled" | "disabled"));
+        if !on_off {
             continue;
         }
         let pct = entry
@@ -991,12 +1019,13 @@ fn allowlist(
         }
         // Bound alone, every value read as its type.
         let slot = stmt.line.0 as usize;
-        let _ = crate::bind::bind(
+        let _ = crate::bind::bind_keep_first(
             &out.tree,
             std::slice::from_ref(stmt),
             &[m],
             dict,
             &mut scratch,
+            &mut BTreeSet::new(),
         );
         // A statement that says more than its entry models (`1.2 { tagged }`) binds what the
         // entry reads and leaves the rest: that rest is not kept.
@@ -1073,12 +1102,24 @@ fn allowlist(
     let mut joint: Vec<Outcome> = (0..line_count)
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
-    let _ = crate::bind::bind(&out.tree, &stmts, &picked, dict, &mut joint);
+    let mut unread: BTreeSet<u32> = BTreeSet::new();
+    let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint, &mut unread);
     keep.retain(|at| {
         out.stmts
             .get(*at)
-            .and_then(|s| joint.get(s.line.0 as usize))
-            .is_some_and(|o| o.diags.is_empty())
+            .and_then(|s| joint.get(s.line.0 as usize).map(|o| (s, o)))
+            .is_some_and(|(s, o)| {
+                // A line bind left unread together, other than for being longer than its entry,
+                // is not kept.
+                // A line bind left unread for an edge past its bound (a second traffic group
+                // naming one the paste never defines) is destroyed whole, what its entry read
+                // included (the security round on #540: `traffic-group S3cretPw99 x` kept the
+                // name and destroyed only `x`).
+                let longer = matches.get(*at).is_some_and(|m| m.consumed < s.path.len());
+                o.diags.is_empty()
+                    && !unread.contains(&s.line.0)
+                    && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
+            })
     });
     for (at, m) in matches.iter().enumerate().take(original) {
         if let Some(stmt) = out.stmts.get(at).filter(|_| keep.contains(&at)) {
@@ -1244,38 +1285,44 @@ fn wrapped_key(long: &str, next: &str, keys: &BTreeSet<String>) -> bool {
 /// follows the close is read as words. A quote that does not close on the line is the whole
 /// line's.
 fn line_words(capture: &str, span: ByteSpan, quoted: bool) -> Vec<Word> {
+    let mut ws = Vec::new();
+    line_word_spans(capture, span, quoted, |mut w| {
+        w.text = frame::slice(capture, w.span).to_owned();
+        ws.push(w);
+    });
+    ws
+}
+
+/// [`line_words`]' scan, each word in turn with its text left empty: what the word caps count,
+/// so the count is always the words the reader goes on to split.
+fn line_word_spans(capture: &str, span: ByteSpan, quoted: bool, mut each: impl FnMut(Word)) {
     if !quoted {
-        return words(capture, span);
+        word_spans(capture, span, true, &mut each);
+        return;
     }
     let text = frame::slice(capture, span);
     let sc = scan(true, text);
     let end = sc.close.map_or(span.end, |at| span.start + at as u32);
-    let mut ws = vec![Word {
+    each(Word {
         span: ByteSpan {
             start: span.start,
             end,
         },
         raw: span.start,
-        text: frame::slice(
-            capture,
-            ByteSpan {
-                start: span.start,
-                end,
-            },
-        )
-        .to_owned(),
+        text: String::new(),
         quoted: true,
-    }];
+    });
     if sc.close.is_some() && end < span.end {
-        ws.extend(words(
+        word_spans(
             capture,
             ByteSpan {
                 start: end + 1,
                 end: span.end,
             },
-        ));
+            true,
+            &mut each,
+        );
     }
-    ws
 }
 
 /// Whether a run opens a script object.
@@ -1345,6 +1392,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let mut margin = 0usize;
     // Every word that names a credential here, for a wrap that splits one (#524's seventh round).
     let keys = credential_keys(dict);
+    // Words seen so far, for [`MAX_WORDS`].
+    let mut words_seen = 0usize;
+    // Whether a cap was reached: it latches, because a line skipped unread leaves its braces and
+    // quotes untracked, so nothing after it can be read with certainty (the security round on
+    // #540: a line over the statement cap, then shorter lines read again, kept a secret).
+    let mut capped = false;
 
     for line in &lines {
         let span = line
@@ -1364,6 +1417,26 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // guesses it from the line's start.
         let began_in_quote = !(whole_depth > 0 && whole_tcl)
             && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
+        // A line gives at most a statement a word. The words are counted by the very scan that
+        // splits them ([`line_word_spans`]), with nothing allocated, before a huge line is split
+        // (the security round on #540: a count of its own missed control characters, NBSP and
+        // VT, then glued quotes, `""""…` and `"a"b`).
+        let mut n = 0usize;
+        line_word_spans(&capture, span, began_in_quote, |_| n += 1);
+        words_seen = words_seen.saturating_add(n);
+        capped |= words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS;
+        if capped {
+            if sweep {
+                noise.push(UnshapedLine {
+                    line: line.ordinal,
+                    span,
+                    tokens: vec![bare(span)],
+                });
+            }
+            out.destroy(&capture, span, line.ordinal);
+            outcomes.push(Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }));
+            continue;
+        }
         let ws = line_words(&capture, span, began_in_quote);
         // Every line goes to the sweep, read or not.
         if sweep {
@@ -1716,7 +1789,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 // each level carries its whole path, so a paste nested 16,000 deep cost the
                 // square of its depth, 31 s in a release build (#525, L5).
                 let deep = blocks.len() >= MAX_BLOCK_DEPTH;
-                let secret = secret || deep;
+                // Nor is a block whose path holds a word over MAX_NAME or runs past
+                // MAX_PATH_BYTES (#540's check): nothing under it could be kept.
+                let bytes = |p: &[Seg]| p.iter().map(|(t, _)| t.len()).sum::<usize>();
+                let long = segs.iter().any(|(t, _)| t.len() > MAX_NAME)
+                    || bytes(&ctx).saturating_add(bytes(&segs)) > MAX_PATH_BYTES;
+                let secret = secret || deep || long;
                 if secret || script {
                     // A block read whole: what is left of this line counts toward its depth.
                     let mut path = ctx.clone();
@@ -1855,7 +1933,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         dict,
         &out.forced,
     );
-    let fragment = crate::bind::bind(&out.tree, &out.stmts, &matches, dict, &mut outcomes);
+    let fragment = crate::bind::bind_keep_first(
+        &out.tree,
+        &out.stmts,
+        &matches,
+        dict,
+        &mut outcomes,
+        &mut BTreeSet::new(),
+    );
     Ok(crate::line_read(
         capture, &lines, gated, &outcomes, fragment,
     ))

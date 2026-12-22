@@ -163,6 +163,11 @@ mod body {
         pub fn firmware_target<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::OsVersion, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(542))
         }
+        /// `Device.ha_group` — `Identifier`, card `0..1`, emit `—`.
+        /// 0.54 — the sync-failover device group whose configuration this is (BIG-IP `cm device-group NAME { type sync-failover }`). Its units each carry it; a unit's paste that names the group of a device already in the design is offered as that device's next Chassis (#444).
+        pub fn ha_group<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(902))
+        }
     }
     /// Typed reads for `Chassis` fields.
     pub mod chassis {
@@ -196,6 +201,11 @@ mod body {
         pub fn drawn_version<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u16, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(791))
         }
+        /// `Chassis.hostname` — `Identifier`, card `0..1`, emit `—`.
+        /// 0.54 — the unit's own name, where each box of a Device is configured on its own: a BIG-IP in an HA pair, whose Device is the pair. Absent where the Device's hostname names its only box.
+        pub fn hostname<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(901))
+        }
     }
     /// Typed reads for `RedundancyGroup` fields.
     pub mod redundancy_group {
@@ -219,6 +229,11 @@ mod body {
         /// `RedundancyGroup.gratuitous_arp_count` — `u8`, card `0..1`, emit `O`.
         pub fn gratuitous_arp_count<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u8, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(26))
+        }
+        /// `RedundancyGroup.name` — `Identifier`, card `0..1`, emit `—`.
+        /// 0.54 — the group's name where the platform names it: a BIG-IP traffic group (`cm traffic-group traffic-group-1`), whose unit-id is `number`. Absent on Junos, which numbers its groups only.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(900))
         }
     }
     /// Typed reads for `ExternalPeer` fields.
@@ -3938,6 +3953,9 @@ mod body {
             870 => Some((core::any::TypeId::of::<bool>(), "bool")),
             890 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
             891 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            900 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            901 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            902 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             _ => None,
         }
     }
@@ -4590,6 +4608,9 @@ mod body {
             870 => crate::canon::slot_to::<bool>(870, "bool", value),
             890 => crate::canon::slot_to::<crate::scalar::Text>(890, "crate::scalar::Text", value),
             891 => crate::canon::slot_to::<crate::scalar::Text>(891, "crate::scalar::Text", value),
+            900 => crate::canon::slot_to::<crate::scalar::Identifier>(900, "crate::scalar::Identifier", value),
+            901 => crate::canon::slot_to::<crate::scalar::Identifier>(901, "crate::scalar::Identifier", value),
+            902 => crate::canon::slot_to::<crate::scalar::Identifier>(902, "crate::scalar::Identifier", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5240,6 +5261,9 @@ mod body {
             870 => crate::canon::slot_from::<bool>(j),
             890 => crate::canon::slot_from::<crate::scalar::Text>(j),
             891 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            900 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            901 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            902 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
