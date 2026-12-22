@@ -147,14 +147,19 @@ pub fn apply_as_unit(
     let n = fragment.nodes.len();
     let mut owner_of = vec![usize::MAX; n];
     for (i, node) in fragment.nodes.iter().enumerate().skip(1) {
-        owner_of[i] = match node.owner {
-            Some(o) => usize::try_from(o.0).unwrap_or(usize::MAX),
-            None => derived_owner(root.kind, node.kind)?,
-        };
+        put(
+            &mut owner_of,
+            i,
+            match node.owner {
+                Some(o) => usize::try_from(o.0).unwrap_or(usize::MAX),
+                None => derived_owner(root.kind, node.kind)?,
+            },
+        );
     }
+    let kind_of = |i: usize| fragment.nodes.get(i).map(|n| n.kind);
     let top = |mut i: usize| {
-        while i != 0 && owner_of[i] != 0 {
-            i = owner_of[i];
+        while i != 0 && at(&owner_of, i, 0) != 0 {
+            i = at(&owner_of, i, 0);
         }
         i
     };
@@ -167,17 +172,17 @@ pub fn apply_as_unit(
         .map(|e| e.from.0 as usize)
         .collect();
     let mut own = vec![false; n];
-    for i in 1..n {
-        if fragment.nodes[i].kind != NodeKind::Address {
+    for (i, node) in fragment.nodes.iter().enumerate().skip(1) {
+        if node.kind != NodeKind::Address {
             continue;
         }
-        let mut at = owner_of[i];
-        while at != 0 && at != usize::MAX {
-            if fragment.nodes[at].kind == NodeKind::Interface {
-                own[at] = true;
+        let mut up = at(&owner_of, i, usize::MAX);
+        while up != 0 && up != usize::MAX {
+            if kind_of(up) == Some(NodeKind::Interface) {
+                put(&mut own, up, true);
                 break;
             }
-            at = owner_of[at];
+            up = at(&owner_of, up, usize::MAX);
         }
     }
     for &u in &floats {
@@ -189,26 +194,25 @@ pub fn apply_as_unit(
     }
     let in_own = |mut i: usize| {
         while i != 0 && i != usize::MAX {
-            if own[i] {
+            if at(&own, i, false) {
                 return true;
             }
-            i = owner_of[i];
+            i = at(&owner_of, i, usize::MAX);
         }
         false
     };
 
     // Match every other node to the pair's, in fragment order (owners come first).
     let mut bound: Vec<Option<NodeId>> = vec![None; n];
-    bound[0] = Some(device);
-    for i in 1..n {
+    put(&mut bound, 0, Some(device));
+    for (i, node) in fragment.nodes.iter().enumerate().skip(1) {
         if in_own(i) {
             continue;
         }
-        let node = &fragment.nodes[i];
-        let Some(parent) = bound[owner_of[i]] else {
+        let owner = at(&owner_of, i, usize::MAX);
+        let (Some(parent), Some(owner_kind)) = (at(&bound, owner, None), kind_of(owner)) else {
             continue;
         };
-        let owner_kind = fragment.nodes[owner_of[i]].kind;
         let Some(edge) = containment_edge(owner_kind, node.kind) else {
             continue;
         };
@@ -218,7 +222,7 @@ pub fn apply_as_unit(
             .map(|e| e.to)
             .filter(|c| graph.node(*c).is_some_and(|c| c.absent_since.is_none()))
             .collect();
-        bound[i] = match naming_key(node.kind, node) {
+        let found = match naming_key(node.kind, node) {
             Some(key) => {
                 let want = node
                     .fields
@@ -258,6 +262,7 @@ pub fn apply_as_unit(
                 }
             }
         };
+        put(&mut bound, i, found);
     }
 
     // What differs: a matched node's asserted field the pair reads otherwise, or a fragment
@@ -265,10 +270,12 @@ pub fn apply_as_unit(
     let ids: Vec<NodeId> = bound.iter().map(|b| b.unwrap_or(device)).collect();
     let mut differs = vec![false; n];
     let skip = [field_key("Device.hostname"), field_key("Device.os_version")];
-    for i in 1..n {
-        let Some(id) = bound[i] else { continue };
+    for (i, frag) in fragment.nodes.iter().enumerate().skip(1) {
+        let Some(id) = at(&bound, i, None) else {
+            continue;
+        };
         let node = graph.node(id);
-        for a in &fragment.nodes[i].fields {
+        for a in &frag.fields {
             if skip.contains(&a.key) {
                 continue;
             }
@@ -279,7 +286,7 @@ pub fn apply_as_unit(
                 .and_then(|n| n.field(a.key))
                 .and_then(|v| canon_of(a.key, v));
             if want.is_none() || want != have {
-                differs[i] = true;
+                put(&mut differs, i, true);
             }
         }
     }
@@ -290,30 +297,28 @@ pub fn apply_as_unit(
                 .out(*from, e.kind)
                 .any(|x| x.absent_since.is_none() && x.to == *to);
             if !held && f != 0 {
-                differs[f] = true;
+                put(&mut differs, f, true);
             }
         }
     }
 
     // The report, one row per object the root holds directly.
-    let mut rows: Vec<(usize, JoinOutcome)> = Vec::new();
-    for i in 1..n {
-        if owner_of[i] == 0 {
-            rows.push((i, JoinOutcome::Agrees));
-        }
-    }
-    for (t, outcome) in &mut rows {
-        *outcome = if own[*t] {
-            JoinOutcome::Own
-        } else if bound[*t].is_none() {
-            JoinOutcome::OnlyHere
-        } else {
-            JoinOutcome::Agrees
-        };
-    }
+    let mut rows: Vec<(usize, JoinOutcome)> = (1..n)
+        .filter(|&i| at(&owner_of, i, usize::MAX) == 0)
+        .map(|t| {
+            let outcome = if at(&own, t, false) {
+                JoinOutcome::Own
+            } else if at(&bound, t, None).is_none() {
+                JoinOutcome::OnlyHere
+            } else {
+                JoinOutcome::Agrees
+            };
+            (t, outcome)
+        })
+        .collect();
     for i in 1..n {
         let t = top(i);
-        let bad = differs[i] || (bound[i].is_none() && !in_own(i));
+        let bad = at(&differs, i, false) || (at(&bound, i, None).is_none() && !in_own(i));
         if !bad {
             continue;
         }
@@ -414,21 +419,21 @@ pub fn apply_as_unit(
 
     // The unit's own nodes, written as `apply` writes any.
     let mut nodes = ids;
-    for i in 1..n {
+    for (i, node) in fragment.nodes.iter().enumerate().skip(1) {
         if !in_own(i) {
             continue;
         }
-        let node = &fragment.nodes[i];
         let span = node.fields.first().map_or(whole, |a| span_of(a.prov.span));
         let record = prov::existence(&mut mint, manifest, capture, span)?;
         let ulid = mint.next()?;
         let id = graph
             .insert_node(node.kind, ulid, record)
             .map_err(WeldError::Store)?;
-        nodes[i] = id;
-        bound[i] = Some(id);
-        let owner = nodes[owner_of[i]];
-        let owner_kind = fragment.nodes[owner_of[i]].kind;
+        put(&mut nodes, i, id);
+        put(&mut bound, i, Some(id));
+        let up = at(&owner_of, i, usize::MAX);
+        let owner = at(&nodes, up, device);
+        let owner_kind = kind_of(up).unwrap_or(root.kind);
         let kind = containment_edge(owner_kind, node.kind).ok_or(WeldError::NoContainmentEdge {
             owner: owner_kind,
             child: node.kind,
@@ -440,7 +445,7 @@ pub fn apply_as_unit(
                 .insert_edge(kind, ulid, owner, id, record)
                 .map_err(WeldError::Store)?,
         );
-        if own[i] {
+        if at(&own, i, false) {
             let record = prov::existence(&mut mint, manifest, capture, span)?;
             let ulid = mint.next()?;
             graph
@@ -448,13 +453,14 @@ pub fn apply_as_unit(
                 .map_err(WeldError::Store)?;
         }
     }
-    for i in 1..n {
+    for (i, node) in fragment.nodes.iter().enumerate().skip(1) {
         if !in_own(i) {
             continue;
         }
-        for a in &fragment.nodes[i].fields {
+        let id = at(&nodes, i, device);
+        for a in &node.fields {
             let record = prov::field(&mut mint, manifest, capture, span_of(a.prov.span))?;
-            plan::write_field(graph, ElementId::Node(nodes[i]), a, record, &nodes)
+            plan::write_field(graph, ElementId::Node(id), a, record, &nodes)
                 .map_err(field_error)?;
         }
     }
@@ -503,7 +509,7 @@ pub fn apply_as_unit(
             continue;
         }
         unresolved.push(Unresolved {
-            from: nodes[f],
+            from: at(&nodes, f, device),
             kind: p.kind,
             target: p.target.clone(),
             line: p.prov.line,
@@ -523,8 +529,8 @@ pub fn apply_as_unit(
 
     let rows = rows
         .into_iter()
-        .map(|(i, outcome)| {
-            let node = &fragment.nodes[i];
+        .filter_map(|(i, outcome)| Some((i, outcome, fragment.nodes.get(i)?)))
+        .map(|(i, outcome, node)| {
             let name = naming_key(node.kind, node)
                 .and_then(|key| {
                     let a = node.fields.iter().find(|a| a.key == key)?;
@@ -540,7 +546,7 @@ pub fn apply_as_unit(
                 node: if outcome == JoinOutcome::OnlyHere {
                     None
                 } else {
-                    bound[i]
+                    at(&bound, i, None)
                 },
             }
         })
@@ -588,4 +594,17 @@ fn first_units_own(graph: &Graph, device: NodeId) -> Vec<NodeId> {
             addressed && !floating
         })
         .collect()
+}
+
+/// Reads one slot of a per-node table; a fragment's own indexes always land, so a miss (a
+/// malformed fragment) reads as `or`, never a panic.
+fn at<T: Copy>(v: &[T], i: usize, or: T) -> T {
+    v.get(i).copied().unwrap_or(or)
+}
+
+/// Writes one slot of a per-node table; a miss writes nothing.
+fn put<T>(v: &mut [T], i: usize, x: T) {
+    if let Some(slot) = v.get_mut(i) {
+        *slot = x;
+    }
 }
