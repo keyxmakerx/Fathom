@@ -1529,3 +1529,39 @@ fn the_sixth_rounds_repros_are_destroyed() {
     }
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
 }
+
+/// A VLAN routes through one L3 interface (`L3Interface` is `0..1` from a `Vlan`), but an HA
+/// unit gives one VLAN two self IPs: its own and the floating one. The first stands; the
+/// second's line is kept as text, not read, so the store takes the paste rather than refusing
+/// it whole.
+#[test]
+fn a_vlan_with_two_self_ips_keeps_one_l3_interface_and_the_paste_still_reads() {
+    let out = read(
+        "net vlan /Common/internal {\n    tag 20\n}\n\
+         net self /Common/self_a {\n    address 10.20.0.11/24\n    vlan internal\n}\n\
+         net self /Common/self_float {\n    address 10.20.0.10/24\n    vlan internal\n}\n",
+    );
+    let vlan = index_of(&out, NodeKind::Vlan, "internal");
+    let routed = out
+        .fragment
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::L3Interface && e.from.0 == vlan)
+        .count();
+    assert_eq!(routed, 1, "{:?}", out.fragment.edges);
+    let first = index_of(&out, NodeKind::Interface, "self_a");
+    assert!(edge(
+        &out,
+        EdgeKind::L3Interface,
+        vlan,
+        unit_of(&out, first)
+    ));
+    assert!(names(&out, NodeKind::Address)
+        .join("")
+        .contains("10.20.0.10"));
+    assert!(out
+        .ledger
+        .lines
+        .iter()
+        .any(|l| matches!(l.outcome, LineOutcome::Unmapped { .. })));
+}

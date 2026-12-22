@@ -345,9 +345,20 @@ pub(crate) fn bind(
     // pinned `Fragment`, so unresolved is always Pending, never Broken.
     let mut edges: Vec<FragEdge> = Vec::new();
     for edge in std::mem::take(&mut b.local_edges) {
-        if !edges.iter().any(|e| same_edge(e, &edge)) {
-            edges.push(edge);
+        if edges.iter().any(|e| same_edge(e, &edge)) {
+            continue;
         }
+        // A second edge where the schema allows one (a BIG-IP VLAN with two self IPs, a
+        // static and a floating one: L3Interface is `0..1` from the VLAN) would make the
+        // store refuse the whole paste. The first stands; the line that said the second is
+        // kept as text, not read.
+        if over_bound(&edges, &edge) {
+            if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+            }
+            continue;
+        }
+        edges.push(edge);
     }
     let mut pending: Vec<PendingEdge> = Vec::new();
     let deferred_all = std::mem::take(&mut b.deferred);
@@ -428,6 +439,19 @@ pub(crate) fn bind(
         edges,
         pending,
     }
+}
+
+/// Would `edge` give its `from` more edges of its kind than the schema's upper bound, or its
+/// `to` more than the inward one? Only a bound of one is checked: it is the only one a
+/// statement-by-statement reader meets.
+fn over_bound(edges: &[FragEdge], edge: &FragEdge) -> bool {
+    let one = |b: Option<u32>| b == Some(1);
+    (one(edge.kind.out_bound_l0().max)
+        && edges
+            .iter()
+            .any(|e| e.kind == edge.kind && e.from == edge.from))
+        || (one(edge.kind.in_bound_l0().max)
+            && edges.iter().any(|e| e.kind == edge.kind && e.to == edge.to))
 }
 
 fn same_edge(a: &FragEdge, b: &FragEdge) -> bool {
