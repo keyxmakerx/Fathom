@@ -38,6 +38,11 @@ fn read(paste: &str) -> IngestOutput {
     ingest_bigip(paste.as_bytes(), &dict).expect("within the caps")
 }
 
+/// Whether any piece of `secret` was stored: in the capture or in the graph.
+fn holds(out: &IngestOutput, secret: &str) -> bool {
+    out.capture.text().contains(secret) || format!("{:?}", out.fragment).contains(secret)
+}
+
 /// Every credential in the sample, by a piece of it no marker or kept word contains.
 const SECRETS: [&str; 20] = [
     "Qm9ndXNSYWRpdXNTZWNyZXQ", // auth radius-server secret
@@ -563,6 +568,57 @@ fn a_traffic_group_is_a_redundancy_group_and_a_floating_self_ip_floats_in_it() {
     assert!(!read_in.contains("active"), "{read_in}");
     let addresses = names(&out, NodeKind::Address).join("\n");
     assert!(addresses.contains("10.20.0.10") && addresses.contains("10.20.0.11"));
+}
+
+/// The security round on #540: under traffic-group-local-only, whose lines bind no field, a value
+/// was a bare capture kept as a name. `unit-id` is kept only as a number and
+/// `auto-failback-enabled` only as `enabled` or `disabled`.
+#[test]
+fn local_only_values_are_kept_only_in_their_types() {
+    let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id S3cretPw99\n    auto-failback-enabled S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id 0\n    auto-failback-enabled disabled\n}\n");
+    let text = out.capture.text();
+    assert!(
+        text.contains("unit-id 0") && text.contains("auto-failback-enabled disabled"),
+        "{text}"
+    );
+    assert!(names(&out, NodeKind::RedundancyGroup).is_empty());
+}
+
+/// The security round on #540: a self IP that names two traffic groups gave its unit two
+/// `FloatsIn` edges, where the schema allows one. The first stands and the second line is
+/// destroyed, as a VLAN's second self IP is.
+#[test]
+fn a_second_traffic_group_on_one_self_ip_is_not_read() {
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\ncm traffic-group /Common/traffic-group-2 {\n    unit-id 2\n}\nnet self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group /Common/traffic-group-1\n    traffic-group /Common/traffic-group-2\n}\n");
+    let floats = out
+        .fragment
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::FloatsIn)
+        .count();
+    assert_eq!(floats, 1, "{:?}", out.fragment.edges);
+    let unit = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
+    let first = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
+    assert!(edge(&out, EdgeKind::FloatsIn, unit, first));
+    let text = out.capture.text();
+    assert!(
+        text.contains("traffic-group /Common/traffic-group-1\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("traffic-group /Common/traffic-group-2\n"),
+        "{text}"
+    );
+    // A second that names a group the paste never defines is not read either.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group /Common/traffic-group-1\n    traffic-group S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    assert!(
+        out.fragment.pending.is_empty(),
+        "{:?}",
+        out.fragment.pending
+    );
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
@@ -1903,6 +1959,47 @@ fn a_long_named_block_over_many_lines_reads_quickly() {
         text.contains(&format!("{short} {{ }}")),
         "the trunk is a member: {text}"
     );
+}
+
+/// What a misread after a limit would keep: a secret on a line inside a quoted description, read
+/// as the virtual server's pool if the quote is lost.
+const AFTER_A_LIMIT: &str = "ltm virtual /Common/v {\n    description \"w w w w w w w w w w w w w w w w w w w w\n    pool S3cretPw99\n    \"\n}\n";
+
+/// The security round on #540: a limit that skipped a line and then read the next ones again lost
+/// that line's braces and quotes, and kept the secret after it. Every limit fails closed: past it,
+/// the secret in [`AFTER_A_LIMIT`] is in neither the capture nor the graph.
+#[test]
+fn past_every_limit_the_secret_after_it_is_destroyed() {
+    let long = "a".repeat(300);
+    let nested: String = (0..40)
+        .map(|i| format!("{}b{i} {{\n", "    ".repeat(i + 1)))
+        .collect();
+    let closes: String = (0..41).map(|_| "}\n").collect();
+    let limits = [
+        // The statement cap, reached on the description's line, which opens the quote; the lines
+        // after it are short enough to be read again were the cap not to latch.
+        format!("x {{ {}}}\n", "a ".repeat(249_985)),
+        // The word cap, reached on the same line.
+        format!("{}\n", "a ".repeat(999_985)),
+        // A word over 255 bytes in a block's path.
+        format!("net trunk {long} {{\n    a {{ \"open\n}}\n}}\n"),
+        // More than 2 KB of names in a block's path.
+        format!(
+            "ltm pool p {{\n{}{}",
+            (0..10)
+                .map(|i| format!("    {}{i} {{\n", "c".repeat(250)))
+                .collect::<String>(),
+            "}\n".repeat(11)
+        ),
+        // Deeper than any tmsh prints.
+        format!("ltm pool p {{\n{nested}{closes}"),
+    ];
+    for (at, limit) in limits.iter().enumerate() {
+        let out = read(&format!("{limit}{AFTER_A_LIMIT}"));
+        assert!(!holds(&out, "S3cretPw99"), "limit {at}");
+    }
+    // With no limit before it, the quote is read and the secret is destroyed too.
+    assert!(!holds(&read(AFTER_A_LIMIT), "S3cretPw99"));
 }
 
 /// #540's check: the line cap does not bound words, and a list on one line gives a statement per

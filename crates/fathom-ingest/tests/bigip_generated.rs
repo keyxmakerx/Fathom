@@ -405,6 +405,46 @@ fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
                 _ => format!("{block}{self_ip}{planted}"),
             };
         }
+        // The security round on #540: HA pairs, with the secret as a value a group's line binds no
+        // field from, as a unit-id or failback value, as a type, as a member, and in text and
+        // lists the reader does not read. A secret in a name the reader keeps as a name (a group's
+        // own) is not planted: a name is kept as written.
+        if rng.chance(2) {
+            let id = 1 + n % 15;
+            let group = format!(
+                "cm device-group /Common/pair{n} {{\n    type sync-failover\n}}\ncm traffic-group /Common/tg{n} {{\n    auto-failback-enabled disabled\n    unit-id {id}\n}}\nnet self /Common/f{n} {{\n    address 10.4.{n}.2/24\n    traffic-group /Common/tg{n}\n}}\n"
+            );
+            allowed.extend(group.split_whitespace().map(str::to_owned));
+            let local = "cm traffic-group /Common/traffic-group-local-only {";
+            let planted = match rng.below(9) {
+                0 => format!("{local}\n    unit-id {s}\n}}\n"),
+                1 => format!("{local}\n    auto-failback-enabled {s}\n}}\n"),
+                2 => format!("cm traffic-group /Common/tx{n} {{\n    unit-id {s}\n}}\n"),
+                3 => format!("cm traffic-group /Common/tx{n} {{\n    auto-failback-enabled {s}\n}}\n"),
+                4 => format!("cm device-group /Common/dx{n} {{\n    type {s}\n}}\n"),
+                5 => format!("cm device-group /Common/dx{n} {{\n    devices {{\n        /Common/{s} {{ }}\n    }}\n    type sync-failover\n}}\n"),
+                6 => format!("cm device-group /Common/dx{n} {{\n    description \"{s}\"\n    type sync-failover\n}}\n"),
+                7 => format!("cm traffic-group /Common/tx{n} {{\n    ha-order {{ /Common/{s} }}\n    unit-id {id}\n}}\n"),
+                _ => format!("net self /Common/f{n} {{\n    traffic-group /Common/tg{n}\n    traffic-group {s}\n}}\n"),
+            };
+            let head = planted.lines().next().unwrap_or_default();
+            allowed.extend([
+                "unit-id".to_owned(),
+                id.to_string(),
+                "type".to_owned(),
+                "sync-failover".to_owned(),
+            ]);
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|w| !w.contains(s))
+                    .map(str::to_owned),
+            );
+            return if rng.chance(2) {
+                format!("{planted}{group}")
+            } else {
+                format!("{group}{planted}")
+            };
+        }
         if rng.chance(5) {
             let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
             allowed.extend(t.split_whitespace().map(str::to_owned));

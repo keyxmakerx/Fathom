@@ -961,10 +961,19 @@ fn allowlist(
                 .and_then(|pos| stmt.tokens.get(pos))
                 .map(|t| (t.span, frame::slice(capture, t.span)))
         };
-        let numbered = ["$id", "$rd", "id", "rd"]
+        let numbered = ["$id", "$rd", "$u", "id", "rd", "u"]
             .iter()
             .all(|n| tok(n).is_none_or(|(_, t)| t.parse::<u16>().is_ok()));
         if !numbered {
+            continue;
+        }
+        // `auto-failback-enabled` reads `enabled` or `disabled`, and nothing else (the security
+        // round on #540: under traffic-group-local-only its value was a bare capture).
+        let on_off = ["$onoff", "onoff"]
+            .iter()
+            .filter_map(|n| tok(n))
+            .all(|(_, t)| matches!(t, "enabled" | "disabled"));
+        if !on_off {
             continue;
         }
         let pct = entry
@@ -1095,8 +1104,14 @@ fn allowlist(
     keep.retain(|at| {
         out.stmts
             .get(*at)
-            .and_then(|s| joint.get(s.line.0 as usize))
-            .is_some_and(|o| o.diags.is_empty())
+            .and_then(|s| joint.get(s.line.0 as usize).map(|o| (s, o)))
+            .is_some_and(|(s, o)| {
+                // A line bind left unread together (a second edge where the schema allows one:
+                // a second self IP on a VLAN, a second traffic group on a self) is not kept,
+                // unless it says more than its entry reads and so was never read whole.
+                let longer = matches.get(*at).is_some_and(|m| m.consumed < s.path.len());
+                o.diags.is_empty() && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
+            })
     });
     for (at, m) in matches.iter().enumerate().take(original) {
         if let Some(stmt) = out.stmts.get(at).filter(|_| keep.contains(&at)) {
@@ -1365,6 +1380,10 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let keys = credential_keys(dict);
     // Words seen so far, for [`MAX_WORDS`].
     let mut words_seen = 0usize;
+    // Whether a cap was reached: it latches, because a line skipped unread leaves its braces and
+    // quotes untracked, so nothing after it can be read with certainty (the security round on
+    // #540: a line over the statement cap, then shorter lines read again, kept a secret).
+    let mut capped = false;
 
     for line in &lines {
         let span = line
@@ -1383,7 +1402,8 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             .split_ascii_whitespace()
             .count();
         words_seen = words_seen.saturating_add(n);
-        if words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS {
+        capped |= words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS;
+        if capped {
             if sweep {
                 noise.push(UnshapedLine {
                     line: line.ordinal,

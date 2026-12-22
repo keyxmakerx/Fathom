@@ -379,7 +379,15 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !edges.iter().any(|e| same_edge(e, &edge)) {
+                if edges.iter().any(|e| same_edge(e, &edge)) {
+                    // Said twice: one edge.
+                } else if over_bound(&edges, &edge) || out_taken(&pending, edge.kind, edge.from) {
+                    // As for a local edge above: a second traffic group on one self IP would
+                    // give its unit two `FloatsIn` edges. The first stands; the line is not read.
+                    if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                        o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+                    }
+                } else {
                     edges.push(edge);
                 }
             }
@@ -427,7 +435,20 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !pending.iter().any(|e| same_pending(e, &edge)) {
+                if pending.iter().any(|e| same_pending(e, &edge)) {
+                    // Said twice: one edge.
+                } else if out_taken(&pending, edge.kind, edge.from)
+                    || out_bound_one(edge.kind)
+                        && edges
+                            .iter()
+                            .any(|e| e.kind == edge.kind && e.from == edge.from)
+                {
+                    // A second edge past a bound of one, to a name the paste never defines:
+                    // not read either.
+                    if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                        o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+                    }
+                } else {
                     pending.push(edge);
                 }
             }
@@ -452,6 +473,15 @@ fn over_bound(edges: &[FragEdge], edge: &FragEdge) -> bool {
             .any(|e| e.kind == edge.kind && e.from == edge.from))
         || (one(edge.kind.in_bound_l0().max)
             && edges.iter().any(|e| e.kind == edge.kind && e.to == edge.to))
+}
+
+fn out_bound_one(kind: EdgeKind) -> bool {
+    kind.out_bound_l0().max == Some(1)
+}
+
+/// Whether a pending edge already gives `from` its one edge of `kind`.
+fn out_taken(pending: &[PendingEdge], kind: EdgeKind, from: FragNodeId) -> bool {
+    out_bound_one(kind) && pending.iter().any(|e| e.kind == kind && e.from == from)
 }
 
 fn same_edge(a: &FragEdge, b: &FragEdge) -> bool {

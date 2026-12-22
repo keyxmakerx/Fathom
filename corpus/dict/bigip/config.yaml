@@ -234,7 +234,8 @@ entries:
 
   # traffic-group-local-only is read as what it is, the device's own: no group. Its lines bind
   # the device alone, and must reach as deep as the entries above, or the trie's walk would
-  # fall back to them.
+  # fall back to them. Their values bind no field, so the allowlist types them by name: `$u`
+  # only as a number, `$onoff` only as `enabled` or `disabled` (the security round on #540).
   - id: bigip/traffic-group-local-only
     path: [cm, traffic-group, traffic-group-local-only]
     partial: true
@@ -253,7 +254,7 @@ entries:
     reviewed_by: <named human>
 
   - id: bigip/traffic-group-local-only.auto-failback-enabled
-    path: [cm, traffic-group, traffic-group-local-only, auto-failback-enabled, "$v"]
+    path: [cm, traffic-group, traffic-group-local-only, auto-failback-enabled, "$onoff"]
     binds:
       nodes:
         - { as: n0, kind: Device }
