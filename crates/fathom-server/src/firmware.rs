@@ -791,10 +791,9 @@ impl IntoResponse for FirmwareError {
             }
 
             Self::TokenNotFresh => {
-                // No detail, no token in the log, one message for all three causes.
-                tracing::info!(
-                    "a firmware token was refused: not issued, already spent, or expired"
-                );
+                // No detail to the caller, one message for every cause. The real cause is logged
+                // where it is known (`fetch_handler`, by link id), never here: a line here only
+                // contradicted it.
                 (StatusCode::UNAUTHORIZED, "not authenticated\n").into_response()
             }
 

@@ -1,6 +1,6 @@
 // The maintenance's firmware window, shown on the plan while it is under way (migration 0307). Start opens it and
 // Done closes it; this line says which it is now, and lets a person close it early or open it again.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { PlansController } from './usePlansController';
 
@@ -16,9 +16,14 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
   const calls = controller.firmwareWindow;
   const planId = controller.plan?.id ?? null;
   const [closesAt, setClosesAt] = useState<number | null | 'unknown' | undefined>(undefined);
+  // Only the newest question may answer: a slow reply for an earlier plan (or an earlier ask) is dropped.
+  const asked = useRef(0);
   const refresh = useCallback(() => {
     if (calls == null || planId == null) return;
-    void calls.closesAt(planId).then(setClosesAt);
+    const mine = ++asked.current;
+    void calls.closesAt(planId).then((at) => {
+      if (asked.current === mine) setClosesAt(at);
+    });
   }, [calls, planId]);
   const tick = controller.firmwareWindowTick;
   // Asked again whenever Start, Done or call-off has changed the window.
@@ -40,7 +45,7 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
           title={open || unknown ? 'Closing voids every link not yet used. A download already under way finishes.' : undefined}
           onClick={() =>
             void (open || unknown ? calls.close(planId) : calls.open(planId)).then((note) => {
-              controller.setFirmwareWindowNote(note);
+              controller.setFirmwareWindowNote(planId, note);
               refresh();
             })
           }

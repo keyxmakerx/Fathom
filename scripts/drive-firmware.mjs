@@ -601,6 +601,9 @@ try {
     await shot(page, '15a-plan-for-them-pick');
     await page.locator('.fw-pop').getByRole('menuitem', { name: /EX2300-24P/ }).click();
     // Said, not thrown: a drive that dies here never reaches the dark and phone shots after it.
+    // The plan comes up as the Plan tab beside Checks, which may be the one showing: open the Plan tab.
+    await page.waitForSelector('[data-testid=plans-panel]', { state: 'attached', timeout: 10_000 });
+    await page.locator('[data-side-tab="plan"], [data-side-tab="plans"]').first().click({ timeout: 3_000 }).catch(() => {});
     const panelCame = await page.waitForSelector('[data-testid=plans-panel]', { timeout: 10_000 }).then(() => true, () => false);
     check('[them] the plan panel comes up', panelCame);
     await settle(page, 1200);
@@ -609,6 +612,25 @@ try {
       check('[them] choosing the model makes the plan for its three devices', /Upgrade EX2300-24P to 23\.4R2/.test(band) && /Devices . 3/i.test(band), band.slice(0, 160));
     }
     await shot(page, '15-plan-for-them');
+    // Switching plans must not carry the first plan's typed address list or window line over: make a
+    // second plan, type a list on the first, go to the second and back, and the typed list is gone.
+    if (panelCame) {
+      const list = () => T(page, 'plans-firmware').locator('[data-testid=fw-link-sources] input');
+      const pickPlan = page.locator('select.plans-select');
+      const firstId = await pickPlan.inputValue();
+      if ((await list().count()) === 1 && firstId !== '') {
+        await list().fill('10.99.0.1');
+        await page.getByRole('button', { name: 'New plan' }).click();
+        await page.locator('[data-testid=plans-new] input.plans-input').first().fill('Second plan');
+        await page.locator('[data-testid=plans-new]').locator('button[type=submit]').click();
+        await settle(page, 800);
+        const secondId = await pickPlan.inputValue();
+        check('[them] a second plan is the one shown', secondId !== '' && secondId !== firstId, `${firstId} -> ${secondId}`);
+        await pickPlan.selectOption(firstId);
+        await settle(page, 800);
+        check("[them] the first plan's typed list does not follow it back or onto another plan", (await list().count()) === 1 && (await list().inputValue()) !== '10.99.0.1', (await list().count()) === 1 ? await list().inputValue() : 'no field');
+      }
+    }
     check('[them] no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
