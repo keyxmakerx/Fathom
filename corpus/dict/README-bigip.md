@@ -82,15 +82,19 @@ What the reader loses by this, against the seventh round:
   `monitor` and `load-balancing-mode`; a member's `session` and `state`), and the tail of a statement
   that says more than its entry reads.
 - **Every `description`** (the ninth round: no check can tell a note from a password written in
-  one), and any other free-text field a dictionary entry might add (`binds_text`).
+  one), and any other free-text field a dictionary entry might add (`untyped_captures`). A
+  capture no field types (a route's or a pool member's name, which the schema keeps only as a
+  key) is kept only if it reads as a name.
+- **A VLAN member that is not an interface in its real shape** (`1.1`, `mgmt`) or a trunk the
+  same paste defines (the tenth round: a hand-made `interfaces {` holding a secret).
 - **A quoted word, or one that runs over a line break**, anywhere. An object whose name is
   quoted is lost whole. (Whether tmsh ever quotes a name the reader reads was not established:
   the synthetic sample quotes none.)
 - **A second value for what an earlier line set** (a second `hostname` or `tag`): the first
   stands and the later line is destroyed.
 - **Everything after an object that opens while a block is still open** (`ltm profile http p {`
-  then `net vlan v {`): the paste was cut, or the object is inside the other; either way nothing
-  more is read.
+  then `net vlan v {`, or `sys global-settings {`: a module word and one more before the `{`):
+  the paste was cut, or the object is inside the other; either way nothing more is read.
 - **Comments and prompt lines**, always.
 - **Everything after a state the scan cannot be certain of**, to the end of the paste (before: to
   the end of the object). A quote that never closes loses the rest of the paste.

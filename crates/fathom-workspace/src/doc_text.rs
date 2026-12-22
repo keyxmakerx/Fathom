@@ -42,7 +42,12 @@ use fathom_ir::scalar::{Identifier, InterfaceName, Text};
 pub(crate) fn doc_credential_line(graph: &Graph, text: &str) -> Option<usize> {
     let names: OnceCell<BTreeSet<String>> = OnceCell::new();
     let mut fenced = false;
+    // A name/value pair over two lines, read on the raw lines (#525).
+    let across = crate::change::first_line(text, |_| false);
     for (idx, line) in text.lines().enumerate() {
+        if across == Some(idx + 1) {
+            return across;
+        }
         let opens = {
             let t = line.trim_start();
             t.starts_with("```") || t.starts_with("~~~")

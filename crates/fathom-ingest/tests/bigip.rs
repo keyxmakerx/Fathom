@@ -1210,6 +1210,41 @@ fn a_mid_word_quote_outside_a_stretch_holds_it_too() {
 /// understands (read off the run, 2026-12-22). It may only shrink.
 const RESIDUAL: usize = 0;
 
+/// #525, L5: a paste nested far deeper than tmsh prints is read in linear time, and what is
+/// past the depth cap is destroyed, not read. 16,000 levels took 31 s in a release build when
+/// each level carried its whole path.
+#[test]
+fn a_paste_nested_past_any_real_depth_is_destroyed_and_read_quickly() {
+    let mut paste = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..40 {
+        paste.push_str("    a {\n");
+    }
+    paste.push_str("    description \"Dp4q9z\"\n");
+    for _ in 0..40 {
+        paste.push_str("    }\n");
+    }
+    paste.push_str("}\nnet vlan /Common/v20 {\n    tag 20\n}\n");
+    let out = read(&paste);
+    let text = out.capture.text();
+    assert!(
+        !text.contains("Dp4q9z"),
+        "a value past the depth cap is read\n{text}"
+    );
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1, "{text}");
+
+    let mut deep = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..16_000 {
+        deep.push_str("a {\n");
+    }
+    let started = std::time::Instant::now();
+    let _ = read(&deep);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "16,000 levels took {took:?}"
+    );
+}
+
 /// #524's fifth security round (2026-12-21), each repro as the round wrote it: S is destroyed.
 #[test]
 fn the_fifth_rounds_repros_are_destroyed() {
@@ -1479,5 +1514,48 @@ fn many_descriptions_read_in_linear_time() {
     assert!(
         large < small * 8,
         "2,000 objects took {small:?} and 8,000 took {large:?}"
+    );
+}
+
+/// #524's tenth round: a VLAN's member is kept only as an interface in its real shape or a trunk
+/// the paste defines, and any object opening inside an open block, `sys global-settings {`
+/// included, stops the reading.
+#[test]
+fn the_tenth_rounds_repros_are_destroyed() {
+    for (paste, gone) in [
+        (
+            "net vlan /Common/v {\n    interfaces {\n        password \\\n        S3cretPw99\n    }\n    tag 20\n}\n",
+            "S3cretPw99",
+        ),
+        (
+            "net vlan /Common/v {\n    interfaces {\n        S3cretPw99 { }\n    }\n    tag 20\n}\n",
+            "S3cretPw99",
+        ),
+        (
+            "ltm profile http /Common/p {\nsys global-settings {\n    hostname Winter2026x\n}\n",
+            "Winter2026x",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+    }
+    let out = read(
+        "net trunk trunk1 {\n    interfaces {\n        1.3\n    }\n}\nnet vlan /Common/v {\n    interfaces {\n        1.1 { }\n        mgmt { }\n        trunk1 { }\n        trunk9 { }\n    }\n    tag 20\n}\n",
+    );
+    let text = out.capture.text();
+    for kept in ["1.1 {", "mgmt {", "trunk1 {", "tag 20"] {
+        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+    }
+    assert!(!text.contains("trunk9"), "{text}");
+    // Nothing after `sys global-settings {` opening inside a block is read, even once the
+    // braces balance again.
+    let out = read(
+        "ltm profile http /Common/p {\nsys global-settings {\n    hostname h1\n}\n}\nnet vlan /Common/v {\n    tag 20\n}\n",
+    );
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        0,
+        "{}",
+        out.capture.text()
     );
 }
