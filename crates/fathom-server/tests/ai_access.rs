@@ -2903,6 +2903,7 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
         text(&answer)
     );
     let proposal = idea_id(&answer);
+    let answer_of_proposal = answer.clone();
     let (now, _, reading) = read_for_change(addr, &app_key, a, "Device").await;
     assert_eq!(now, version, "a proposal changes nothing");
     assert!(!reading.contains("core-sw2"), "{reading}");
@@ -2927,6 +2928,31 @@ async fn an_ai_proposal_changes_nothing_until_a_person_accepts_it() {
     let (still, _, reading) = read_for_change(addr, &app_key, a, "Device").await;
     assert_eq!(still, version, "drawing an idea changes nothing");
     assert!(!reading.contains("core-sw2"), "{reading}");
+
+    // The person deciding is shown every operation in full (audit 2026-12-21 section 2); the connection that sent
+    // them is not sent them back.
+    assert!(
+        !text(&answer_of_proposal).contains("\"operations\""),
+        "the connection's own answer holds no operations: {}",
+        text(&answer_of_proposal)
+    );
+    let (status, listed) = browser(
+        addr,
+        &owner_session,
+        "GET",
+        &format!("/organisations/{o}/designs/{a}/ai-ideas"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&listed));
+    let listed = text(&listed);
+    assert!(
+        listed.contains("\"operations\":[{")
+            && listed.contains(&format!("\"element\":\"{device}\""))
+            && listed.contains(&format!("\"field\":\"{hostname}\""))
+            && listed.contains("\"value\":\"core-sw2\""),
+        "the person is shown the operation: {listed}"
+    );
 
     // Against a version the design is not at: refused.
     let (status, answer) = ai_call(

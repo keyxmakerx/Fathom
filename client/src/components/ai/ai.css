@@ -1171,3 +1171,51 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* What accepting an AI design idea changes, field by field (audit 2026-12-21 section 2), above the buttons. The
+   rows are the IP plan idea cards' own (.ai-diff); text keeps its line breaks, so a plan step or a document reads whole. */
+.ai-idea__changes {
+  margin: var(--s2) 0;
+  padding-top: var(--s2);
+  border-top: var(--rule-hair) solid var(--control-line);
+}
+
+.ai-idea__changes-h {
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: var(--s1);
+}
+
+.ai-idea__changes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  max-height: 24rem;
+  overflow-y: auto;
+}
+
+.ai-idea__change-h {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.ai-idea__change--removes .ai-idea__change-h {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.ai-idea__changes .ai-diff__old,
+.ai-idea__changes .ai-diff__new,
+.ai-idea__changes .ai-diff__held {
+  white-space: pre-wrap;
+}
+
+.ai-diff__held {
+  color: var(--muted);
+  font-style: italic;
+}
