@@ -336,7 +336,7 @@ server, access point). Per browser and design, never saved.
 
 **Device reading, the reader's SNMPv3** (ADR-0082 §4.1 and §4.5; `helpers/reader/src/{ber,usm,snmp,purposes,address}.rs`). Fathom's own SNMPv3, able to send only GetRequest, GetNextRequest and GetBulkRequest: authPriv with HMAC-SHA-512, -256 or the older -96 and AES-128, no MD5, DES or Set anywhere.
 
-**Device reading, read on a device** (ADR-0082 §4.2, §4.4; sign-off r100, all A; migration 0073; `src/device_reading.rs`, `src/design_api/device_read_routes.rs`, `components/reading/`). A range's login is withheld where the address is also drawn in a design the reader cannot open (`withhold_range_login`; `estate_addresses`, migration 0308).
+**Device reading, read on a device** (ADR-0082 §4.2, §4.4; sign-off r100, all A; migration 0073; `src/device_reading.rs`, `src/design_api/device_read_routes.rs`, `components/reading/`). A range's login is withheld where the address is also drawn in a design the reader cannot open (`withhold_range_login`; `estate_addresses`, migrations 0308 and 0309).
 
 **Device reading, a wait after a refused login and SSH key logins** (sign-off r117, findings 10 and 11; migration 0078; draft).
 

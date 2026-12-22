@@ -83,9 +83,9 @@ impl IndexKeys {
         }
     }
 
-    /// An address as [`replace_design`] stores it and [`drawing`] looks for it.
-    fn address_hash(&self, ip: IpAddr) -> Vec<u8> {
-        self.term_hash(&format!("address:{}", canonical_ip(ip)))
+    /// A block of addresses as [`replace_design`] stores it and [`drawing`] looks for it.
+    fn block_hash(&self, (first, len): Block) -> Vec<u8> {
+        self.term_hash(&format!("addresses:{first:032x}/{len}"))
     }
 
     pub(crate) fn term_hash(&self, term: &str) -> Vec<u8> {
@@ -396,21 +396,82 @@ pub fn rows_of(plain: &[u8]) -> Result<(Vec<Row>, DesignTags, DrawnAddresses), &
     ))
 }
 
-/// Every IP address in a design, each in one spelling ([`canonical_ip`]).
-pub type DrawnAddresses = BTreeSet<IpAddr>;
+/// The IP addresses a design carries, as address blocks: one address is a block of one, and a
+/// range is the fewest blocks that make it up exactly. Blocks, so the index can hold a keyed hash
+/// of each and still answer whether an address is inside a range of any length. Every block is
+/// kept as IPv6, an IPv4 address as its IPv4-mapped one, so both spellings are one address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawnAddresses(BTreeSet<Block>);
 
-/// The longest range of addresses taken one by one; a longer one gives its two ends.
-const RANGE_MOST: u128 = 1024;
+/// A block's first address, and how many of its leading bits all its addresses share.
+type Block = (u128, u8);
+
+fn as_v6(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(v4) => v4.to_ipv6_mapped().into(),
+        IpAddr::V6(v6) => v6.into(),
+    }
+}
+
+/// Every block that holds `ip`, one of each length.
+fn blocks_holding(ip: IpAddr) -> impl Iterator<Item = Block> {
+    let ip = as_v6(ip);
+    (0..=128u8).map(move |len| {
+        let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+        (ip & mask, len)
+    })
+}
+
+impl DrawnAddresses {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        blocks_holding(ip).any(|b| self.0.contains(&b))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn insert(&mut self, ip: IpAddr) {
+        self.0.insert((as_v6(ip), 128));
+    }
+
+    /// Every address from `lo` to `hi`. Two ends that make no range count as two addresses.
+    fn insert_range(&mut self, lo: IpAddr, hi: IpAddr) {
+        if lo.is_ipv4() != hi.is_ipv4() || as_v6(lo) > as_v6(hi) {
+            self.insert(lo);
+            self.insert(hi);
+            return;
+        }
+        let (mut lo, hi) = (as_v6(lo), as_v6(hi));
+        while lo <= hi {
+            // The largest block that starts at `lo` and does not pass `hi`.
+            let mut free = lo.trailing_zeros();
+            let last = loop {
+                let last = lo | u128::MAX.checked_shr(128 - free).unwrap_or(0);
+                if last <= hi {
+                    break last;
+                }
+                free -= 1;
+            };
+            self.0.insert((lo, (128 - free) as u8));
+            let Some(next) = last.checked_add(1) else {
+                return;
+            };
+            lo = next;
+        }
+    }
+}
 
 /// Every IP address any live thing or link in a design carries, whatever its kind and field: a
 /// device's, an interface's, a guest's NIC, an overlay or pool member, a next hop, a server a
 /// config names. Read from the values and not from a list of fields, so a kind added later is
 /// covered without anyone remembering to add it here. An address with a prefix length gives the
-/// address; a range gives each address in it, up to [`RANGE_MOST`].
+/// address, except a NAT pool's, which is every address the prefix covers; a range gives every
+/// address in it.
 ///
 /// Not found: an address inside longer text, such as a note, a URL or a captured config.
 pub fn addresses_of(snap: &Snapshot) -> DrawnAddresses {
-    let mut out = DrawnAddresses::new();
+    let mut out = DrawnAddresses::default();
     let live = |absent: bool, fields: &[fathom_graph::snap::FieldSnap], out: &mut _| {
         if !absent {
             for value in fields.iter().filter_map(|f| f.value.as_ref()) {
@@ -420,23 +481,8 @@ pub fn addresses_of(snap: &Snapshot) -> DrawnAddresses {
     };
     for n in &snap.nodes {
         live(n.absent_since.is_some(), &n.fields, &mut out);
-        // A NAT pool writes a range as two fields (`address A to B`).
         if n.absent_since.is_none() && n.id.kind == NodeKind::NatPool {
-            let end = |key| {
-                n.fields
-                    .iter()
-                    .find(|f| f.key == key)
-                    .and_then(|f| match &f.value {
-                        Some(Json::Str(s)) => bare_ip(s),
-                        _ => None,
-                    })
-            };
-            if let (Some(lo), Some(hi)) = (
-                end(NatPoolField::Address.key()),
-                end(NatPoolField::AddressTo.key()),
-            ) {
-                put_range(lo, hi, &mut out);
-            }
+            put_pool(&n.fields, &mut out);
         }
     }
     for e in &snap.edges {
@@ -465,23 +511,32 @@ fn bare_ip(text: &str) -> Option<IpAddr> {
     bare.parse().ok().map(canonical_ip)
 }
 
-fn put_range(lo: IpAddr, hi: IpAddr, out: &mut DrawnAddresses) {
-    out.extend([lo, hi]);
-    let span = |lo: u128, hi: u128| hi.checked_sub(lo).is_some_and(|n| n < RANGE_MOST);
-    match (lo, hi) {
-        (IpAddr::V4(a), IpAddr::V4(b)) => {
-            let (a, b) = (u32::from(a), u32::from(b));
-            if span(a.into(), b.into()) {
-                out.extend((a..=b).map(|n| IpAddr::V4(n.into())));
-            }
-        }
-        (IpAddr::V6(a), IpAddr::V6(b)) => {
-            let (a, b) = (u128::from(a), u128::from(b));
-            if span(a, b) {
-                out.extend((a..=b).map(|n| canonical_ip(IpAddr::V6(n.into()))));
-            }
-        }
-        _ => {}
+/// A NAT pool's addresses: a range written as two fields (`address A to B`), or every address its
+/// prefix covers (`address A/24`).
+fn put_pool(fields: &[fathom_graph::snap::FieldSnap], out: &mut DrawnAddresses) {
+    let end = |key| {
+        fields
+            .iter()
+            .find(|f| f.key == key)
+            .and_then(|f| match &f.value {
+                Some(Json::Str(s)) => Some(s.as_str()),
+                _ => None,
+            })
+    };
+    let Some(address) = end(NatPoolField::Address.key()) else {
+        return;
+    };
+    let Some(lo) = bare_ip(address) else { return };
+    if let Some(hi) = end(NatPoolField::AddressTo.key()).and_then(bare_ip) {
+        out.insert_range(lo, hi);
+    } else if let Some(len) = address
+        .split_once('/')
+        .and_then(|(_, len)| len.trim().parse::<u8>().ok())
+    {
+        // Counted from the end, so a mapped IPv4 address and an IPv6 one work alike.
+        let most = if address.contains(':') { 128 } else { 32 };
+        let len = 128 - most.max(len) + len;
+        out.0.extend(blocks_holding(lo).filter(|b| b.1 == len));
     }
 }
 
@@ -492,7 +547,7 @@ fn put_addresses(value: &Json, out: &mut DrawnAddresses) {
                 out.insert(ip);
             } else if let Some((lo, hi)) = s.split_once('-') {
                 if let (Some(lo), Some(hi)) = (bare_ip(lo), bare_ip(hi)) {
-                    put_range(lo, hi, out);
+                    out.insert_range(lo, hi);
                 }
             }
         }
@@ -1397,7 +1452,7 @@ pub async fn replace_design(
     )
     .await
     .map_err(db)?;
-    let hashes: Vec<Vec<u8>> = addresses.iter().map(|ip| keys.address_hash(*ip)).collect();
+    let hashes: Vec<Vec<u8>> = addresses.0.iter().map(|b| keys.block_hash(*b)).collect();
     tx.execute(
         "INSERT INTO estate_addresses (organisation_id, design_id, design_version, addresses) \
          VALUES ($1, $2, $3, $4)",
@@ -1890,18 +1945,22 @@ async fn devices_in(
     open_rows(tx, keys, organisation, &pairs).await
 }
 
-/// The designs whose index holds `address` on anything drawn in them ([`addresses_of`]).
+/// The designs whose index holds `address` on anything drawn in them ([`addresses_of`]), a range
+/// it falls in included. Always the same number of hashes looked for.
 pub async fn drawing(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
     organisation: &str,
     address: IpAddr,
 ) -> Result<BTreeSet<String>, String> {
+    let blocks: Vec<Vec<u8>> = blocks_holding(address)
+        .map(|b| keys.block_hash(b))
+        .collect();
     let rows = tx
         .query(
             "SELECT design_id FROM estate_addresses \
-             WHERE organisation_id = $1 AND addresses @> ARRAY[$2::bytea]",
-            &[&organisation, &keys.address_hash(address)],
+             WHERE organisation_id = $1 AND addresses && $2::bytea[]",
+            &[&organisation, &blocks],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -2120,7 +2179,7 @@ mod tests {
                     g.end_batch().unwrap();
                     let found = addresses_of(&g.to_snapshot().unwrap());
                     assert!(
-                        found.contains(&"10.20.0.50".parse().unwrap()),
+                        found.contains("10.20.0.50".parse().unwrap()),
                         "{named}: {found:?}"
                     );
                     covered.push(named);
@@ -2142,19 +2201,63 @@ mod tests {
     }
 
     #[test]
-    fn an_address_is_found_however_it_is_written_and_a_long_range_gives_its_ends() {
-        let found = |v: &str| {
-            let mut out = DrawnAddresses::new();
+    fn an_address_is_found_however_it_is_written_and_anywhere_in_a_range() {
+        let drawn = |v: &str| {
+            let mut out = DrawnAddresses::default();
             put_addresses(&Json::Str(v.to_string()), &mut out);
-            out.iter().map(|ip| ip.to_string()).collect::<Vec<_>>()
+            out
         };
-        assert_eq!(found("::ffff:10.20.0.9"), ["10.20.0.9"]);
-        assert_eq!(found("2001:db8:0::9/64"), ["2001:db8::9"]);
-        assert_eq!(found("10.20.0.8-10.20.0.10").len(), 3);
-        assert_eq!(found("10.20.0.0-10.29.0.0"), ["10.20.0.0", "10.29.0.0"]);
-        assert_eq!(found("2001:db8::1-2001:db8::3").len(), 3);
+        let holds = |v: &str, ip: &str| drawn(v).contains(ip.parse().unwrap());
+        assert!(holds("::ffff:10.20.0.9", "10.20.0.9"));
+        assert!(holds("10.20.0.9", "::ffff:10.20.0.9"));
+        assert!(holds("2001:db8:0::9/64", "2001:db8::9"));
+        // An interface's prefix is its own address, not its whole subnet.
+        assert!(!holds("10.20.0.9/24", "10.20.0.10"));
+        for (range, within, outside) in [
+            ("10.20.0.8-10.20.0.10", "10.20.0.9", "10.20.0.11"),
+            ("10.20.0.3-10.20.7.254", "10.20.3.9", "10.20.7.255"),
+            ("10.20.0.3-10.20.7.254", "10.20.0.3", "10.20.0.2"),
+            ("10.20.0.0-10.20.7.255", "10.20.7.255", "10.20.8.0"),
+            ("0.0.0.0-255.255.255.255", "10.0.0.1", "2001:db8::1"),
+            (
+                "2001:db8::1-2001:db8:0:ff::",
+                "2001:db8:0:9::7",
+                "2001:db8:0:ff::1",
+            ),
+            (
+                "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:db8::1",
+                "",
+            ),
+        ] {
+            assert!(holds(range, within), "{within} in {range}");
+            assert!(outside.is_empty() || !holds(range, outside), "{outside}");
+        }
+        // Ends the wrong way round, or of two families, are two addresses.
+        assert!(holds("10.20.0.9-10.20.0.1", "10.20.0.9"));
+        assert!(!holds("10.20.0.9-10.20.0.1", "10.20.0.5"));
+        assert!(!holds("10.20.0.9-2001:db8::1", "10.20.0.10"));
         for not in ["core-sw-01", "10.20.0", "10.20.0.9 is the core", "1-2", ""] {
-            assert!(found(not).is_empty(), "{not}");
+            assert!(drawn(not).is_empty(), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_range_is_exactly_the_blocks_that_make_it_up() {
+        // Every range in a small space, checked one address at a time.
+        let ip = |n: u32| IpAddr::V4((0x0A14_0000 + n).into());
+        for lo in 0..40 {
+            for hi in lo..40 {
+                let mut out = DrawnAddresses::default();
+                out.insert_range(ip(lo), ip(hi));
+                for n in 0..42 {
+                    assert_eq!(
+                        out.contains(ip(n)),
+                        (lo..=hi).contains(&n),
+                        "{lo}-{hi}: {n}"
+                    );
+                }
+            }
         }
     }
 
