@@ -40,6 +40,12 @@ export function HomeTabs({ tabs, current, onSelect, testIds }: HomeTabsProps) {
     return () => watch?.disconnect();
   }, [shown, current]);
 
+  // On a phone the row scrolls sideways; the chosen tab (Admin sits at the far end) is brought into view.
+  useLayoutEffect(() => {
+    const on = rowRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (on != null && typeof on.scrollIntoView === 'function') on.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [current]);
+
   if (tabs.length < 2) return null;
   return (
     <div className={mark != null ? 'home-tabs home-tabs--marked' : 'home-tabs'} role="tablist" aria-label="Home" ref={rowRef}>
