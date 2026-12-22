@@ -26,6 +26,10 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
   if (calls == null || planId == null || closesAt === undefined) return null;
   const unknown = closesAt === 'unknown';
   const open = closesAt !== null && !unknown;
+  // Shown while the maintenance is under way, and whenever a window is (or may be) open, whatever the
+  // stage: a Done refused for lack of `firmware`, or an undone Start, leaves one open that nobody
+  // would otherwise see after a reload (audit of #532, finding 2).
+  if (controller.plan?.stage !== 'doing' && !open && !unknown && controller.firmwareWindowNote == null) return null;
   return (
     <p className={`plans-fwwin${open ? ' plans-fwwin--open' : ''}`} data-testid="plans-firmware-window" data-open={open ? 'yes' : 'no'}>
       <span className="plans-fwwin__text">{unknown ? "Couldn't read the firmware window. It may still be open." : open ? `Firmware window open, closes ${closesWords(closesAt)}` : 'No firmware window open. A firmware link can only be given while one is.'}</span>
@@ -33,6 +37,7 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
         <button
           type="button"
           className="plans-link"
+          title={open || unknown ? 'Closing voids every link not yet used. A download already under way finishes.' : undefined}
           onClick={() =>
             void (open || unknown ? calls.close(planId) : calls.open(planId)).then((note) => {
               controller.setFirmwareWindowNote(note);

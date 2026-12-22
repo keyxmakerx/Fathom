@@ -260,11 +260,15 @@ describe('the commands the server writes per platform', () => {
 
 describe('the one-time link', () => {
   it('reads the url, the hash and when it ends', async () => {
-    signed.mockResolvedValue(bytes({ image_id: 'I1', filename: 'a.tgz', byte_length: 5, sha256: HASH, fetch_url: 'https://fathom.example/firmware/fetch/abc', fetch_token_id: 't', fetch_url_expires_at_unix: 1234, issued_seq: 1, commands: COMMANDS }));
-    const link = await issueFetchLink('org', 'I1', 'W1');
+    signed.mockResolvedValue(bytes({ image_id: 'I1', filename: 'a.tgz', byte_length: 5, sha256: HASH, fetch_url: 'https://fathom.example/firmware/fetch/abc', fetch_token_id: 't', fetch_url_expires_at_unix: 1234, issued_seq: 1, allowed_sources: ['10.0.0.5/32', '10.1.0.0/24'], commands: COMMANDS }));
+    const link = await issueFetchLink('org', 'I1', 'W1', ['10.1.0.0/24', '10.0.0.5']);
     expect(link).toMatchObject({ url: 'https://fathom.example/firmware/fetch/abc', expiresAtUnix: 1234, sha256: HASH });
     expect(link.commands?.expectedSha256).toBe(HASH);
+    expect(link.allowedSources).toEqual(['10.0.0.5/32', '10.1.0.0/24']);
     expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/fetch-urls', expect.anything());
+    // The body carries the sorted list and the window, in canonical order.
+    const body = new TextDecoder().decode(signed.mock.calls.at(-1)![2] as Uint8Array);
+    expect(body).toBe('{"allowed_sources":["10.0.0.5","10.1.0.0/24"],"window":"W1"}\n');
   });
 });
 

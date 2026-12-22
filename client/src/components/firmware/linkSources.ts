@@ -1,0 +1,52 @@
+// The addresses a one-time link may be fetched from. A link with no list works from anywhere, so
+// the server refuses one; Fathom's page always sends the list, prefilled from the devices'
+// management addresses and editable, because a device may fetch from another interface.
+
+/** The widest a list entry may be, as the server enforces it: IPv4 /16, IPv6 /48. */
+const NARROWEST_V4 = 16;
+const NARROWEST_V6 = 48;
+export const MAX_SOURCES = 64;
+
+export type Sources = { list: string[] } | { problem: string };
+
+/** What a device's management address says as an address: "10.0.0.5/24" is "10.0.0.5". */
+export function bareAddress(text: string): string {
+  const head = (text.trim().split('/')[0] ?? '').trim();
+  return /^[0-9a-fA-F:.]+$/.test(head) && (head.includes('.') || head.includes(':')) ? head : '';
+}
+
+/** The distinct addresses of these devices, in the order given. */
+export function addressesOf(managementAddresses: readonly string[]): string[] {
+  return [...new Set(managementAddresses.map(bareAddress).filter((a) => a !== ''))];
+}
+
+/** One entry, as the server would read it; null when it is plainly not an address or range. */
+function entryProblem(entry: string): string | null {
+  const m = /^([0-9a-fA-F:.]+)(?:\/(\d{1,3}))?$/.exec(entry);
+  if (!m) return `"${entry}" is not an address or a range such as 10.0.0.5 or 10.1.0.0/24.`;
+  const addr = m[1]!;
+  const v6 = addr.includes(':');
+  const v4 = !v6 && /^\d{1,3}(\.\d{1,3}){3}$/.test(addr) && addr.split('.').every((o) => Number(o) <= 255);
+  if (!v6 && !v4) return `"${entry}" is not an address or a range such as 10.0.0.5 or 10.1.0.0/24.`;
+  if (v6 && addr.toLowerCase().startsWith('::ffff:')) return `"${entry}" is an IPv4 address written as IPv6. Write the IPv4 address.`;
+  if (m[2] !== undefined) {
+    const prefix = Number(m[2]);
+    if (prefix > (v6 ? 128 : 32)) return `"${entry}" has too long a prefix.`;
+    if (prefix < (v6 ? NARROWEST_V6 : NARROWEST_V4)) {
+      return `"${entry}" is too wide to be a limit. Use /${v6 ? NARROWEST_V6 : NARROWEST_V4} or narrower.`;
+    }
+  }
+  return null;
+}
+
+/** Reads what a person typed: addresses and ranges separated by commas, spaces or new lines. */
+export function parseSources(text: string): Sources {
+  const entries = [...new Set(text.split(/[\s,]+/).filter((e) => e !== ''))];
+  if (entries.length === 0) return { problem: 'Add the addresses the devices will fetch from. A link with no list would work from anywhere.' };
+  if (entries.length > MAX_SOURCES) return { problem: `At most ${MAX_SOURCES} addresses or ranges.` };
+  for (const e of entries) {
+    const problem = entryProblem(e);
+    if (problem !== null) return { problem };
+  }
+  return { list: entries };
+}

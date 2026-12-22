@@ -136,13 +136,27 @@ const freshImages = () => [
 
 /** Installs the stub on a page. `mode`: 'on' serves the list; 'off' answers the bare 404 a server without firmware gives. */
 async function stub(page, { mode = 'on', steward = true } = {}) {
-  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [] };
+  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [],
+    // One maintenance is under way (a link is only given inside one); Start on a plan opens another.
+    windows: [{ window: fwId(90), plan: 'maintenance-plan:UNDERWAY', expires_at_unix: NOW + 3600 }] };
   const reply = (route, status, obj) => route.fulfill({ status, contentType: 'application/json', body: obj === undefined ? '' : JSON.stringify(obj) });
   await page.route(/\/(organisations\/[^/]+\/scopes\/[^/]+\/firmware|organisations\/[^/]+\/firmware\/.*|firmware-upload\/.*)$/, async (route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const method = req.method();
     if (mode === 'off') return reply(route, 404);
+    const win = /\/firmware\/windows(?:\/([^/]+))?(\/close)?$/.exec(path);
+    if (win) {
+      if (method === 'GET') return reply(route, 200, { windows: state.windows });
+      const sent = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
+      if (win[2]) {
+        state.windows = state.windows.filter((w) => w.plan !== sent.plan);
+        return reply(route, 200, { closed: true, urls_voided: 0 });
+      }
+      const opened = { window: fwId(91 + state.windows.length), plan: sent.plan, expires_at_unix: NOW + 86400 };
+      state.windows = state.windows.filter((w) => w.plan !== sent.plan).concat(opened);
+      return reply(route, 200, { ...opened, design: sent.design, opened_seq: 5 });
+    }
     if (path.endsWith(`/scopes/${SCOPE}/firmware`)) {
       if (method === 'GET') return reply(route, 200, state.images);
       if (method === 'POST') {
@@ -176,7 +190,10 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
       const hit = state.images.find((i) => i.image_id === fetchUrl[1]);
       if (!hit) return route.fulfill({ status: 404, body: 'no such image\n' });
       state.links += 1;
+      const sentBody = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
+      state.linkBodies.push(sentBody);
       return reply(route, 200, {
+        allowed_sources: sentBody.allowed_sources ?? [],
         image_id: hit.image_id, filename: hit.filename, sha256: hit.sha256, fetch_url: FETCH_URL,
         fetch_url_expires_at_unix: NOW + 900, commands: commandsFor(hit.platform, hit.filename, hit.sha256, FETCH_URL),
       });
@@ -346,9 +363,20 @@ try {
     const img = (await T(page, 'firmware-image').innerText()).replace(/\s+/g, ' ');
     check('[image] the page shows file, SHA-256, models, running, behind', /junos-arm-32-23\.4R2\.tgz/.test(img) && new RegExp(SHA[1]).test(img) && /EX2300-24P/.test(img) && /Running/.test(img) && /Behind/.test(img), img.slice(0, 260));
     await shot(page, '3-image');
+    // A link with no list would work from anywhere: the page will not ask for one without a list.
+    await T(page, 'firmware-image').getByRole('button', { name: 'Get a one-time link' }).click();
+    await settle(page, 300);
+    check('[image] no list: the page says to add addresses and asks the server for nothing', /Add the addresses the devices will fetch from/.test(await T(page, 'fw-link-sources').innerText()) && server.links === 0, await T(page, 'fw-link-sources').innerText());
+    await T(page, 'fw-link-sources').locator('input').fill('10.0.0.0/8');
+    await T(page, 'firmware-image').getByRole('button', { name: 'Get a one-time link' }).click();
+    await settle(page, 300);
+    check('[image] a range too wide to be a limit is refused on the page', /too wide/.test(await T(page, 'fw-link-sources').innerText()) && server.links === 0, await T(page, 'fw-link-sources').innerText());
+    await T(page, 'fw-link-sources').locator('input').fill('10.1.0.0/24, 10.0.0.5');
+    await shot(page, '3a-image-sources');
     await T(page, 'firmware-image').getByRole('button', { name: 'Get a one-time link' }).click();
     await T(page, 'fw-link').waitFor({ timeout: 5_000 });
     await settle(page, 300);
+    check('[image] the list went to the server sorted, and the link says where it works from', JSON.stringify(server.linkBodies.at(-1)?.allowed_sources) === '["10.0.0.5","10.1.0.0/24"]' && /Works only from 10\.0\.0\.5, 10\.1\.0\.0\/24/.test(await T(page, 'fw-link').innerText()), JSON.stringify(server.linkBodies.at(-1)));
     const linkText = (await T(page, 'fw-link').innerText()).replace(/\s+/g, ' ');
     check('[image] a link is shown masked, with its expiry and SHA-256', /fathom\.example\/fw\/fetch\//.test(linkText) && !linkText.includes('Zk3Jq9XvT2mP7sLw4NcR8tYb') && /file copy https:\/\/fathom\.example\/fw\/fetch\/•+ \/var\/tmp\//.test(linkText) && /Works once/.test(linkText) && linkText.includes(SHA[1]), linkText);
     await shot(page, '3b-image-link');
@@ -530,6 +558,12 @@ try {
     check('[plan] the open step is the fetch step', /Fetch the image/i.test(await current.innerText()), await current.innerText());
     await current.scrollIntoViewIfNeeded();
     await shot(page, '13-plan-fetch-step');
+    // The list starts from the devices' addresses and the person can change it before any link is made.
+    const planSources = T(page, 'plans-firmware').locator('[data-testid=fw-link-sources] input');
+    check('[plan] a list of addresses is shown above the link', (await planSources.count()) === 1);
+    if ((await planSources.inputValue()) === '') await planSources.fill('10.20.0.5');
+    await T(page, 'plans-firmware').scrollIntoViewIfNeeded();
+    await shot(page, '13b-plan-sources');
     await current.getByRole('button', { name: 'Copy command' }).click();
     await settle(page, 600);
     const clip = await page.evaluate(() => navigator.clipboard.readText());
@@ -538,6 +572,13 @@ try {
     check('[plan] the one-time link box now shows, masked', /fathom\.example\/fw\/fetch\//.test(await T(page, 'plans-firmware').innerText()) && !(await T(page, 'plans-firmware').innerText()).includes('Zk3Jq9XvT2mP7sLw4NcR8tYb'));
     await T(page, 'plans-firmware').scrollIntoViewIfNeeded();
     await shot(page, '14-plan-link');
+    // The same panel in dark (a phone has no right-click menu to open a plan from).
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await T(page, 'plans-firmware').scrollIntoViewIfNeeded();
+    await shot(page, '14b-plan-link-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 400);
     await T(page, 'plans-firmware').getByRole('button', { name: 'Copy link' }).click();
     await settle(page, 400);
     check('[plan] Copy link copies the whole url', (await page.evaluate(() => navigator.clipboard.readText())) === FETCH_URL);
@@ -559,10 +600,14 @@ try {
     check('[them] two models are behind, so it asks which', pick.length === 2 && pick.some((t) => /EX2300-24P . 3/.test(t)) && pick.some((t) => /C9300-48P . 1/.test(t)), pick.join(' | '));
     await shot(page, '15a-plan-for-them-pick');
     await page.locator('.fw-pop').getByRole('menuitem', { name: /EX2300-24P/ }).click();
-    await page.waitForSelector('[data-testid=plans-panel]', { timeout: 10_000 });
+    // Said, not thrown: a drive that dies here never reaches the dark and phone shots after it.
+    const panelCame = await page.waitForSelector('[data-testid=plans-panel]', { timeout: 10_000 }).then(() => true, () => false);
+    check('[them] the plan panel comes up', panelCame);
     await settle(page, 1200);
-    const band = ((await T(page, 'plans-band').innerText()) + ' ' + (await T(page, 'plans-panel').innerText())).replace(/\s+/g, ' ');
-    check('[them] choosing the model makes the plan for its three devices', /Upgrade EX2300-24P to 23\.4R2/.test(band) && /Devices . 3/i.test(band), band.slice(0, 160));
+    if (panelCame) {
+      const band = ((await T(page, 'plans-band').innerText()) + ' ' + (await T(page, 'plans-panel').innerText())).replace(/\s+/g, ' ');
+      check('[them] choosing the model makes the plan for its three devices', /Upgrade EX2300-24P to 23\.4R2/.test(band) && /Devices . 3/i.test(band), band.slice(0, 160));
+    }
     await shot(page, '15-plan-for-them');
     check('[them] no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
@@ -636,6 +681,11 @@ try {
     await page.getByRole('button', { name: '23.4R2', exact: true }).click();
     await settle(page, 500);
     await shot(page, `21-${tag}-image`);
+    await T(page, 'fw-link-sources').locator('input').fill('10.1.0.0/24, 10.0.0.5');
+    await T(page, 'firmware-image').getByRole('button', { name: 'Get a one-time link' }).click();
+    await T(page, 'fw-link').waitFor({ timeout: 5_000 });
+    check(`[${tag}] the image page with a link does not overflow sideways`, (await noOverflow(page, '[data-testid=firmware-image]')) === '', await noOverflow(page, '[data-testid=firmware-image]'));
+    await shot(page, `21b-${tag}-image-link`);
     await goKind(page, 'Models');
     await openModelRow(page, 'EX2300-24P');
     await T(page, 'firmware-model').waitFor({ timeout: 8_000 });
@@ -665,6 +715,10 @@ try {
     check(`[${tag}] the plan panel does not overflow sideways`, (await noOverflow(page, '[data-testid=plans-panel]')) === '', await noOverflow(page, '[data-testid=plans-panel]'));
     await T(page, 'plans-add-step').scrollIntoViewIfNeeded();
     await shot(page, `24-${tag}-plan`);
+    if ((await T(page, 'plans-firmware').count()) > 0) {
+      await T(page, 'plans-firmware').scrollIntoViewIfNeeded();
+      await shot(page, `24b-${tag}-plan-sources`);
+    }
     check(`[${tag}] no uncaught page errors`, pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }
