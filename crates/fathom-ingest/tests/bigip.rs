@@ -2042,17 +2042,31 @@ fn past_every_limit_the_secret_after_it_is_destroyed() {
 
 /// The security round on #540: a self IP naming a traffic group the paste never defines looked
 /// its group up by walking every node, so 20,000 of them took 46 s (3.4 s on main, which did not
-/// read the line). The lookup is a range over an index by name now.
+/// read the line). The lookup is a range over an index by name now, so the cost is linear: 20,000
+/// take about twice what 10,000 do, where the walk took four times. The ratio is the test, since
+/// the whole cost differs between machines (about 2.3 s in a release build, 10 to 20 s in a debug
+/// one); each size is timed twice and the faster kept.
 #[test]
-fn twenty_thousand_self_ips_naming_undefined_traffic_groups_read_quickly() {
-    let paste: String = (0..20_000)
-        .map(|i| format!("net self s{i} {{\n    traffic-group g{i}\n}}\n"))
-        .collect();
-    let started = std::time::Instant::now();
-    let out = read(&paste);
-    let took = started.elapsed();
-    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
-    assert_eq!(out.fragment.pending.len(), 20_000);
+fn twenty_thousand_self_ips_naming_undefined_traffic_groups_read_in_linear_time() {
+    let time = |n: usize| {
+        let paste: String = (0..n)
+            .map(|i| format!("net self s{i} {{\n    traffic-group g{i}\n}}\n"))
+            .collect();
+        (0..2)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let out = read(&paste);
+                let took = started.elapsed();
+                assert_eq!(out.fragment.pending.len(), n);
+                took
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let half = time(10_000);
+    let full = time(20_000);
+    let ratio = full.as_secs_f64() / half.as_secs_f64().max(1e-3);
+    assert!(ratio < 2.75, "10,000 took {half:?}, 20,000 took {full:?}");
 }
 
 /// #540's check: the line cap does not bound words, and a list on one line gives a statement per
