@@ -87,6 +87,9 @@ RE_USER='^w[a-z0-9]{12}$'
 RE_HASH='^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$'
 RE_IMAGE='^[0-9A-Z]{26}\.img$'
 RE_SHA='^[0-9a-f]{64}$'
+# Every tool run while the lock is held (useradd, chpasswd, userdel, sshd -t) has a time limit: a hung one must not
+# hold every other admission and end for ever (round 5 review). Seconds.
+TOOL_SECONDS=${FATHOM_TOOL_SECONDS:-30}
 RE_SIZE='^[1-9][0-9]{0,12}$'
 RE_FILE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
 RE_EXPIRES='^[0-9]{1,12}$'
@@ -189,7 +192,7 @@ remove_account() {
   [[ $u =~ $RE_USER ]] || return 0
   id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "$GROUP" || return 0
   kill_user "$u"
-  userdel "$u" 2>/dev/null || true
+  timeout "$TOOL_SECONDS" userdel "$u" 2>/dev/null || true
   rm -rf -- "${SFTP_ROOT:?}/${u:?}" "${SCP_ROOT:?}/${u:?}" "${PROTO_DIR:?}/${u:?}"
 }
 
@@ -217,10 +220,10 @@ copy_image() { # sha size image
   rm -f -- "$fail"
   failed() { printf '%s\n' "$1" >"$fail"; rm -f -- "$tmp" "$pidf"; exit 1; }
   (umask 077; : >"$tmp") || failed "store not writable"
-  nice -n 19 timeout "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
+  nice -n 19 timeout --foreground "${FATHOM_COPY_SECONDS:-1800}" dd if="$IMAGES/$image" of="$tmp" iflag=nofollow,nonblock,fullblock,count_bytes \
     bs=1M count=$((size + 1)) status=none 2>/dev/null || failed "image could not be copied"
   [[ $(stat -c %s "$tmp") == "$size" ]] || failed "image is not the size Fathom recorded"
-  [[ $(nice -n 19 timeout "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
+  [[ $(nice -n 19 timeout --foreground "${FATHOM_COPY_SECONDS:-1800}" sha256sum <"$tmp" | cut -d' ' -f1) == "$sha" ]] || failed "image does not match its hash"
   chmod 0444 "$tmp"
   # The last step under the lock the sweep takes: the copy never exists for an instant with nothing holding it.
   open_lock; lock
@@ -278,7 +281,11 @@ image_state() { # uses G_image G_sha256 G_size
   if ((avail <= G_size + FLOOR)); then REJECT="not enough free space for the image"; return 2; fi
   if ((total + G_size > STORE_MAX)); then REJECT="the image store is full"; return 2; fi
   if ((reserved > 0 && (avail - reserved <= G_size + FLOOR || total + reserved + G_size > STORE_MAX))); then return 1; fi
+  # Job control for this one start only: the copy is its own process group (pgid = its pid), and so is every
+  # process it makes (`timeout --foreground` does not start a group of its own), so Done can kill the whole group.
+  set -m
   (copy_image "$G_sha256" "$G_size" "$G_image") </dev/null >/dev/null 2>&1 9>&- &
+  set +m
   printf '%s %s\n' "$!" "$G_size" >"$pidf"
   COPIES+=("$!")
   return 1
@@ -304,13 +311,13 @@ create_accounts() { # uses G_*; non-zero with $REJECT on any failure
   # The OS expiry is a date, so a day late: a backstop. This helper is the real expiry.
   until=$(date -u -d "@$((G_expires + 86400))" +%F)
 
-  useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SFTP_ROOT/$G_sftp_user" \
+  timeout "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SFTP_ROOT/$G_sftp_user" \
     --shell /usr/sbin/nologin --expiredate "$until" "$G_sftp_user" || { REJECT="useradd failed"; return 1; }
-  useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SCP_ROOT/$G_scp_user" \
+  timeout "$TOOL_SECONDS" useradd --no-create-home --no-user-group --gid "$GROUP" --home-dir "$SCP_ROOT/$G_scp_user" \
     --shell /bin/sh --expiredate "$until" "$G_scp_user" || { REJECT="useradd failed"; return 1; }
   # The hash goes in on stdin, never on a command line.
-  printf '%s:%s\n' "$G_sftp_user" "$G_hash" | chpasswd -e || { REJECT="chpasswd failed"; return 1; }
-  printf '%s:%s\n' "$G_scp_user" "$G_hash" | chpasswd -e || { REJECT="chpasswd failed"; return 1; }
+  printf '%s:%s\n' "$G_sftp_user" "$G_hash" | timeout "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
+  printf '%s:%s\n' "$G_scp_user" "$G_hash" | timeout "$TOOL_SECONDS" chpasswd -e || { REJECT="chpasswd failed"; return 1; }
 
   # SFTP: a chroot (root-owned, not writable) holding a hard link to the one verified copy.
   install -d -m 0755 -o root -g root "$SFTP_ROOT/$G_sftp_user" || { REJECT="mkdir failed"; return 1; }
@@ -397,7 +404,7 @@ admit_locked() { # uses G_*; the whole admission is under the lock the sweep tak
   rm -f -- "$STORE/.hold-$G_sha256"
   [[ -e $CONFD/$G_grant.users ]] || { drop_partial; return 1; }   # ended while it was being made
   write_conf
-  if ! sshd -t -f /etc/ssh/sshd_config 2>/dev/null; then
+  if ! timeout "$TOOL_SECONDS" sshd -t -f /etc/ssh/sshd_config 2>/dev/null; then
     refuse "$G_grant" "sshd would not accept the config"
     drop_partial
     sweep_store_locked
@@ -494,10 +501,34 @@ ends() {
   beat ends
 }
 
-# A copy nobody wants any more (every grant that named its image has gone: Done, a retire) is stopped and its
+# Is any spool grant for this image still live? Counted by what the grants SAY, not by the files: a file past its
+# own `expires` line is over and wants nothing (round 5 review, item 4), whether or not the server has swept it yet.
+sha_wanted() { # sha
+  local f e now
+  now=$(date +%s)
+  while IFS= read -r -d '' f; do
+    e=$(timeout 5 grep -m1 -E -- '^expires=[0-9]{1,12}$' "$f" 2>/dev/null) || continue
+    e=${e#expires=}
+    ((e > now)) && return 0
+  done < <(find "$SPOOL" -maxdepth 1 -type f -name '*.grant' -exec timeout 5 grep -qsx -- "sha256=$1" {} \; -print0 2>/dev/null)
+  return 1
+}
+
+# Kill a copy and EVERYTHING it started: its process group (pgid = its pid, see image_state), so `sha256sum` cannot
+# be left holding the deleted file. Only a group that really is the copy's own is signalled, never ours.
+stop_copy() { # pid
+  local pid=$1 pg c
+  pg=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | awk '{print $3}')
+  if [[ $pg == "$pid" ]] && ((pid > 1)); then kill -KILL -- "-$pid" 2>/dev/null; fi
+  for c in $(pgrep -P "$pid" 2>/dev/null); do pkill -KILL -P "$c" 2>/dev/null; kill -KILL "$c" 2>/dev/null; done
+  kill -KILL "$pid" 2>/dev/null
+  return 0
+}
+
+# A copy nobody wants any more (every live grant that named its image has gone: Done, a retire) is stopped and its
 # partial file removed, rather than being left to run to the end (review round 4, item 4).
 reap_copies() {
-  local pf name sha pid c
+  local pf name sha pid
   for pf in "$STORE"/.pid-*; do
     [[ -e $pf ]] || continue
     name=${pf##*/}
@@ -507,9 +538,8 @@ reap_copies() {
     pid=''
     { read -r pid _ <"$pf"; } 2>/dev/null
     [[ $pid =~ ^[0-9]+$ ]] || { rm -f -- "$pf"; continue; }
-    [[ -n $(find "$SPOOL" -maxdepth 1 -type f -name '*.grant' -exec timeout 5 grep -qsx -- "sha256=$sha" {} \; -print -quit 2>/dev/null) ]] && continue
-    for c in $(pgrep -P "$pid" 2>/dev/null); do pkill -KILL -P "$c" 2>/dev/null; kill -KILL "$c" 2>/dev/null; done
-    kill -KILL "$pid" 2>/dev/null
+    sha_wanted "$sha" && continue
+    stop_copy "$pid"
     rm -f -- "$STORE/.copy-$name" "$pf"
     log "stopped the copy of $name: no grant wants it any more"
   done

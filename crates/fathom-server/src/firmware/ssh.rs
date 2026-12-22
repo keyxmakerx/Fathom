@@ -36,8 +36,12 @@ use crate::keys;
 pub const GRANT_MAX_SECONDS: i64 = 4 * 3600;
 /// Live grants one window may hold at once: each is two accounts on a root helper.
 pub const MAX_LIVE_GRANTS_PER_WINDOW: i64 = 10;
+/// Live grants one organisation may hold at once, across all its windows (`FATHOM_SSH_FETCH_MAX_PER_ORG`
+/// changes it). Under the server-wide limit below, so one organisation cannot use up the room for the others.
+pub const DEFAULT_MAX_LIVE_GRANTS_PER_ORG: i64 = 16;
 /// Live grants on the whole server, counted from the spool (the add-on's own list, for every organisation). The
 /// sidecar admits no more than this either, so a crowd can neither starve it nor have its helper fall behind.
+/// A spool file past its own `expires` line is not live and never counts (round 5 review, item 1).
 pub const MAX_LIVE_GRANTS: usize = 64;
 /// Password length, from [`PASSWORD_ALPHABET`]: about 116 bits.
 const PASSWORD_LENGTH: usize = 20;
@@ -60,6 +64,9 @@ pub struct SshFetchConfig {
     pub host: String,
     /// `FATHOM_SSH_FETCH_PORT`, default 2222.
     pub port: u16,
+    /// `FATHOM_SSH_FETCH_MAX_PER_ORG`, default [`DEFAULT_MAX_LIVE_GRANTS_PER_ORG`]: live grants one organisation
+    /// may hold, 1 to [`MAX_LIVE_GRANTS`].
+    pub org_max: i64,
 }
 
 impl SshFetchConfig {
@@ -84,11 +91,20 @@ impl SshFetchConfig {
                 .filter(|p| *p != 0)
                 .ok_or("FATHOM_SSH_FETCH_PORT is not a port number")?,
         };
+        let org_max = match get("FATHOM_SSH_FETCH_MAX_PER_ORG").filter(|v| !v.is_empty()) {
+            None => DEFAULT_MAX_LIVE_GRANTS_PER_ORG,
+            Some(n) => n
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (1..=MAX_LIVE_GRANTS as i64).contains(n))
+                .ok_or("FATHOM_SSH_FETCH_MAX_PER_ORG is not a number from 1 to 64")?,
+        };
         Ok(Some(Self {
             spool: PathBuf::from(spool),
             info: PathBuf::from(info),
             host,
             port,
+            org_max,
         }))
     }
 
@@ -414,6 +430,223 @@ pub fn remove_spool_all(dir: &Path, ids: &[String]) {
     }
 }
 
+// ---- The sweep ----
+
+/// How old a spool file's last change must be before a sweep acts on what the database says about it. A request
+/// writes or renames a file BEFORE its transaction commits, so a newer file may belong to a request still in
+/// flight; no request holds a transaction this long.
+pub const SWEEP_MIN_AGE_SECONDS: i64 = 60;
+/// How often the server sweeps the spool on its own.
+pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn is_grant_id(id: &str) -> bool {
+    id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The `expires=` line of a spool file, as unix seconds. `None` for a file that cannot be read or has none.
+fn spool_expires(path: &Path) -> Option<i64> {
+    use std::io::Read;
+    let mut text = String::new();
+    // A spool file is about 400 bytes; never read more than a few KiB of whatever is there.
+    std::fs::File::open(path)
+        .ok()?
+        .take(8192)
+        .read_to_string(&mut text)
+        .ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("expires="))?
+        .parse()
+        .ok()
+}
+
+/// Spool files (`<id>.grant`) that are still live at `now`: past their own `expires` line they are over, and an
+/// expired file must never take room from anyone (round 5 review, item 1). A file whose expiry cannot be read
+/// counts, so the limit errs on the side of refusing.
+pub fn live_spool_files(dir: &Path, now: i64) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".grant").is_some_and(is_grant_id)
+        })
+        .filter(|e| spool_expires(&e.path()).is_none_or(|x| x > now))
+        .count()
+}
+
+/// Remove every `<id>.grant` whose own `expires` line has passed. No database is needed: the file says when it is
+/// over, and the sidecar has already ended the accounts at that time. Returns how many went.
+pub fn sweep_expired(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = now_unix();
+    let mut gone = 0;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.strip_suffix(".grant").is_some_and(is_grant_id) {
+            continue;
+        }
+        if spool_expires(&entry.path()).is_some_and(|x| x <= now)
+            && std::fs::remove_file(entry.path()).is_ok()
+        {
+            gone += 1;
+        }
+    }
+    gone
+}
+
+/// What one sweep did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// Files past their own expiry, removed.
+    pub expired: usize,
+    /// Files of grants the database says are over (or never was), removed.
+    pub removed: usize,
+    /// `.ending` files of grants the database says are live, put back.
+    pub restored: usize,
+    /// Live grants of a closed window whose file would not go before, ended now.
+    pub ended: usize,
+}
+
+/// One pass over the spool, deciding every file from the DATABASE's state, not from the outcome of any request
+/// (round 5 review, items 1, 3 and 6):
+///  - an expired `.grant` goes (its own line says so);
+///  - a file whose grant is over (ended, expired, or no such row) goes, whichever name it has: a commit that was
+///    applied but reported as failed once put an ended grant's file back, and this removes it again;
+///  - an `.ending` file of a grant that is still live and whose window is open is put back as `.grant`: the request
+///    that renamed it never committed;
+///  - a live grant of a window that has closed (its file would not go when Done ran) is renamed away and ended now.
+///
+/// A file changed less than `min_age` seconds ago is left alone: its request may still be in flight.
+pub async fn sweep(
+    pool: &deadpool_postgres::Pool,
+    cfg: &SshFetchConfig,
+    min_age: i64,
+) -> Result<Swept, FirmwareError> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = Swept {
+        expired: sweep_expired(&cfg.spool),
+        ..Swept::default()
+    };
+    let now = now_unix();
+    let mut files: Vec<(String, bool)> = Vec::new(); // (id, is_ending)
+    for entry in std::fs::read_dir(&cfg.spool)
+        .map_err(FirmwareError::Storage)?
+        .filter_map(Result::ok)
+    {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let (id, ending) = match (name.strip_suffix(".grant"), name.strip_suffix(".ending")) {
+            (Some(id), _) => (id, false),
+            (_, Some(id)) => (id, true),
+            _ => continue,
+        };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if is_grant_id(id) && meta.is_file() && now - meta.ctime() >= min_age {
+            files.push((id.to_string(), ending));
+        }
+    }
+    for (id, ending) in files {
+        let mut client = pool.get().await?;
+        let tx = client.transaction().await?;
+        crate::firmware::enter_sweep_custody(&tx).await?;
+        let row = tx
+            .query_opt(
+                "SELECT organisation_id, window_id, ended_at IS NOT NULL, expires_at <= now() \
+                 FROM firmware_ssh_grants WHERE id = $1",
+                &[&id],
+            )
+            .await?;
+        tx.commit().await?;
+        let file = |ext: &str| cfg.spool.join(format!("{id}.{ext}"));
+        let Some(row) = row else {
+            // Nothing in the database: the request that wrote it never committed, and it is old enough that it is not
+            // still running.
+            if std::fs::remove_file(file(if ending { "ending" } else { "grant" })).is_ok() {
+                out.removed += 1;
+            }
+            continue;
+        };
+        let organisation: String = row.get(0);
+        let window: String = row.get(1);
+        let over = row.get::<_, bool>(2) || row.get::<_, bool>(3);
+        if over {
+            if std::fs::remove_file(file(if ending { "ending" } else { "grant" })).is_ok() {
+                out.removed += 1;
+            }
+            continue;
+        }
+        // Live: the window decides.
+        let tx = client.transaction().await?;
+        crate::repo::set_custody_tenant(&tx, &organisation).await?;
+        let closed = tx
+            .query_opt(
+                "SELECT closed_at IS NOT NULL FROM firmware_windows WHERE id = $1 AND organisation_id = $2",
+                &[&window, &organisation],
+            )
+            .await?
+            .is_some_and(|r| r.get::<_, bool>(0));
+        if !closed {
+            tx.commit().await?;
+            if ending && std::fs::rename(file("ending"), file("grant")).is_ok() {
+                out.restored += 1;
+            }
+            continue;
+        }
+        // A closed window's grant is over. Take the file away first; only if it went is the grant marked ended.
+        let gone = if ending {
+            true
+        } else {
+            match std::fs::rename(file("grant"), file("ending")) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => {
+                    tracing::error!(grant = %id, error = %e,
+                        "an SCP/SFTP grant's spool file could not be taken away: it stays live and is retried");
+                    false
+                }
+            }
+        };
+        if gone {
+            tx.execute(
+                "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = $1 AND ended_at IS NULL",
+                &[&id],
+            )
+            .await?;
+            if tx.commit().await.is_ok() {
+                let _ = std::fs::remove_file(file("ending"));
+                out.ended += 1;
+            } else if !ending {
+                let _ = std::fs::rename(file("ending"), file("grant"));
+            }
+        } else {
+            tx.commit().await?;
+        }
+    }
+    Ok(out)
+}
+
+/// Run [`sweep`] every [`SWEEP_EVERY`], for as long as the server runs. A failed pass is logged and tried again.
+pub fn spawn_sweep(
+    pool: deadpool_postgres::Pool,
+    cfg: SshFetchConfig,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(SWEEP_EVERY).await;
+            match sweep(&pool, &cfg, SWEEP_MIN_AGE_SECONDS).await {
+                Ok(done) if done == Swept::default() => {}
+                Ok(done) => tracing::info!(?done, "the SCP/SFTP spool was swept"),
+                Err(e) => tracing::warn!(error = %e, "the SCP/SFTP spool sweep could not run"),
+            }
+        }
+    })
+}
+
 /// The file name a device is offered: the image's own, when it is one the sidecar accepts.
 fn offered_name(filename: &str) -> String {
     let ok = !filename.is_empty()
@@ -569,18 +802,28 @@ pub(super) async fn grant_handler(
     if live >= MAX_LIVE_GRANTS_PER_WINDOW {
         return Err(FirmwareError::TooManyGrants);
     }
-    // And one at a time across the server, for the same reason, against the server-wide limit.
+    // The organisation's own share, under the server-wide limit: one tenant cannot use up the room for the others.
+    // Counted from the rows (this organisation's, under its tenant context), live ones only.
+    let org_live: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants \
+             WHERE organisation_id = $1 AND ended_at IS NULL AND expires_at > now()",
+            &[&ctx.tenant().to_string()],
+        )
+        .await?
+        .get(0);
+    if org_live >= cfg.org_max {
+        return Err(FirmwareError::OrgFull(cfg.org_max));
+    }
+    // And one at a time across the server, for the same reason, against the server-wide limit. Spool files past
+    // their own expiry are not live: they are swept away here and never counted.
     tx.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended('firmware-ssh-grants:all', 0))",
         &[],
     )
     .await?;
-    let held = std::fs::read_dir(&cfg.spool)
-        .map_err(FirmwareError::Storage)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".grant"))
-        .count();
-    if held >= MAX_LIVE_GRANTS {
+    sweep_expired(&cfg.spool);
+    if live_spool_files(&cfg.spool, now_unix()) >= MAX_LIVE_GRANTS {
         return Err(FirmwareError::SshFull);
     }
 
@@ -712,10 +955,40 @@ pub(super) async fn list_handler(
     PathExtractor((organisation, window)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, FirmwareError> {
-    let tenant = parse_organisation(&organisation)?;
     if window.len() != 26 || !window.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(FirmwareError::Malformed("not a window id"));
     }
+    list_grants(state, organisation, signed, Some(window), None).await
+}
+
+/// `GET /organisations/{organisation}/firmware/ssh-grants/plan/{design}/{plan}`: the same list for a PLAN, across
+/// its windows, open or closed. A grant whose file would not go when Done ran belongs to a window that has
+/// closed, and the plan panel must still show it ("still ending", with End) after Done (round 5 review, item 3).
+pub(super) async fn plan_list_handler(
+    State(state): State<FirmwareState>,
+    PathExtractor((organisation, design, plan)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, FirmwareError> {
+    let design = windows::parse_design(&design)?;
+    let plan = windows::parse_plan(&plan)?;
+    list_grants(state, organisation, signed, None, Some((design, plan))).await
+}
+
+async fn list_grants(
+    state: FirmwareState,
+    organisation: String,
+    signed: Signed,
+    window: Option<String>,
+    plan: Option<(String, String)>,
+) -> Result<Response, FirmwareError> {
+    let tenant = parse_organisation(&organisation)?;
+    if let Some(cfg) = state.store.ssh_fetch() {
+        sweep_expired(&cfg.spool);
+    }
+    let (design, plan) = match plan {
+        Some((d, p)) => (Some(d), Some(p)),
+        None => (None, None),
+    };
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
@@ -726,9 +999,11 @@ pub(super) async fn list_handler(
                     extract(epoch FROM g.expires_at)::bigint, extract(epoch FROM g.issued_at)::bigint, \
                     (w.closed_at IS NOT NULL) \
              FROM firmware_ssh_grants g JOIN firmware_windows w ON w.id = g.window_id \
-             WHERE g.organisation_id = $1 AND g.window_id = $2 AND g.ended_at IS NULL AND g.expires_at > now() \
+             WHERE g.organisation_id = $1 AND g.ended_at IS NULL AND g.expires_at > now() \
+               AND (($2::text IS NOT NULL AND g.window_id = $2) \
+                    OR ($3::text IS NOT NULL AND w.design_id = $3 AND w.plan_id = $4)) \
              ORDER BY g.issued_at",
-            &[&ctx.tenant().to_string(), &window],
+            &[&ctx.tenant().to_string(), &window, &design, &plan],
         )
         .await?;
     // A grant of a window that has closed is only still live because its spool file would not go. Try again
@@ -1003,6 +1278,26 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(cfg.port, 2222);
+        assert_eq!(cfg.org_max, 16, "sixteen per organisation by default");
+        let with =
+            |n: &'static str| SshFetchConfig::from_env(env_one(n)).map(|c| c.map(|c| c.org_max));
+        assert_eq!(with("5"), Ok(Some(5)));
+        assert!(with("0").is_err(), "none at all is not a limit");
+        assert!(
+            with("65").is_err(),
+            "more than the whole server takes is no limit"
+        );
+        assert!(with("many").is_err());
+    }
+
+    fn env_one(n: &'static str) -> impl Fn(&str) -> Option<String> {
+        move |k: &str| match k {
+            "FATHOM_SSH_FETCH_SPOOL" => Some("/s".to_string()),
+            "FATHOM_SSH_FETCH_INFO" => Some("/i".to_string()),
+            "FATHOM_SSH_FETCH_HOST" => Some("fathom.example.com".to_string()),
+            "FATHOM_SSH_FETCH_MAX_PER_ORG" => Some(n.to_string()),
+            _ => None,
+        }
     }
 }
 

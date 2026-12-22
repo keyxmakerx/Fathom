@@ -15,6 +15,7 @@ import {
   issueFetchLink,
   issueSshGrant,
   listSshGrants,
+  listSshGrantsForPlan,
   listFirmwareWindows,
   openFirmwareWindow,
   listFirmware,
@@ -300,6 +301,14 @@ describe('SCP/SFTP access (the opt-in add-on)', () => {
 });
 
 describe('SCP/SFTP grants in use (Steward)', () => {
+  it('reads a plan\'s grants by plan, so one still ending after Done (a closed window) is still listed', async () => {
+    const base = { image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 };
+    signed.mockResolvedValue(bytes({ grants: [{ ...base, grant: 'G1', ending: true }] }));
+    const got = await listSshGrantsForPlan('org', 'D1', 'P:1');
+    expect(got.map((g) => [g.grant, g.ending])).toEqual([['G1', true]]);
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-grants/plan/D1/P%3A1');
+  });
+
   it('reads a grant that is still ending and one the helper could not make, and Done\'s count', async () => {
     const base = { image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 };
     signed.mockResolvedValue(bytes({ grants: [{ ...base, grant: 'G1', ending: true }, { ...base, grant: 'G2', failed: 'image could not be copied' }, { ...base, grant: 'G3', failed: 42 }] }));

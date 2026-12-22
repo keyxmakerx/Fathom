@@ -102,7 +102,7 @@ use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::wire::parse_scope;
 
-mod ssh;
+pub mod ssh;
 mod windows;
 pub use ssh::{sha512_crypt, SshFetchConfig};
 
@@ -472,6 +472,10 @@ pub fn router(state: FirmwareState) -> Router {
             get(ssh::list_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/ssh-grants/plan/{design}/{plan}",
+            get(ssh::plan_list_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/ssh-grants/{grant}/end",
             post(ssh::end_handler),
         )
@@ -537,6 +541,8 @@ pub enum FirmwareError {
     SshOff,
     /// This window already holds as many live SCP/SFTP grants as it may.
     TooManyGrants,
+    /// This organisation already holds as many live SCP/SFTP grants as it may (the number is the limit).
+    OrgFull(i64),
     /// The server already holds as many live SCP/SFTP grants, across every organisation, as the add-on takes.
     SshFull,
     /// The image exists but is not staged, so there is nothing whole to serve or
@@ -616,6 +622,10 @@ impl core::fmt::Display for FirmwareError {
             Self::SshFull => {
                 f.write_str("this server's SCP/SFTP add-on is at its limit of live grants")
             }
+            Self::OrgFull(n) => write!(
+                f,
+                "this organisation already holds its limit of {n} live SCP/SFTP grants"
+            ),
             Self::TooManyGrants => {
                 f.write_str("this window already holds as many SCP/SFTP grants as it may")
             }
@@ -779,6 +789,13 @@ impl IntoResponse for FirmwareError {
             Self::SshFull => (
                 StatusCode::CONFLICT,
                 "SCP/SFTP access is at its limit of 64 live grants on this server: end one, or wait for one to expire\n",
+            )
+                .into_response(),
+            Self::OrgFull(n) => (
+                StatusCode::CONFLICT,
+                format!(
+                    "this organisation already holds its limit of {n} live SCP/SFTP grants: end one, or wait for one to expire\n"
+                ),
             )
                 .into_response(),
             Self::TooManyGrants => (
@@ -3392,6 +3409,22 @@ async fn enter_recheck_custody(tx: &Transaction<'_>) -> Result<(), FirmwareError
     .await?;
     tx.execute(
         "SELECT set_config('app.firmware_recheck_custody', 'yes', true)",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Turn on `app.firmware_ssh_sweep` (`0311`): the SCP/SFTP spool sweep reads every organisation's grant rows to
+/// decide what each spool file is, and reads only. Every write it makes is under the grant's own organisation.
+pub(crate) async fn enter_sweep_custody(tx: &Transaction<'_>) -> Result<(), FirmwareError> {
+    tx.execute(
+        "SELECT set_config('app.design_capability', 'no', true)",
+        &[],
+    )
+    .await?;
+    tx.execute(
+        "SELECT set_config('app.firmware_ssh_sweep', 'yes', true)",
         &[],
     )
     .await?;

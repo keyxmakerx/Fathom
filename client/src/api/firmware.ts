@@ -525,6 +525,19 @@ export interface SshLiveGrant {
 /** The grants still live in one firmware window (Steward). */
 export async function listSshGrants(organisationId: string, window: string): Promise<SshLiveGrant[]> {
   const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-grants/${encodeURIComponent(window)}`);
+  return parseSshGrants(bytes);
+}
+
+/**
+ * The grants still live for a PLAN, across its windows, open or closed (Steward). One whose file would not go when Done
+ * ran is in a closed window: it still shows here, as "still ending", so it can be ended or tried again.
+ */
+export async function listSshGrantsForPlan(organisationId: string, designId: string, planId: string): Promise<SshLiveGrant[]> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-grants/plan/${encodeURIComponent(designId)}/${encodeURIComponent(planId)}`);
+  return parseSshGrants(bytes);
+}
+
+function parseSshGrants(bytes: Uint8Array): SshLiveGrant[] {
   const o = obj(json(bytes, 'the SCP/SFTP grants'), 'the SCP/SFTP grants');
   const rows = Array.isArray(o.grants) ? o.grants : [];
   return rows.map((r) => {

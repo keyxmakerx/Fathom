@@ -1398,6 +1398,11 @@ fn open_firmware(
                          no longer matches is marked and logged, and is never sent"
                     );
                     fathom_server::firmware::spawn_recheck(pool.clone(), Arc::clone(&store));
+                    if let Some(cfg) = store.ssh_fetch() {
+                        // Expired and orphaned spool files go, and a closed window's stuck grants are retried,
+                        // with nobody pressing anything.
+                        fathom_server::firmware::ssh::spawn_sweep(pool.clone(), cfg.clone());
+                    }
                     Some(store)
                 }
                 // The image's own folder, not named by anyone, and not writable: a compose

@@ -7,6 +7,15 @@ import type { SshLiveGrant } from '../../api/firmware';
 import { closesWords } from '../plans/PlanFirmwareWindow';
 import { FirmwareContext } from './context';
 
+/** The button's words: a grant whose access is still ending is tried again; any other is ended now. */
+export function endButtonWords(g: Pick<SshLiveGrant, 'ending'>, busy: boolean): string {
+  if (busy) return g.ending ? 'Trying…' : 'Ending…';
+  return g.ending ? 'Try again' : 'End now';
+}
+
+/** How often the list reads again while some access is still ending: the server retries it too, on its own. */
+export const STILL_ENDING_REFRESH_MS = 15_000;
+
 export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey: number }) {
   const api = useContext(FirmwareContext);
   const [rows, setRows] = useState<SshLiveGrant[] | null>(null);
@@ -28,6 +37,20 @@ export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey
     };
   }, [api, planId]);
   useEffect(() => load(), [load, refreshKey]);
+  // Access still ending (after Done, say) is read again now and then, so it clears without anyone pressing anything.
+  const anyEnding = (rows ?? []).some((g) => g.ending);
+  useEffect(() => {
+    if (!anyEnding) return;
+    let stop = () => {};
+    const timer = setInterval(() => {
+      stop();
+      stop = load();
+    }, STILL_ENDING_REFRESH_MS);
+    return () => {
+      clearInterval(timer);
+      stop();
+    };
+  }, [anyEnding, load]);
   if (!api || !api.isSteward || !api.ssh?.enabled) return null;
   if (rows === null && problem === null) return null;
   if (rows !== null && rows.length === 0 && problem === null) return null;
@@ -69,7 +92,7 @@ export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey
                 });
               }}
             >
-              {ending === g.grant ? 'Ending…' : 'End now'}
+              {endButtonWords(g, ending === g.grant)}
             </button>
           </li>
         ))}

@@ -39,7 +39,7 @@ const OPEN_SHAPE: &str =
 const CLOSE_SHAPE: &str =
     "window close request ({\"design\": a design id, \"plan\": the plan's id in it})";
 
-fn parse_design(text: &str) -> Result<String, FirmwareError> {
+pub(super) fn parse_design(text: &str) -> Result<String, FirmwareError> {
     let ok = text.len() == 26
         && text
             .bytes()
@@ -53,7 +53,7 @@ fn parse_design(text: &str) -> Result<String, FirmwareError> {
 
 /// A plan's id inside its design (`maintenance-plan:` and a ULID today): plain characters only,
 /// since it is stored and sealed.
-fn parse_plan(text: &str) -> Result<String, FirmwareError> {
+pub(super) fn parse_plan(text: &str) -> Result<String, FirmwareError> {
     let ok = !text.is_empty()
         && text.len() <= 80
         && text

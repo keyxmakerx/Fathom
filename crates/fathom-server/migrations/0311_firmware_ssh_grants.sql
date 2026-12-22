@@ -39,6 +39,11 @@ CREATE POLICY firmware_ssh_grants_updatable ON firmware_ssh_grants
     FOR UPDATE USING (organisation_id = current_setting('app.tenant_id', true))
             WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
 
+-- The spool sweep (a timer, nobody signed in) reads every organisation's rows to decide what each spool file is.
+-- It READS only: there is no write policy for it, every write it makes is under the grant's own organisation.
+CREATE POLICY firmware_ssh_grants_readable_for_sweep ON firmware_ssh_grants
+    FOR SELECT USING (current_setting('app.firmware_ssh_sweep', true) = 'yes');
+
 -- Nothing deletes a grant; ending it is the only change.
 REVOKE UPDATE, DELETE ON firmware_ssh_grants FROM fathom_app;
 GRANT UPDATE (ended_at) ON firmware_ssh_grants TO fathom_app;

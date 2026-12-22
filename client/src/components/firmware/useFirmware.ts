@@ -15,7 +15,7 @@ import {
   listFirmwareWindows,
   listFirmware,
   listFirmwareActivity,
-  listSshGrants,
+  listSshGrantsForPlan,
   modelsProblem,
   retireImage,
   setImageModels,
@@ -199,10 +199,8 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
       },
       sshLive: async (planId) => {
         try {
-          const open = await listFirmwareWindows(organisationId, designId);
-          const mine = open.filter((w) => w.plan === planId);
-          if (mine.length !== 1 || mine[0] === undefined) return [];
-          return await listSshGrants(organisationId, mine[0].window);
+          // By plan, not by open window: a grant whose access would not end when Done ran is in a closed window.
+          return await listSshGrantsForPlan(organisationId, designId, planId);
         } catch (e) {
           return { refused: firmwareRefusalWords(e, 'list') };
         }

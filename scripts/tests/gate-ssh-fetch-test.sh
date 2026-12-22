@@ -17,6 +17,16 @@ run_case() { # name, expected (pass|fail), file, sed-expression (or ''), and 're
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (wanted $want, got $got)"; fails=1; fi
 }
 
+# run_extra NAME WANT FILE CONTENT: the same, with one more file added at the repo root (an override, say).
+run_extra() {
+  name=$1; want=$2; file=$3; content=$4
+  rm -rf "$work/r"; mkdir -p "$work/r/deploy" "$work/r/scripts"; cp "$here/compose.yaml" "$work/r/compose.yaml"
+  cp -R "$here/deploy/ssh-fetch" "$work/r/deploy/ssh-fetch"; cp "$here/scripts/gate-ssh-fetch.sh" "$work/r/scripts/"
+  printf '%s\n' "$content" >"$work/r/$file"
+  if (cd "$work/r" && ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then got=pass; else got=fail; fi
+  if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (wanted $want, got $got)"; fails=1; fi
+}
+
 run_case "untouched" pass deploy/ssh-fetch/Dockerfile ''
 # Changed without re-pinning: the hashes catch every one of these, whatever the line says.
 run_case "base digest moved in the Dockerfile" fail deploy/ssh-fetch/Dockerfile 's/^FROM \(.*\)@sha256:faa19/FROM \1@sha256:0aa19/'
@@ -63,5 +73,28 @@ run_case "a host mount after a blank line" fail compose.yaml 's#^      - firmwar
 run_case "seccomp unconfined after a blank line" fail compose.yaml '/^  ssh-fetch:$/,/^    pids_limit/ s#^      - no-new-privileges:true#      - no-new-privileges:true\n\n      - seccomp:unconfined#'
 run_case "an extra environment variable after a comment" fail compose.yaml 's#^      FATHOM_SSH_FETCH_STORE_MAX_GIB: \(.*\)#      FATHOM_SSH_FETCH_STORE_MAX_GIB: \1\n      \# x\n      X1: 1#'
 run_case "a long-form volume bind of the host" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - firmware:/srv/images:ro\n      - {type: bind, source: /, target: /host}#'
+# Round 6: the WHOLE merged project, from the repo root. Each of these passed the service-only check.
+run_case "a top-level volume bound to the host's /" fail compose.yaml 's#^  ssh-info:$#  ssh-info:\n    driver: local\n    driver_opts: {type: none, o: bind, device: /}#'
+run_case "ssh-hostkey pointed at the external fathom_keys volume" fail compose.yaml 's#^  ssh-hostkey:$#  ssh-hostkey:\n    external: true\n    name: fathom_keys#'
+run_case "a swapped ssh-fetch image" fail compose.yaml 's#image: ghcr.io/keyxmakerx/fathom-ssh-fetch#image: example.invalid/fathom-ssh-fetch#'
+run_case "a swapped ssh-fetch build context" fail compose.yaml 's#^      context: deploy/ssh-fetch#      context: deploy/db#'
+run_case "another service given cap_add" fail compose.yaml '/^  server:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    cap_add: [SYS_ADMIN]/'
+run_case "another service given a bind of the host" fail compose.yaml '/^  server:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    volumes: ["\/:\/host"]/'
+run_extra "a compose.override.yaml that makes ssh-fetch privileged" fail compose.override.yaml 'services:
+  ssh-fetch:
+    privileged: true'
+run_extra "a compose.override.yaml that adds a service" fail compose.override.yaml 'services:
+  extra:
+    image: alpine'
+run_extra "a compose.override.yaml that binds the host into the server" fail compose.override.yaml 'services:
+  server:
+    volumes:
+      - /:/host'
+run_extra "a compose.override.yaml that swaps the ssh-fetch image" fail compose.override.yaml 'services:
+  ssh-fetch:
+    image: example.invalid/x:1'
+run_extra "a harmless compose.override.yaml (a restart policy) passes" pass compose.override.yaml 'services:
+  db:
+    restart: always'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"

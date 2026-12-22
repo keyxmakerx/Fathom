@@ -73,57 +73,97 @@ if [ -f compose.yaml ]; then
   [ "$envkeys" = "FATHOM_SSH_FETCH_PORT FATHOM_SSH_FETCH_STORE_MAX_GIB " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT and FATHOM_SSH_FETCH_STORE_MAX_GIB: $envkeys"
 fi
 
-# THE check (review round 4): ask Compose what it would actually run, as JSON, and hold that to an allowlist.
+# THE check (review rounds 4 and 6): ask Compose what it would actually run, as JSON, and hold that to an allowlist.
 # Quoting, spacing, anchors, blank lines and merge keys cannot hide anything from Compose's own parse, and what is
-# not on the list fails. The text checks above stay as a second, cruder line. Needs `docker compose` and
+# not on the list fails. The text checks above stay as a second, cruder line. It reads the WHOLE merged project from
+# the repo root (no `-f`, so compose.override.yaml and anything it includes are part of it, and every profile is
+# on): every service, the top-level volumes, and the ssh-fetch image and build context. Needs `docker compose` and
 # python3; without them it is skipped with a note, except in CI (CI set), where that is a failure.
 if [ -f compose.yaml ]; then
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    json=$(FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid docker compose -f compose.yaml --profile ssh-fetch config --format json 2>/dev/null) \
-      || bad "docker compose could not read compose.yaml"
+    json=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid docker compose --profile '*' config --format json 2>/dev/null) \
+      || bad "docker compose could not read the project (compose.yaml and any override)"
     if [ -n "$json" ]; then
       printf '%s' "$json" | python3 -I -c '
-import json, sys
-svc = json.load(sys.stdin).get("services", {}).get("ssh-fetch")
-if svc is None:
-    print("FAIL: Compose has no ssh-fetch service", file=sys.stderr); sys.exit(1)
+import json, os, sys
+project = json.load(sys.stdin)
 bad = []
-ALLOWED = {"build", "image", "profiles", "pull_policy", "restart", "network_mode", "cap_drop", "group_add",
-           "cap_add", "security_opt", "pids_limit", "mem_limit", "environment", "volumes", "logging",
-           "command", "entrypoint"}
-for k in svc:
-    if k not in ALLOWED:
-        bad.append("a key that is not on the allowlist: %s" % k)
-def want(key, value):
-    if svc.get(key) != value:
-        bad.append("%s is %r, not %r" % (key, svc.get(key), value))
-want("network_mode", "host")
-want("cap_drop", ["ALL"])
-want("cap_add", ["SETUID", "SETGID", "SYS_CHROOT", "KILL"])
-want("group_add", ["42", "65532"])
-want("security_opt", ["no-new-privileges:true"])
-want("profiles", ["ssh-fetch"])
-want("command", None)
-want("entrypoint", None)
-if sorted(svc.get("environment", {})) != ["FATHOM_SSH_FETCH_PORT", "FATHOM_SSH_FETCH_STORE_MAX_GIB"]:
-    bad.append("environment is %r" % sorted(svc.get("environment", {})))
-vols = sorted((v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")), tuple(sorted(k for k in v if k not in ("type", "source", "target", "read_only", "volume"))))
-              for v in svc.get("volumes", []))
-good = sorted([("volume", "firmware", "/srv/images", True, ()), ("volume", "ssh-hostkey", "/etc/ssh/hostkeys", False, ()),
-               ("volume", "ssh-info", "/run/fathom-info", False, ()), ("volume", "ssh-spool", "/spool", True, ())])
-if vols != good:
-    bad.append("volumes are %r, not the four it is cleared for" % (vols,))
-if any(set(v.get("volume", {})) for v in svc.get("volumes", [])):
-    bad.append("a volume has options")
-if set(svc.get("build", {})) - {"context", "dockerfile"}:
-    bad.append("build has keys beyond context and dockerfile")
+for k in project:
+    if k not in ("name", "services", "volumes", "networks", "configs"):
+        bad.append("the project has a top-level key that is not on the allowlist: %s" % k)
+services = project.get("services", {})
+EXPECTED = ["backup", "backup-keys", "backup-offsite", "db", "passbolt-helper", "reader", "server", "ssh-fetch"]
+if sorted(services) != EXPECTED:
+    bad.append("the services are %r, not %r" % (sorted(services), EXPECTED))
+# Top-level volumes: the ten Fathom names, each a plain named volume Compose makes itself. Never external (that
+# points a service at ANOTHER stack volume, such as the keys), never a driver or driver_opts (a bind of the host).
+VOLUMES = ["backups", "bootstrap", "db", "firmware", "keys", "passbolt-socket", "reader-socket", "ssh-hostkey", "ssh-info", "ssh-spool"]
+tops = project.get("volumes", {})
+if sorted(tops) != VOLUMES:
+    bad.append("the top-level volumes are %r, not %r" % (sorted(tops), VOLUMES))
+for name, spec in tops.items():
+    if spec != {"name": "fathom_" + name}:
+        bad.append("top-level volume %s is %r, not a plain named volume" % (name, spec))
+# Every service: a key allowlist, no host mounts, nothing privileged. ssh-fetch is held to much more below.
+ANY = {"build", "image", "profiles", "pull_policy", "restart", "network_mode", "cap_drop", "cap_add", "group_add",
+       "security_opt", "pids_limit", "mem_limit", "environment", "volumes", "logging", "command", "entrypoint",
+       "networks", "tmpfs", "user", "read_only", "depends_on", "healthcheck", "ports", "expose", "configs"}
+for name, svc in services.items():
+    for k in svc:
+        if k not in ANY:
+            bad.append("%s has a key that is not on the allowlist: %s" % (name, k))
+    if name != "ssh-fetch":
+        for k in ("cap_add", "group_add"):
+            if k in svc:
+                bad.append("%s has %s: only ssh-fetch is cleared for it" % (name, k))
+        if svc.get("network_mode") not in (None, "none"):
+            bad.append("%s has network_mode %r" % (name, svc.get("network_mode")))
+        if set(svc.get("security_opt", [])) - {"no-new-privileges:true"}:
+            bad.append("%s has a security_opt other than no-new-privileges:true" % name)
+    for v in svc.get("volumes", []):
+        if v.get("type") != "volume" or v.get("source") not in tops or set(v) - {"type", "source", "target", "read_only", "volume"} or v.get("volume"):
+            bad.append("%s has a volume that is not one of the declared named volumes: %r" % (name, v))
+svc = services.get("ssh-fetch")
+if svc is None:
+    bad.append("Compose has no ssh-fetch service")
+else:
+    ALLOWED = {"build", "image", "profiles", "pull_policy", "restart", "network_mode", "cap_drop", "group_add",
+               "cap_add", "security_opt", "pids_limit", "mem_limit", "environment", "volumes", "logging",
+               "command", "entrypoint"}
+    for k in svc:
+        if k not in ALLOWED:
+            bad.append("ssh-fetch has a key that is not on the allowlist: %s" % k)
+    def want(key, value):
+        if svc.get(key) != value:
+            bad.append("ssh-fetch %s is %r, not %r" % (key, svc.get(key), value))
+    want("network_mode", "host")
+    want("cap_drop", ["ALL"])
+    want("cap_add", ["SETUID", "SETGID", "SYS_CHROOT", "KILL"])
+    want("group_add", ["42", "65532"])
+    want("security_opt", ["no-new-privileges:true"])
+    want("profiles", ["ssh-fetch"])
+    want("command", None)
+    want("entrypoint", None)
+    if not str(svc.get("image", "")).startswith("ghcr.io/keyxmakerx/fathom-ssh-fetch:"):
+        bad.append("ssh-fetch image is %r, not ghcr.io/keyxmakerx/fathom-ssh-fetch" % (svc.get("image"),))
+    build = svc.get("build", {})
+    if set(build) != {"context", "dockerfile"} or os.path.realpath(build.get("context", "")) != os.path.realpath("deploy/ssh-fetch") or build.get("dockerfile") != "Dockerfile":
+        bad.append("ssh-fetch build is %r, not the deploy/ssh-fetch folder and its Dockerfile" % (build,))
+    if sorted(svc.get("environment", {})) != ["FATHOM_SSH_FETCH_PORT", "FATHOM_SSH_FETCH_STORE_MAX_GIB"]:
+        bad.append("ssh-fetch environment is %r" % sorted(svc.get("environment", {})))
+    vols = sorted((v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")), tuple(sorted(k for k in v if k not in ("type", "source", "target", "read_only", "volume"))))
+                  for v in svc.get("volumes", []))
+    good = sorted([("volume", "firmware", "/srv/images", True, ()), ("volume", "ssh-hostkey", "/etc/ssh/hostkeys", False, ()),
+                   ("volume", "ssh-info", "/run/fathom-info", False, ()), ("volume", "ssh-spool", "/spool", True, ())])
+    if vols != good:
+        bad.append("ssh-fetch volumes are %r, not the four it is cleared for" % (vols,))
 for m in bad:
-    print("FAIL: ssh-fetch (from `docker compose config`): " + m, file=sys.stderr)
+    print("FAIL: compose (from `docker compose config`): " + m, file=sys.stderr)
 sys.exit(1 if bad else 0)
 ' || fail=1
     fi
   elif [ -n "${CI:-}" ]; then
-    bad "CI needs docker compose and python3 for the ssh-fetch allowlist check"
+    bad "CI needs docker compose and python3 for the compose allowlist check"
   else
     echo "note: docker compose or python3 not found; the compose allowlist check was skipped (CI runs it)" >&2
   fi

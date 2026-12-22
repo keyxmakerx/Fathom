@@ -4344,6 +4344,16 @@ fn a_spool() -> (PathBuf, PathBuf) {
     (spool, info)
 }
 
+fn ssh_config(spool: &Path, info: &Path, org_max: i64) -> fathom_server::firmware::SshFetchConfig {
+    fathom_server::firmware::SshFetchConfig {
+        spool: spool.to_path_buf(),
+        info: info.to_path_buf(),
+        host: "fathom.test.invalid".to_string(),
+        port: 2222,
+        org_max,
+    }
+}
+
 async fn ssh_app(
     pool: &Pool,
     ring: Arc<KeyRing>,
@@ -4351,12 +4361,26 @@ async fn ssh_app(
     spool: &Path,
     info: &Path,
 ) -> axum::Router {
-    let config = fathom_server::firmware::SshFetchConfig {
-        spool: spool.to_path_buf(),
-        info: info.to_path_buf(),
-        host: "fathom.test.invalid".to_string(),
-        port: 2222,
-    };
+    ssh_app_with(
+        pool,
+        ring,
+        directory,
+        spool,
+        info,
+        fathom_server::firmware::ssh::DEFAULT_MAX_LIVE_GRANTS_PER_ORG,
+    )
+    .await
+}
+
+async fn ssh_app_with(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    directory: PathBuf,
+    spool: &Path,
+    info: &Path,
+    org_max: i64,
+) -> axum::Router {
+    let config = ssh_config(spool, info, org_max);
     app_with(pool, ring, directory, |store| {
         store.with_ssh_fetch(Some(config))
     })
@@ -4728,12 +4752,36 @@ async fn an_open_grant_setup(
     pool: &Pool,
     ring: &Arc<KeyRing>,
 ) -> (SocketAddr, Estate, String, String, PathBuf, String) {
+    an_open_grant_setup_with(
+        pool,
+        ring,
+        fathom_server::firmware::ssh::DEFAULT_MAX_LIVE_GRANTS_PER_ORG,
+    )
+    .await
+}
+
+async fn an_open_grant_setup_with(
+    pool: &Pool,
+    ring: &Arc<KeyRing>,
+    org_max: i64,
+) -> (SocketAddr, Estate, String, String, PathBuf, String) {
     let estate = bootstrap(pool, ring).await;
     let org = estate.organisation;
     let scope = a_scope(pool, &estate).await;
     let directory = a_staging_directory();
     let (spool, info) = a_spool();
-    let addr = serve(ssh_app(pool, Arc::clone(ring), directory.clone(), &spool, &info).await).await;
+    let addr = serve(
+        ssh_app_with(
+            pool,
+            Arc::clone(ring),
+            directory.clone(),
+            &spool,
+            &info,
+            org_max,
+        )
+        .await,
+    )
+    .await;
     let image = stage(
         addr,
         &estate.steward,
@@ -5289,4 +5337,255 @@ async fn a_grant_the_helper_could_not_make_is_listed_as_failed_not_live() {
         "{}",
         String::from_utf8_lossy(&listed)
     );
+}
+
+// ---- Round 6 (review of round 5, 2026-12-22) ----
+
+#[tokio::test]
+async fn expired_spool_files_never_count_toward_the_limit_and_are_swept_away() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    // Sixty-four grants whose own time has passed (their `expires` line says so) and that nobody ever ended.
+    for i in 0..64 {
+        std::fs::write(
+            spool.join(format!("01ARZ3NDEKTSV4RRFFQ69G{i:04}.grant")),
+            b"grant=x\nexpires=1\n",
+        )
+        .unwrap();
+    }
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        "200",
+        "an expired file takes nobody's place: {}",
+        String::from_utf8_lossy(&answer)
+    );
+    let left = std::fs::read_dir(&spool)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".grant"))
+        .count();
+    assert_eq!(
+        left, 1,
+        "and the expired files were swept away, leaving only the new grant"
+    );
+}
+
+#[tokio::test]
+async fn one_organisation_cannot_use_up_the_servers_room_and_ending_one_frees_a_place() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _window, _spool, body) =
+        an_open_grant_setup_with(&pool, &ring, 2).await;
+    let org = estate.organisation;
+    let mut made = Vec::new();
+    for _ in 0..2 {
+        let (status, answer) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &grant_path(org, &image),
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(status, "200");
+        made.push(json_str(&answer, "grant"));
+    }
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&answer));
+    assert!(
+        String::from_utf8_lossy(&answer).contains("organisation already holds its limit of 2"),
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/firmware/ssh-grants/{}/end", made[0]),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "an ended grant no longer counts");
+}
+
+#[tokio::test]
+async fn the_sweep_decides_every_spool_file_from_the_database_not_from_a_requests_outcome() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let cfg = ssh_config(&spool, &spool.parent().unwrap().join("info"), 16);
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (_, answer) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &grant_path(org, &image),
+            body.as_bytes(),
+        )
+        .await;
+        ids.push(json_str(&answer, "grant"));
+    }
+    let (live, ended, restored) = (&ids[0], &ids[1], &ids[2]);
+    // `ended` is ended in the database, but its file comes back: a commit that was applied and reported as failed
+    // put the file back (the request's outcome was wrong, the database is right).
+    let text = std::fs::read(spool.join(format!("{ended}.grant"))).unwrap();
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/firmware/ssh-grants/{ended}/end"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    std::fs::write(spool.join(format!("{ended}.grant")), &text).unwrap();
+    // `restored` is live, but a request that renamed it to `.ending` never committed (the client went away).
+    std::fs::rename(
+        spool.join(format!("{restored}.grant")),
+        spool.join(format!("{restored}.ending")),
+    )
+    .unwrap();
+    // A file for a grant that never existed in the database.
+    let orphan = "01ARZ3NDEKTSV4RRFFQ69GOR01";
+    std::fs::write(
+        spool.join(format!("{orphan}.grant")),
+        b"grant=x\nexpires=99999999999\n",
+    )
+    .unwrap();
+
+    // A file changed a moment ago may belong to a request still running: left alone.
+    let swept = fathom_server::firmware::ssh::sweep(&pool, &cfg, 3600)
+        .await
+        .unwrap();
+    assert_eq!(swept, fathom_server::firmware::ssh::Swept::default());
+    assert!(spool.join(format!("{ended}.grant")).exists());
+    assert!(spool.join(format!("{restored}.ending")).exists());
+
+    let swept = fathom_server::firmware::ssh::sweep(&pool, &cfg, 0)
+        .await
+        .unwrap();
+    assert_eq!(swept.removed, 2, "{swept:?}");
+    assert_eq!(swept.restored, 1, "{swept:?}");
+    assert!(
+        !spool.join(format!("{ended}.grant")).exists(),
+        "an ended grant's file does not stay"
+    );
+    assert!(!spool.join(format!("{orphan}.grant")).exists());
+    assert!(
+        spool.join(format!("{restored}.grant")).exists()
+            && !spool.join(format!("{restored}.ending")).exists(),
+        "a live grant's `.ending` file is put back"
+    );
+    assert!(
+        spool.join(format!("{live}.grant")).exists(),
+        "a live grant is not touched"
+    );
+    let _ = window;
+}
+
+#[tokio::test]
+async fn a_closed_windows_stuck_grant_is_retried_by_the_sweep_and_listed_by_plan_until_then() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let cfg = ssh_config(&spool, &spool.parent().unwrap().join("info"), 16);
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    let stuck = spool.join(format!("{grant}.ending"));
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("stuck"), b"x").unwrap();
+    let su = support::superuser_client_on_test_database().await;
+    let design: String = su
+        .query_one(
+            "SELECT design_id FROM firmware_windows WHERE id = $1",
+            &[&window],
+        )
+        .await
+        .expect("the window")
+        .get(0);
+    let plan = format!("maintenance-plan:{design}");
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("/organisations/{org}/firmware/windows/close"),
+        format!("{{\"design\":\"{design}\",\"plan\":\"{plan}\"}}\n").as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200");
+    // After Done the window is closed, and the plan's list still shows the grant that would not end.
+    let by_plan = format!("/organisations/{org}/firmware/ssh-grants/plan/{design}/{plan}");
+    let (status, listed) = call(addr, &estate.steward, "GET", &by_plan, b"").await;
+    let listed = String::from_utf8_lossy(&listed).to_string();
+    assert_eq!(status, "200", "{listed}");
+    assert!(
+        listed.contains(&grant) && listed.contains("\"ending\":true"),
+        "still ending, listed by plan after Done: {listed}"
+    );
+    // With the obstacle still there the sweep cannot end it: it stays live and listed.
+    let swept = fathom_server::firmware::ssh::sweep(&pool, &cfg, 0)
+        .await
+        .unwrap();
+    assert_eq!(swept.ended, 0, "{swept:?}");
+    let (_, listed) = call(addr, &estate.steward, "GET", &by_plan, b"").await;
+    assert!(String::from_utf8_lossy(&listed).contains(&grant));
+    // The obstacle goes; the timer's sweep (nobody pressed anything) ends it.
+    std::fs::remove_dir_all(&stuck).unwrap();
+    let swept = fathom_server::firmware::ssh::sweep(&pool, &cfg, 0)
+        .await
+        .unwrap();
+    assert_eq!(swept.ended, 1, "{swept:?}");
+    assert!(!spool.join(format!("{grant}.grant")).exists());
+    assert!(!spool.join(format!("{grant}.ending")).exists());
+    let live: i64 = su
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
+            &[&grant],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(live, 0, "ended in the database by the sweep");
+    let (_, listed) = call(addr, &estate.steward, "GET", &by_plan, b"").await;
+    assert!(!String::from_utf8_lossy(&listed).contains(&grant));
 }

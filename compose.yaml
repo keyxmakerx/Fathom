@@ -420,6 +420,7 @@ services:
       FATHOM_SSH_FETCH_INFO: ${FATHOM_SSH_FETCH_HOST:+/var/lib/fathom/ssh-info}
       FATHOM_SSH_FETCH_HOST: ${FATHOM_SSH_FETCH_HOST:-}
       FATHOM_SSH_FETCH_PORT: ${FATHOM_SSH_FETCH_PORT:-}
+      FATHOM_SSH_FETCH_MAX_PER_ORG: ${FATHOM_SSH_FETCH_MAX_PER_ORG:-}
     volumes:
       # Read-only: the server reads the generated database password and, later,
       # the master key. It writes neither. **Unchanged, and deliberately so** --

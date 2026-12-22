@@ -610,6 +610,60 @@ done
 check "Done mid-copy: the copy is stopped and its partial file removed within 5 s (a 6 GB copy takes much longer)" "$gone" "$(ls -la "$W"/store 2>&1 | tail -3)"
 stop_loop; rm -f "$W/images/$KB" "$W/proto"/.refused-*
 
+# Round 6, item 4: Done mid-copy stops the copy even when an EXPIRED spool file still names the same image
+# (references are counted by what the live grants say, not by files).
+KC=01ARZ3NDEKTSV4RRFFQ69G5LFF.img; truncate -s 6G "$W/images/$KC"; chmod 0444 "$W/images/$KC"
+KCSHA=$(shaof "$KC"); KCSIZE=$(sizeof "$KC")
+EXPIRED=01ARZ3NDEKTSV4RRFFQ69G5LX0; LIVEG=01ARZ3NDEKTSV4RRFFQ69G5LX1
+start_loop
+mkgrant $EXPIRED "$KC" "$KCSHA" "$KCSIZE" $(($(date +%s) - 60))
+mkgrant $LIVEG "$KC" "$KCSHA" "$KCSIZE" $(($(date +%s) + 600))
+sleep 3
+ls "$W"/store/.copy-* >/dev/null 2>&1; check "the copy of the image is running (one live grant, one expired file)" "$?"
+rm -f "$W/spool/$LIVEG.grant"
+gone=1; for i in $(seq 1 10); do
+  if ! ls "$W"/store/.copy-* "$W"/store/.pid-* >/dev/null 2>&1 && ! pgrep -f "dd if=$W/images/$KC" >/dev/null; then gone=0; break; fi
+  sleep 0.5
+done
+[[ -e $W/spool/$EXPIRED.grant ]]; check "the expired file is still in the spool" "$?"
+check "Done stops the copy within 5 s although an expired file names the same image" "$gone" "$(ls -la "$W"/store 2>&1 | tail -3)"
+stop_loop; rm -f "$W/spool/$EXPIRED.grant" "$W/proto"/.refused-*
+
+# Round 6, item 5: Done while the copy is HASHING stops sha256sum too: it must not be left holding the deleted copy.
+# `sha256sum` here is a stub that waits 30 s before the real one, so the hash is under way for long enough to see
+# (a real hash of a big sparse file can end inside the 5 s the check allows, and show nothing).
+STUB=$W/stubs; mkdir -p "$STUB"
+printf '#!/bin/sh\nsleep 30\nexec /usr/bin/sha256sum "$@"\n' >"$STUB/sha256sum"; chmod 0755 "$STUB/sha256sum"
+KH=01ARZ3NDEKTSV4RRFFQ69G5LGG.img; head -c 1000000 /dev/urandom >"$W/images/$KH"; chmod 0444 "$W/images/$KH"
+KHSHA=$(shaof "$KH"); KHSIZE=$(sizeof "$KH")
+start_loop PATH="$STUB:$PATH"
+mkgrant $LIVEG "$KH" "$KHSHA" "$KHSIZE" $(($(date +%s) + 600))
+hashing=1; for i in $(seq 1 60); do pgrep -x sha256sum >/dev/null && { hashing=0; break; }; sleep 0.5; done
+check "the copy reached its hash" "$hashing"
+rm -f "$W/spool/$LIVEG.grant"
+gone=1; for i in $(seq 1 10); do
+  if ! pgrep -x sha256sum >/dev/null && ! pgrep -f "sleep 30" >/dev/null && ! ls "$W"/store/.copy-* "$W"/store/.pid-* >/dev/null 2>&1; then gone=0; break; fi
+  sleep 0.5
+done
+check "Done while hashing: sha256sum is gone within 5 s too (nothing left holding the deleted copy)" "$gone" "$(pgrep -a sha256sum 2>&1 | head -3)"
+pkill -x sha256sum 2>/dev/null; pkill -f "sleep 30" 2>/dev/null; stop_loop; rm -f "$W/images/$KC" "$W/images/$KH" "$STUB/sha256sum" "$W/proto"/.refused-*
+
+# Round 6, item 7: a tool that hangs while the lock is held is cut off, so it cannot hold up every other admission.
+printf '#!/bin/sh\nexec sleep 60\n' >"$STUB/useradd"; chmod 0755 "$STUB/useradd"
+HG=01ARZ3NDEKTSV4RRFFQ69G5LY1
+mkgrant $HG "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600)) a.bin
+t0=$SECONDS
+PATH="$STUB:$PATH" FATHOM_TOOL_SECONDS=2 "$W/grants.sh" once 2>"$W/helper.log"
+((SECONDS - t0 < 20)); check "a hung useradd is cut off by its time limit (took $((SECONDS - t0)) s; uncut it waits a minute or more)" "$?" "$(tail -3 "$W/helper.log")"
+[[ ! -e $W/confd/$HG.users ]]; check "and that grant is refused, not half made" "$?"
+rm -f "$W/spool/$HG.grant" "$STUB/useradd"; pkill -x sleep 2>/dev/null || true
+printf '#!/bin/sh\nexec sleep 60\n' >"$STUB/sshd"; chmod 0755 "$STUB/sshd"
+mkgrant $HG "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600)) a.bin
+t0=$SECONDS
+PATH="$STUB:$PATH" FATHOM_TOOL_SECONDS=2 FATHOM_NO_RELOAD=1 "$W/grants.sh" once 2>"$W/helper.log"
+((SECONDS - t0 < 20)); check "a hung sshd -t is cut off by its time limit (took $((SECONDS - t0)) s; uncut it waits a minute or more)" "$?" "$(tail -3 "$W/helper.log")"
+rm -f "$W/spool/$HG.grant" "$STUB/sshd"; PATH="$PATH" "$W/grants.sh" once 2>/dev/null; rm -f "$W/proto"/.refused-*
+
 # ---- 7. other grants are untouched, and the config stays valid ----------------------------------------------
 rm -f "$W/out"; sftp_run 127.0.0.1 "$S1" "get firmware.tgz $W/out\n" >/dev/null 2>&1
 cmp -s "$W/out" "$W/images/$IMG"; check "the first grant still works after the others ended" "$?"
