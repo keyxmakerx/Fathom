@@ -64,8 +64,24 @@ sends design content to a model; the person's own app does. So the questions are
   compatible endpoint unknown (the host's own terms). Zero retention is by contract with Anthropic, OpenAI and Mistral and,
   for Gemini, means Vertex AI, which is another product. Regions: Anthropic US or global, OpenAI several, Mistral EU,
   US or global, Gemini none established. Admins set these on the provider's side; Fathom cannot verify them.
-- An OpenAI-compatible host on a private network must be listed by the operator, as outside vault hosts are, and is never
-  reached by default; the banner names the host, not just a vendor.
+- **Third-party and self-hosted AIs (owner, 2026-12-22: "it needs to accept 3rd party generic AIs including self hosted").**
+  The OpenAI-compatible kind is how. It is reached the way `vault_outside/https.rs` reaches a vault, with the same
+  `internal()` and `choose()` code:
+  - **Private hosts: `FATHOM_AI_HOSTS`.** The operator lists the hosts, and only those are reached at a private address.
+    Any other host is reached only when every address it resolves to is public. The name is resolved once and the
+    connection goes to the address that was checked. Redirects are never followed.
+  - **Cloud metadata addresses** (169.254.169.254 and fd00:ec2::254) are refused even when the host is listed.
+  - **A self-signed or private CA: `FATHOM_AI_CA`**, a PEM file the operator names. There is no switch that skips
+    verification.
+  - **Plain HTTP** (the director's default pick, on the owner's next card): allowed only for a host the operator lists
+    with an explicit `http://` prefix. The admin screen and the banner then say "not encrypted". It is never offered
+    for a public host.
+  - **A key is optional**, for the compatible kind only. Every other provider needs one.
+  - The admin picks from the operator's listed hosts but cannot add a private one; a tenant never can. The banner
+    names the host, not just a vendor.
+  - Servers known to speak the OpenAI chat-completions shape (looked up 2026-12-22; see the note): Ollama, vLLM, the
+    llama.cpp server and LM Studio. Each is a plain HTTP server on a local port by default, which is why plain HTTP and
+    the private-host list matter.
 
 ### 3. Where the key lives
 
