@@ -56,8 +56,8 @@ sends design content to a model; the person's own app does. So the questions are
   the compatible endpoint use OpenAI's. No model is hard-coded and there is no default model: the admin picks it.
 - **The client (picked, option A):** a thin `in_app_ai/https.rs` over `fathom-http1` unchanged, with the connect and TLS
   steps and the `internal()`/`choose()` address guard modelled on `vault_outside/https.rs`, a 120 s timeout and a 1 MiB
-  answer cap, no streaming. It is a third use of rustls on `ring`, which needs the owner's approval on a card (the first
-  was r34-vault-ring, the second d49). No new crate.
+  answer cap, no streaming. It is a third use of rustls on `ring`, which the owner approved on 2026-12-22 (card
+  in-app-ai-provider, TLS answer A; the first was r34-vault-ring, the second d49). No new crate.
 - **What each provider's terms mean for the screen** (looked up 2026-12-22; see the note): the banner names the provider
   and states the longest documented retention: Anthropic 30 days (its two pages disagree), OpenAI 30 days, Gemini 55
   days by default and **only on a billing-enabled key** (the free tier trains on data), Mistral **not established**, a
