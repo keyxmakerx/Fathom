@@ -430,12 +430,17 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   organisation's history as `device_read_set`.
 - **A login set for a range** serves anyone with Draw on a design, for a device drawn there with an
   address in that range. It is refused where the same address is drawn in a design they cannot read, and
-  the answer is the one a range with no login gives. "Drawn" is any address that design carries: a
-  device's, an interface's, a guest's, a pool or overlay member's, or one a config names, such as a
-  gateway or a DNS server. It does not look inside notes. Where this refuses someone who should read
-  the device, mark the login on that device. Someone who already knows the range has a login
-  can still infer that much from being refused. If the search index is behind more than 64 designs
-  they cannot read, the range's login is refused too; a search by people who can read them catches it up.
+  the answer is the one a range with no login gives. Someone who already knows the range has a login
+  can still infer that much from being refused.
+  - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
+    member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
+    should read the device, mark the login on that device.
+  - **Longer text is not searched.** An address inside a note, a link or a captured config is not found.
+  - **After the upgrade that brings migration 0308, every design is indexed again**, a few at a time as
+    people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
+    is refused every range login.
+  - A database that ran 0308 from the unmerged branch of PR #538 before 22 December 2026 will not start
+    on this version, because the file changed. Recreate it.
 - Admin › Settings › Device reading shows whether this server reads and whether its reader is
   answering. It cannot change either: change the variable and restart.
 - This part carries the switches and the socket only. The reader answers a ping and nothing else
