@@ -1,6 +1,6 @@
 # What is actually built
 
-**Last confirmed:** 2026-12-21 against main at #531 (after combined PR 14), migrations through 0305. Cut to one short entry per feature on 2026-12-18. Each entry names its ADR and files; the full text of every entry, with dates and drive-script notes, is in `docs/archive/state-history-2026.md`. Test counts are not kept here: read them off a real run.
+**Last confirmed:** 2026-12-22 against main at #548, migrations through 0310. Cut to one short entry per feature on 2026-12-18. Each entry names its ADR and files; the full text of every entry, with dates and drive-script notes, is in `docs/archive/state-history-2026.md`. Test counts are not kept here: read them off a real run.
 
 This page records what exists. It is not a changelog — history lives in `docs/archive/`.
 

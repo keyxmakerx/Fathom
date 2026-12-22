@@ -1129,6 +1129,12 @@ docker image ls --digests ghcr.io/keyxmakerx/fathom-server   # a row with sha256
   `keys` volume. Then copy it off the machine with the other keys, and make a new keys file
   (`backup-keys`), since an older one does not hold it. Seen in a rehearsal on 2026-12-21: a
   database from 2026-11-12 upgraded to main with this one warning.
+  Step by step: (1) save the current `compose.yaml` from the release you are moving to; (2) check
+  that its `db` start script has the line `key vault.key` (the server's default
+  `FATHOM_VAULT_KEY` is `file:///var/lib/fathom/keys/vault.key`, so nothing else changes); (3) `docker compose up -d`; (4) in
+  `docker compose logs server`, the warning is gone and a `vault key loaded` line names the key id;
+  (5) copy `vault.key` off the machine and make a new keys file. If you paste a release's
+  `compose.pinned.yaml` instead, it already has the line.
 - The startup log line naming `master_key_id` and `chain_key_id` — the same ids as before the
   upgrade. If the server exits instead with a wrong-key error, see Restore above; it did not start.
 - The migration count in the startup log — it should match what you expect for the version you
