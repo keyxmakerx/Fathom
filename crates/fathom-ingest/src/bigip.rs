@@ -261,13 +261,14 @@ impl Out {
     }
 }
 
-/// Whether a line names an object and opens its block: a module word, at least two words
-/// after it, then `{` (`ltm rule /Common/r {`), with or without more of the object after the
-/// `{` on the same line (tmsh's `one-line` form). Three words, because a flattened paste puts
-/// `security {` and `net {` inside other blocks.
+/// Whether a line names an object and opens its block: a module word, at least one word after
+/// it, then `{` (`ltm rule /Common/r {`, `sys global-settings {`), with or without more of the
+/// object after the `{` on the same line (tmsh's `one-line` form). Two words at least, because a
+/// flattened paste puts `security {` and `net {` inside other blocks; two and not three since
+/// #524's tenth round, so `sys global-settings {` inside an open block stops the reading too.
 fn names_object(ws: &[Word]) -> bool {
     let brace = ws.iter().position(|w| !w.quoted && w.text.starts_with('{'));
-    brace.is_some_and(|b| b >= 3)
+    brace.is_some_and(|b| b >= 2)
         && ws
             .first()
             .is_some_and(|w| !w.quoted && TOP_MODULES.contains(&w.text.as_str()))
@@ -327,8 +328,9 @@ pub fn looks_like_bigip_fragment(paste: &[u8]) -> bool {
 
 /// Where a run's values are destroyed because of where they stand rather than what names
 /// them: the containers tmsh fills with whatever an administrator or an iApp put there. Their
-/// names are kept and their values destroyed (the director's call on the 2026-12-19 review,
-/// open to Key Maker). From the tmsh reference 17.0.0, read 2026-12-19:
+/// values are destroyed here (the director's call on the 2026-12-19 review); since #524's
+/// eighth round their names go too, as nothing in them is on the allowlist, and this rule stands
+/// behind it. From the tmsh reference 17.0.0, read 2026-12-19:
 ///
 /// - `value` anywhere: an iApp variable or list's value, which `encrypted yes` marks as a
 ///   secret (`sys application service`), and nothing this dictionary reads; and an HTTP
@@ -724,32 +726,80 @@ fn scan(quoted: bool, text: &str) -> Scan {
 /// shared with this project could confirm: past it, a block fails closed, not open.
 const MAX_BLOCK_DEPTH: usize = 32;
 
-/// #524's eighth round: the F5 gate keeps only what the reader positively understands. A
-/// statement is kept when a dictionary entry that names no secret matched it, it binds alone with
-/// every value read as its type (an address, a name, a number, an enum), and neither of the
-/// generic credential checks fires on its words. Every other byte of the paste is destroyed:
-/// unknown objects and keys, free text, comments, prompts, and what the reader already destroyed.
-/// The words a kept statement was read from stay, with the braces, quotes, spaces and the
-/// `/Common/` or `:` between them; the rest of each line is destroyed in runs. Statements that are
-/// not kept bind nothing. Returns the matches the gate and the binder read, and the kept spans.
-/// Whether an entry binds any free-text value (`ValueTy::Text`), on a node or an edge.
-fn binds_text(entry: &crate::dict::Entry) -> bool {
-    let text = |f: &crate::dict::FieldSpec| {
-        matches!(
-            f.value,
-            crate::dict::ValueSpec::From {
-                ty: crate::dict::ValueTy::Text,
-                ..
-            } | crate::dict::ValueSpec::ConstEnum {
-                ty: crate::dict::ValueTy::Text,
-                ..
-            }
-        )
-    };
-    entry.nodes.iter().any(|n| n.fields.iter().any(text))
-        || entry.edges.iter().any(|e| e.fields.iter().any(text))
+/// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
+/// number, as the synthetic sample prints them) or `mgmt`.
+fn interface_shaped(name: &str) -> bool {
+    name == "mgmt"
+        || name.split_once('.').is_some_and(|(a, b)| {
+            [a, b]
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|c| c.is_ascii_digit()))
+        })
 }
 
+/// The captures an entry reads as free text, and those no field types (a node's key alone, or a
+/// pool named by an edge): `(text, untyped)`, capture names without their `$` (#524's ninth and
+/// tenth rounds).
+fn untyped_captures(entry: &crate::dict::Entry) -> (bool, Vec<String>) {
+    use crate::dict::{NatActionSpec, ValueSpec, ValueTy};
+    let bare = |n: &str| n.trim_start_matches('$').to_owned();
+    let mut typed: BTreeSet<String> = BTreeSet::new();
+    let mut text = false;
+    let fields = entry
+        .nodes
+        .iter()
+        .flat_map(|n| n.fields.iter())
+        .chain(entry.edges.iter().flat_map(|e| e.fields.iter()));
+    for f in fields {
+        match &f.value {
+            ValueSpec::From {
+                ty: ValueTy::Text, ..
+            } => text = true,
+            ValueSpec::From { from, .. }
+            | ValueSpec::AppendFrom { from, .. }
+            | ValueSpec::AddressPrefix { from }
+            | ValueSpec::NextHopFrom { from }
+            | ValueSpec::AppendScalar { from, .. }
+            | ValueSpec::NatScope { from, .. }
+            | ValueSpec::NatAction {
+                action: NatActionSpec::Pool { from } | NatActionSpec::Static { from },
+            } => {
+                typed.insert(bare(from));
+            }
+            ValueSpec::ZonePair { from, to } => {
+                typed.insert(bare(from));
+                typed.insert(bare(to));
+            }
+            ValueSpec::InterfaceAddressParts { addr, len } => {
+                typed.insert(bare(addr));
+                typed.insert(bare(len));
+            }
+            _ => {}
+        }
+    }
+    let untyped = entry
+        .path
+        .iter()
+        .filter_map(|seg| match seg {
+            crate::dict::PathSeg::Capture(n) if !typed.contains(&bare(n)) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    (text, untyped)
+}
+
+/// #524's eighth round: the F5 gate keeps only what the reader positively understands. A
+/// statement is kept when a dictionary entry that names no secret matched it; it binds alone with
+/// every value read as its type (an address, a name, a number, an enum) and no capture read as
+/// free text, and every capture no field types reads as a name; none of its words is quoted or
+/// runs over a line break; a VLAN member is an interface in its real shape or a trunk the paste
+/// defines; neither generic credential check fires on its words; and, bound with the rest, it
+/// asserts nothing an earlier statement set otherwise (ninth and tenth rounds). Every other byte
+/// of the paste is destroyed: unknown objects and keys, free text, comments, prompts, and what the
+/// reader already destroyed. The words a kept statement was read from stay, with the braces,
+/// spaces and the `/Common/` or `:` between them; the rest of each line is destroyed in runs.
+/// Statements that are not kept bind nothing. Returns the matches the gate and the binder read,
+/// and the kept spans.
 fn allowlist(
     out: &mut Out,
     capture: &str,
@@ -763,6 +813,21 @@ fn allowlist(
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
     let original = out.stmts.len();
+    // Trunks this paste defines (`net trunk NAME { … }`): a VLAN may list one as a member.
+    let trunks: BTreeSet<String> = out
+        .stmts
+        .iter()
+        .filter_map(|st| {
+            let seg = |i: usize| {
+                st.path
+                    .get(i)
+                    .map(|idx| crate::shape::seg_text(&out.tree, *idx))
+            };
+            (seg(0) == Some("net") && seg(1) == Some("trunk"))
+                .then(|| seg(2).map(str::to_owned))
+                .flatten()
+        })
+        .collect();
     let mut kept: Vec<(u32, u32)> = Vec::new();
     let mut keep: BTreeSet<usize> = BTreeSet::new();
     for at in 0..original {
@@ -780,7 +845,45 @@ fn allowlist(
         }
         // #524's ninth round: free text is never kept from a BIG-IP paste, whatever a dictionary
         // later adds, because no check can tell a note from a password written in one.
-        if binds_text(entry) {
+        // A capture no field types is a name only: it must read as one (printable ASCII, no
+        // space), or the statement is not kept (#524's tenth round).
+        let (text, untyped) = untyped_captures(entry);
+        if text {
+            continue;
+        }
+        let names = untyped.iter().all(|n| {
+            entry
+                .capture_pos(n)
+                .and_then(|pos| stmt.tokens.get(pos))
+                .is_some_and(|t| {
+                    <fathom_ir::scalar::Identifier as fathom_ir::scalar::Scalar>::parse(
+                        frame::slice(capture, t.span),
+                    )
+                    .is_ok()
+                })
+        });
+        if !names {
+            continue;
+        }
+        // A VLAN's member is an interface in its real shape (`1.1`, `mgmt`) or a trunk this
+        // paste defines; any other word there was written by hand and is not kept (#524's
+        // tenth round: `interfaces {` then `password \` then a secret read as a member).
+        let members = entry
+            .path
+            .windows(2)
+            .enumerate()
+            .all(|(at, pair)| match pair {
+                [crate::dict::PathSeg::Literal(l), crate::dict::PathSeg::Capture(_)]
+                    if l == "interfaces" =>
+                {
+                    stmt.path
+                        .get(at + 1)
+                        .map(|idx| crate::shape::seg_text(&out.tree, *idx))
+                        .is_some_and(|name| interface_shaped(name) || trunks.contains(name))
+                }
+                _ => true,
+            });
+        if !members {
             continue;
         }
         // Nor a quoted word, nor one that runs over a line break: a quoted word is free text, and
@@ -1641,6 +1744,67 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// #524's tenth round: the allowlist refuses an entry that reads a capture as free text, and
+    /// one whose capture no field types unless that capture reads as a name. The shipped
+    /// dictionary holds neither, so each is added here. Without the free-text refusal
+    /// `bluehorse` is kept. A word that is not a name (`café…`) is destroyed before the name rule
+    /// is reached today, so the rule stands behind that; a name read only as a key (`bob`, as a
+    /// route's or a pool member's name is) is kept.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn free_text_and_untyped_captures_are_refused_even_if_a_dictionary_adds_them() {
+        let extra = r#"
+  - id: test/vlan.remark
+    path: [net, vlan, "$v", remark, "$d"]
+    binds:
+      nodes:
+        - { as: n0, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: description, from: "$d", scalar: Text } ] }
+    versions: "*"
+    reviewed_by: <named human>
+
+  - id: test/pool.owner
+    path: [ltm, pool, "$p", owner, "$o"]
+    binds:
+      nodes:
+        - { as: n0, kind: LbPool, key: "$p", fields: [ { field: name, from: "$p", scalar: Identifier } ] }
+        - { as: n1, kind: LbPoolMember, owner: n0, key: "$o", fields: [ { field: port, const_enum: "u16.80" } ] }
+    versions: "*"
+    reviewed_by: <named human>
+"#;
+        let dict = Dictionary::load_platform_with(&root(), "bigip", "config.yaml", extra)
+            .expect("the dictionary with the test entries loads");
+        let paste = "net vlan /Common/v {\n    remark bluehorse\n    tag 20\n}\nltm pool /Common/p {\n    owner caf\u{e9}horse\n    owner bob\n}\n";
+        let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+        let text = out.capture.text();
+        assert!(!text.contains("bluehorse"), "{text}");
+        assert!(!text.contains("horse"), "{text}");
+        assert!(text.contains("tag 20"), "{text}");
+        assert!(text.contains("owner bob"), "{text}");
+    }
+
+    #[test]
+    fn interface_names_in_their_real_shapes() {
+        for name in ["1.1", "1.12", "mgmt", "10.3"] {
+            assert!(interface_shaped(name), "{name}");
+        }
+        for name in [
+            "password",
+            "S3cretPw99",
+            "1.",
+            ".1",
+            "1.1.1",
+            "a.b",
+            "1234.1",
+            "",
+        ] {
+            assert!(!interface_shaped(name), "{name}");
+        }
+    }
 
     #[test]
     fn a_port_is_split_off_its_address() {
