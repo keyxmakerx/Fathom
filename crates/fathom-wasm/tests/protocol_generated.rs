@@ -750,6 +750,11 @@ fn faces() -> Vec<FaceEntry> {
             code: p::FACE_BARCODE as u32,
             columns: &["format", "text", "", "", "", "", "", ""],
         },
+        FaceEntry {
+            name: "FACE_JOIN",
+            code: p::FACE_JOIN as u32,
+            columns: &["outcome", "kind", "name", "node", "", "", "", ""],
+        },
     ]
 }
 

@@ -450,13 +450,18 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
         squares: squares && selSet.has(id),
         onSquare: (side, drag, cancelled) => squareEnd(b.id, side, drag, cancelled),
         onSquareMove: (side, drag) => squareMove(b.id, side, drag),
+        ...(b.pairOf ? { pairOf: b.pairOf.name || 'unnamed' } : {}),
       };
       out.push({
         id,
         type: 'freeBox',
         position: posOf(id),
         data,
-        ariaLabel: looseDeviceSays(b.hostname, b.role, 'not in a rack'),
+        ariaLabel: looseDeviceSays(
+          b.hostname,
+          b.role,
+          b.pairOf ? `not placed yet, beside ${b.pairOf.name || 'unnamed'}, the other unit of its HA pair` : 'not in a rack',
+        ),
         domAttributes: SAID_AS.device,
         selected: selSet.has(id),
         draggable: canDraw,
@@ -470,7 +475,29 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
   const edges = useMemo<RFEdge[]>(
     () => {
       const nameOf = (id: string) => boxById.get(id)?.hostname ?? '';
-      return lines.map((l) => {
+      // #444: a unit not placed yet is tied to its pair's unit by a dashed line that is not a line
+      // of the design: nothing selects it, and it goes once the unit is placed.
+      const ties = boxes.flatMap((b) => {
+        if (!b.pairOf || !boxById.has(b.pairOf.id)) return [];
+        const sides = lineSides(rectOf(freeNodeId(b.pairOf.id)), rectOf(freeNodeId(b.id)));
+        return [
+          {
+            id: `pair:${b.id}`,
+            type: 'line',
+            source: freeNodeId(b.pairOf.id),
+            sourceHandle: sides.a,
+            target: freeNodeId(b.id),
+            targetHandle: sides.b,
+            className: 'free-line--pair',
+            ariaLabel: `HA pair: ${nameOf(b.pairOf.id) || 'unnamed'} and ${b.hostname || 'unnamed'}`,
+            selectable: false,
+            focusable: false,
+            zIndex: 1,
+            data: { label: 'HA pair', selected: false, onSelect: () => undefined },
+          } satisfies RFEdge,
+        ];
+      });
+      return [...ties, ...lines.map((l) => {
         const a = rectOf(freeNodeId(l.aId));
         const b = rectOf(freeNodeId(l.bId));
         const sides = lineSides(a, b);
@@ -496,9 +523,9 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
           zIndex: 1,
           data,
         } satisfies RFEdge;
-      });
+      })];
     },
-    [lines, boxById, rectOf, selected, onSelect],
+    [boxes, lines, boxById, rectOf, selected, onSelect],
   );
 
   const fitIds = useMemo(() => [...boxes.map((b) => ({ id: freeNodeId(b.id) })), ...labels.map((l) => ({ id: labelNodeId(l.id) }))], [boxes, labels]);
