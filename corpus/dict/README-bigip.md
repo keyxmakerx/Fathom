@@ -50,7 +50,7 @@ reader does not take.
 | tmsh | Fathom |
 |---|---|
 | `sys global-settings { hostname H }` | the device's hostname |
-| `net interface 1.1 { description … disabled }` | an interface, its description, admin state |
+| `net interface 1.1 { disabled }` | an interface and its admin state |
 | `net vlan V { tag T interfaces { 1.2 { tagged } } }` | a VLAN named V with id T; each listed interface's unit is a member |
 | `net self S { address A/N vlan V }` | an interface named S whose unit holds address A (inet or inet6 by the address) and routes VLAN V (`L3Interface`, as an Arista SVI) |
 | `net route R { gw G network N }` | a static route in the default table; `network default` is 0.0.0.0/0, `default-inet6` ::/0 |
@@ -62,7 +62,46 @@ The F5-3 trace runs on what this reads: a trace to a pasted virtual address list
 pool and walks to it out of the self IP on the member's subnet, stopping where the paste stops
 (no port is tied to hardware). `crates/fathom-wasm/tests/trace.rs` holds it.
 
-## What is not read (each line stays on the residue list, or is destroyed)
+## Only what is read is kept (#524, eighth round, 2026-12-22)
+
+The gate is an allowlist (the director's call after eight rounds of finding secrets). A statement is
+kept only when a dictionary entry that names no secret reads it, it binds with every value read as
+its type (an address, a name, a number, an enum), and neither generic credential check fires on its
+words. The words it was read from stay, with the spaces, braces and quotes around them, the
+`/Common/` before a name and the `:` between an address and its port. Every other byte is destroyed,
+and a line with nothing kept is not given the sweep's shape sketch, which keeps two words. `tests/bigip_generated.rs` checks that every word left
+after the gate came from a kept statement, and `RESIDUAL` in `tests/bigip.rs` is 0.
+
+What the reader loses by this, against the seventh round:
+
+- **Unread objects whole**, names included: monitors, profiles, policies, iRules, data-groups, iApps,
+  `ltm node`, `ltm virtual-address`, traffic groups, device groups, route domains, `sys` and `auth`
+  settings other than the hostname, GTM, APM, ASM, AFM. Before, their lines were stored with the
+  values destroyed and the names kept; now nothing of them is stored but the markers.
+- **Unread keys inside read objects** (a virtual's `profiles`, `rules`, `persist`, `vlans`; a pool's
+  `monitor` and `load-balancing-mode`; a member's `session` and `state`), and the tail of a statement
+  that says more than its entry reads.
+- **Every `description`** (the ninth round: no check can tell a note from a password written in
+  one), and any other free-text field a dictionary entry might add (`binds_text`).
+- **A quoted word, or one that runs over a line break**, anywhere. An object whose name is
+  quoted is lost whole. (Whether tmsh ever quotes a name the reader reads was not established:
+  the synthetic sample quotes none.)
+- **A second value for what an earlier line set** (a second `hostname` or `tag`): the first
+  stands and the later line is destroyed.
+- **Everything after an object that opens while a block is still open** (`ltm profile http p {`
+  then `net vlan v {`): the paste was cut, or the object is inside the other; either way nothing
+  more is read.
+- **Comments and prompt lines**, always.
+- **Everything after a state the scan cannot be certain of**, to the end of the paste (before: to
+  the end of the object). A quote that never closes loses the rest of the paste.
+
+The gate change shared by every platform: overlapping edits now fold into one, where before the
+second was dropped and the bytes past the first one's end stayed in clear. A folded edit still
+marks its own node, joins its detectors to the marker's, and quarantines its line when it reaches
+past the edit it is folded into (one wholly inside a secret already destroyed leaves nothing on the
+line to judge).
+
+## What is not read (each line is destroyed)
 
 - **Route domains** (`10.1.20.11%2`): an address with `%` is not split or read (#445).
 - **HA**: traffic groups, floating self IPs (read as any self IP), device groups, config sync (#444).
@@ -91,11 +130,12 @@ gate's sweep.
 Some values are destroyed by where they stand, because no keyword names them (the 2026-12-19
 security review; the director's call, which Key Maker can override): every property's value under
 an iApp's `variables`, `tables` and `lists`, a data-group's `records`, and APM; any `value`; an
-external monitor's `user-defined` value. Their names are kept. An `Authorization` header, or a
+external monitor's `user-defined` value. Their names were kept until the eighth round; now
+nothing of these objects is. An `Authorization` header, or a
 `Basic` or `Bearer` credential, inside a quoted string (an HTTP monitor's `send`) is destroyed from
 there to the end of the string. Braces inside quotes do not count in a key block read whole, so
-`passphrase "Ab}12"` cannot end it early. An unindented object line (`ltm rule … {`) ends whatever
-block or quote an earlier line left open, so a cut-off paste cannot hide a script from its rule. A
+`passphrase "Ab}12"` cannot end it early. An unindented object line (`ltm rule … {`) ended whatever
+block or quote an earlier line left open; since the ninth round it ends the reading instead. A
 Secure Vault cryptogram (`$M$…`) is caught by the shared detector (`redact.rs`, `crypt_prefix`),
 so the browser's gate and the server's refusal both catch it under any keyword. A BIG-IP config
 pasted into a note goes through this reader first, then the set-form gates; a note is taken as
@@ -109,8 +149,30 @@ flattened run; a word alone in a container is a value; a script is destroyed who
 opening line is written, its body on one line included (tmsh's `one-line` output); an object line
 inside a credential's multi-line quote stays part of the credential; only a line of three words or
 more before its `{` ends an earlier block; and `Basic`/`Bearer` count only when followed by a
-credential-shaped word, so `description "Basic connectivity"` is kept. Data-group record names are
-kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
+credential-shaped word, so `description "Basic connectivity"` was kept (until the ninth round, which keeps no description). The fifth round (2026-12-21) added: `include` is destroyed wherever it stands (under `sys snmp`
+and `sys syslog` it is net-snmp's and syslog-ng's own config, "not validate[d]" by the system,
+tmsh reference 17.0.0, read from the fetcher's stored copies of 2026-12-18 and 2026-12-19); a quote
+a long credential line's possible continuation leaves open is read as a credential's; a `(tmos)#`
+inside a quote, or on a line begun inside one, is not a prompt; and the line a credential's
+multi-line value closes on is destroyed whole, its braces still counted. The sixth round (2026-12-22) changed the structure rather than one more branch: one scan reads
+every line's quotes and braces from the state the line before left, on every path (a wrapped rest,
+a block read whole, a value over lines, an ordinary line), so a quote a line closes is closed and a
+`}` inside a quote never counts; a wrapped rest is looked for only outside a quote; a prompt is
+only `user@` and `(…)` groups before `(tmos)#`. Where the state is not certain, everything is held
+to the end of the object. `tests/bigip_generated.rs` plants a secret under every credential key in
+10,000 generated pastes (nested quotes, braces, long lines, prompts, prose) and none may survive.
+The seventh round (2026-12-22) took out the tokenizer's own quote tracking: a line begun inside a
+quote is that quote's to the close the scan finds, and only what follows is read as words (`" recv
+S`, `" records {`). A `#` line inside a block is destroyed, and one holding a brace or a quote, or
+long enough to have been wrapped, holds the rest of the object. A line typed at a prompt is
+destroyed, and an object it opens (`create ltm monitor http m {`) is read whole. After a line long
+enough to have been wrapped, a line at the margin inside a block is its rest and is destroyed, and a
+credential's word split across the break (`proxy-ca-p` then `assphrase`) or ending the line marks the
+next as its value. The generator added one-line objects whose quotes run over lines, terminal wraps
+at 80, 100 and 132 columns, CRLF, tabs, `\"`, comments, typed `create` and `modify`, deeper nesting
+and eleven more keys, and runs 10,000 cases from a seed drawn per run as well as the fixed 10,000.
+Data-group record names were
+kept until the eighth round; now the whole data-group is destroyed. The server's own check (`redact.rs`,
 `keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
 it inside a quoted string: `"password":"…"`, `password=…&`, `client_secret`, `apikey=`, escaped
 quotes included; the prose check (notes, plans, issues) refuses them too, so a typed

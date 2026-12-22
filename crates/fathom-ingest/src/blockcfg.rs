@@ -402,6 +402,17 @@ fn is_gap(c: char) -> bool {
 }
 
 pub(crate) fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
+    words_with(capture, span, false)
+}
+
+/// [`words`], with a backslash inside a quoted word escaping the character after it, as tmsh
+/// writes a quote inside a quoted string (`message "a\" } b"` is one word). Only the BIG-IP
+/// reader reads this way (#524's security round: an escaped quote then a `}` closed a block).
+pub(crate) fn words_escaped(capture: &str, span: ByteSpan) -> Vec<Word> {
+    words_with(capture, span, true)
+}
+
+fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
     let text = frame::slice(capture, span);
     let at = |i: usize| span.start + i as u32;
     let mut out = Vec::new();
@@ -423,12 +434,26 @@ pub(crate) fn words(capture: &str, span: ByteSpan) -> Vec<Word> {
         }
         if c == '"' {
             let inner = i + 1;
-            let mut end = text.len();
-            for (j, d) in chars.by_ref() {
-                if d == '"' {
-                    end = j;
-                    break;
-                }
+            // With escapes, `\"` is a quote inside the value. A line whose escaped quotes leave
+            // it unsettled whether a quote is open (`"C:\dir\"`, F5 bug ID453256) is not read
+            // from these words at all: `bigip.rs` destroys it and its object (#524's third
+            // round, R3-2).
+            let rest = text.get(inner..).unwrap_or_default();
+            let close = if escapes {
+                let mut escaped = false;
+                rest.char_indices()
+                    .find(|&(_, d)| {
+                        let close = !escaped && d == '"';
+                        escaped = !escaped && d == '\\';
+                        close
+                    })
+                    .map(|(j, _)| j)
+            } else {
+                rest.find('"')
+            };
+            let end = close.map_or(text.len(), |j| inner + j);
+            while chars.peek().is_some_and(|&(j, _)| j <= end) {
+                chars.next();
             }
             out.push(Word {
                 span: ByteSpan {
