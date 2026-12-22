@@ -124,7 +124,7 @@ async fn health(State(state): State<HealthState>, signed: Signed) -> Result<Resp
     let mail = {
         let (set_up, problem) = match crate::mail::applied_settings(operators).await {
             Ok(_) => (true, None),
-            Err(why) => (false, Some(why)),
+            Err(e) => (false, Some(e.why)),
         };
         let counts = operators.mail_counts().await;
         obj([

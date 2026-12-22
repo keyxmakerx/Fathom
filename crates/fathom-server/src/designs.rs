@@ -311,6 +311,12 @@ pub enum DesignError {
         kind: &'static str,
         line: usize,
     },
+    /// A gated text field holds a line longer than the checks read
+    /// (`fathom_workspace::MAX_CHECKED_LINE`): refused unread, with its line number (#525).
+    LineTooLong {
+        kind: &'static str,
+        line: usize,
+    },
     /// The re-check immediately before the act (ADR-0054 #5) found the grant
     /// no longer covers it -- carried whole rather than collapsed to a
     /// string so the caller answers exactly as every other authority
@@ -431,6 +437,11 @@ impl fmt::Display for DesignError {
                 f,
                 "that payload's {kind} text still carries something that looks like a \
                  credential, at line {line}; refused before it reaches storage"
+            ),
+            Self::LineTooLong { kind, line } => write!(
+                f,
+                "that payload's {kind} text, line {line}: {}",
+                fathom_workspace::LINE_TOO_LONG
             ),
             Self::InvalidName => write!(f, "invalid design name"),
             Self::Authority(e) => write!(f, "{e}"),

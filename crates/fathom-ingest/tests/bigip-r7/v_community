@@ -1,0 +1,2 @@
+sys snmp { communities { c1 { description "a
+" community-name Sq7kHunter22Zp4w } } }

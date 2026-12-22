@@ -46,6 +46,16 @@ const check = (name, ok, detail = '') => {
 const h = await openBuiltHarness();
 const errors = [];
 
+/** The pointer where it is over no part of the drawing, the top left of the page, in the bar. Parked inside the
+ * pane (as the drive did, in its corner), it lay over whatever band a pan left there: a hovered band draws as its
+ * separate cables, on the page that has caught up with the hover and not on the one that has not, so under load two
+ * pages with one camera held different cables (#533, lon2-a17-tor1 to lon2-srv0151). */
+const park = async (page) => {
+  await page.mouse.move(4, 4);
+  const over = await page.evaluate(() => document.elementFromPoint(4, 4)?.closest('.react-flow__pane, .react-flow__node, .react-flow__edge') != null);
+  if (over) console.log('    the parked pointer is over the drawing, at 4,4');
+};
+
 /** The estate on a page of its own, and the camera on it. `params` go on the harness URL. */
 async function openEstate(params = {}) {
   const page = await h.browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -201,7 +211,7 @@ try {
   for (const [i, stop] of stops.entries()) {
     await stop.go();
     // The pointer off the drawing: a tag under it would draw its cable whole.
-    await page.mouse.move(pane.x + pane.width - 4, pane.y + pane.height - 4);
+    await park(page);
     await page.waitForTimeout(300);
     const z = await zoomNow();
     await page.screenshot({ path: join(SHOTS, `${i + 1}-${stop.name.split(':')[0].replace(/[^a-z0-9]+/gi, '-').replace(/-$/, '')}.png`) });
@@ -313,8 +323,33 @@ try {
   const sameCamera = async () => {
     const v = await cam.viewport();
     const got = await all.matchCamera(v);
-    await all.page.mouse.move(all.pane.x + all.pane.width - 4, all.pane.y + all.pane.height - 4);
+    await park(all.page);
     return Math.abs(got.x - v.x) < 1 && Math.abs(got.y - v.y) < 1 && Math.abs(Math.log(got.zoom / v.zoom)) < 1e-3 ? null : { want: v, got };
+  };
+  /** What `seen` reports once it has reported the same twice in a row, 500 ms apart (at most 20 s: then the last,
+   * and it says so). A page that is still drawing, or redrawing after its last move, is not yet a picture. */
+  const stableSeen = async (pg, everything) => {
+    let last = await seen(pg, everything);
+    for (let i = 0; i < 40; i += 1) {
+      await pg.waitForTimeout(500);
+      const now = await seen(pg, everything);
+      if (JSON.stringify([[...now.cables].sort(), [...now.tags].sort()]) === JSON.stringify([[...last.cables].sort(), [...last.tags].sort()])) return now;
+      last = now;
+    }
+    console.log('    a page was still changing after 20 s');
+    return last;
+  };
+  /** Resolves once the camera reads the same on three reads in a row, 250 ms apart (at most 20 s: then it says so). */
+  const cameraStill = async (c) => {
+    let last = '';
+    let same = 0;
+    for (let i = 0; i < 80 && same < 3; i += 1) {
+      const now = JSON.stringify(await c.viewport());
+      same = now === last ? same + 1 : 0;
+      last = now;
+      await c.page.waitForTimeout(250);
+    }
+    if (same < 3) console.log(`    the camera was still moving after 20 s: ${last}`);
   };
   await goTo(cam, 'LON1-B18', 0.78);
   await all.fit();
@@ -327,15 +362,62 @@ try {
       for (const c of [all, cam]) {
         const from = { x: c.centre.x + (mx * step.x) / 2, y: c.centre.y + (my * step.y) / 2 };
         await c.pan(from, { x: from.x - mx * step.x, y: from.y - my * step.y });
-        await c.page.mouse.move(c.pane.x + c.pane.width - 4, c.pane.y + c.pane.height - 4);
+        await park(c.page);
       }
     }
-    const apart = await sameCamera();
-    if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
-    await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
-    const want = await seen(all.page, true);
-    const have = await seen(cam.page, false);
-    const missing = want.cables.filter((c) => !have.cables.includes(c));
+    // A pan is mouse events the browser works through in its own time, and a loaded runner is slow at it: the
+    // camera can still be moving a second or two after the drive let go, and a page can drift a few dozen pixels
+    // after the cameras were brought together (seen under load, 2026-12-21: 80 px, then 35 px, so a stop compared
+    // two different pictures, as the stop 6 of the 20 December run did). A stop is compared only when both
+    // cameras were still and the same before the two pages were read and after: otherwise the stop is taken again
+    // from the cameras' sync, up to six times, and fails with the cameras' positions if it never holds. The
+    // comparison itself is unchanged.
+    const near = (a, b) => Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(Math.log(a.zoom / b.zoom)) < 1e-3;
+    const views = () => Promise.all([all.viewport(), cam.viewport()]);
+    let want;
+    let have;
+    for (let attempt = 1; attempt <= 6; attempt += 1) {
+      await Promise.all([cameraStill(all), cameraStill(cam)]);
+      const apart = await sameCamera();
+      if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
+      await Promise.all([cameraStill(all), cameraStill(cam)]);
+      await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
+      const before = await views();
+      [want, have] = await Promise.all([stableSeen(all.page, true), stableSeen(cam.page, false)]);
+      const after = await views();
+      if (near(before[0], before[1]) && near(before[0], after[0]) && near(before[1], after[1])) break;
+      console.log(`    stop ${n + 1}: the cameras moved while the pages were read (attempt ${attempt}): ${JSON.stringify([before, after])}`);
+    }
+    // A band of parallel cables fans into its separate cables while it is hovered (`Drawing.tsx`, `fannedBundleKey`), and
+    // draws as one band when it is not: the same cables, labelled differently. A cable counts as there when its own
+    // label is, or when the other page draws its band, a "n cables, X to Y" with at least as many cables as the first
+    // page shows of that pair (or the other way round). Nothing else is let through.
+    const band = (says) => /^(\d+) cables, (\S+) to (\S+)$/.exec(says);
+    const member = (says) => /^C-[^,]+, (\S+)(?: port \S+)? to (\S+)(?: port .*)?$/.exec(says);
+    const count = (labels, pairOf) => {
+      const by = new Map();
+      for (const l of labels) {
+        const p = pairOf(l);
+        if (p != null) by.set(p, (by.get(p) ?? 0) + (band(l) ? Number(band(l)[1]) : 1));
+      }
+      return by;
+    };
+    const pairOf = (says) => {
+      const b = band(says);
+      if (b) return `${b[2]} to ${b[3]}`;
+      const m = member(says);
+      return m ? `${m[1]} to ${m[2]}` : null;
+    };
+    const bandsHave = count(have.cables.filter((l) => band(l)), pairOf);
+    const membersHave = count(have.cables.filter((l) => member(l)), pairOf);
+    const membersWant = count(want.cables.filter((l) => member(l)), pairOf);
+    const missing = want.cables.filter((c) => {
+      if (have.cables.includes(c)) return false;
+      const p = pairOf(c);
+      if (p == null) return true;
+      if (band(c)) return (membersHave.get(p) ?? 0) < Number(band(c)[1]);
+      return (bandsHave.get(p) ?? 0) < (membersWant.get(p) ?? 0);
+    });
     const left = [...have.tags];
     const tagsMissing = want.tags.filter((t) => {
       const i = left.indexOf(t);
@@ -354,6 +436,54 @@ try {
     stopsChecked += 1;
   }
   console.log(`    ${stopsChecked} stops compared`);
+
+  // A band that hangs below its two devices (the patch-panel bands of the scene dip up to 187 px) is on screen
+  // when only its dip is: React Flow's own test is the box around the two devices, so it must hang on its racks'
+  // reaches (`rackReach.ts`). Each such band: the camera's top edge 14 px under its devices' box, the devices off
+  // screen above, and the page that draws only what is on screen must hold the band the other page shows there.
+  const store = `(() => { const el = document.querySelector('.react-flow'); const key = Object.keys(el).find((k) => k.startsWith('__reactFiber')); let f = el[key]; for (let i = 0; i < 80 && f; i += 1) { const c = f.memoizedProps && f.memoizedProps.value; if (c && c.getState && c.getState().nodeLookup) return c; f = f.return; } })()`;
+  const dips = await all.page.evaluate((getStore) => {
+    // eslint-disable-next-line no-eval
+    const state = eval(getStore).getState();
+    const out = [];
+    for (const e of state.edges) {
+      if (e.type !== 'bundle') continue;
+      const a = state.nodeLookup.get(e.source);
+      const b = state.nodeLookup.get(e.target);
+      const el = document.querySelector(`.react-flow__edge[data-id="${CSS.escape(e.id)}"]`);
+      const path = el?.querySelector('path.drawing-bundle__band');
+      if (!a || !b || !path) continue;
+      const box = (n) => [n.internals.positionAbsolute.x, n.internals.positionAbsolute.y, n.internals.positionAbsolute.x + n.measured.width, n.internals.positionAbsolute.y + n.measured.height];
+      const [ba, bb] = [box(a), box(b)];
+      const bottom = Math.max(ba[3], bb[3]);
+      const bbox = path.getBBox();
+      if (bbox.y + bbox.height - bottom > 40) out.push({ says: e.ariaLabel, top: bottom + 14, cx: bbox.x + bbox.width / 2 });
+    }
+    return out;
+  }, store);
+  const setCamera = (pg, v) =>
+    pg.evaluate(([getStore, view]) => {
+      // eslint-disable-next-line no-eval
+      eval(getStore).getState().panZoom.setViewport(view, { duration: 0 });
+    }, [store, v]);
+  const hasBand = (pg, says) => pg.evaluate((label) => [...document.querySelectorAll('.react-flow__edge')].some((x) => x.getAttribute('aria-label') === label), says);
+  const dipZoom = 0.78;
+  const lost = [];
+  for (const d of dips) {
+    const v = { zoom: dipZoom, x: pane.width / 2 - d.cx * dipZoom, y: -d.top * dipZoom };
+    await Promise.all([setCamera(all.page, v), setCamera(cam.page, v)]);
+    let drawn = false;
+    for (let i = 0; i < 12 && !drawn; i += 1) {
+      await cam.page.waitForTimeout(500);
+      drawn = await hasBand(cam.page, d.says);
+    }
+    if (!drawn) lost.push(d.says);
+  }
+  check(
+    'a band that hangs below its devices is drawn when only its dip is on screen',
+    dips.length > 0 && lost.length === 0,
+    `${dips.length} bands dip below their devices` + (lost.length ? `; ${lost.length} not drawn, e.g. ${lost.slice(0, 2).join('; ')}` : ''),
+  );
 
   check('no uncaught page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } finally {

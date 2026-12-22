@@ -15,7 +15,8 @@ import { FirmwareContext } from './context';
 import { HowItGetsThere } from './ByHand';
 import { FirmwareActivityList } from './Activity';
 import { linkWarnings, warningCodes, type LinkWarning } from './linkWarnings';
-import { CommandNotes, CopyButton, LinkWarnings, copyText } from './parts';
+import { addressesOf, parseSources, sourcesFor, type TypedSources } from './linkSources';
+import { CommandNotes, CopyButton, LinkSources, LinkWarnings, copyText } from './parts';
 import { FETCH_STEP_TITLE, LINK_PLACEHOLDER, commandWithLink, maskedLink, stepTitle, upgradeGroups, type UpgradeGroup } from './upgradePlan';
 import './firmware.css';
 
@@ -33,6 +34,11 @@ interface LinkState {
    * gives null; "Get the link anyway" then gets one with their codes, which the server records.
    */
   issue(imageId: string | null, warnings?: readonly LinkWarning[]): Promise<FetchLink | null>;
+  /** The addresses links from this plan may be fetched from, as typed; prefilled from its devices. */
+  sources: string;
+  setSources(text: string): void;
+  /** Why the list cannot be used, once a link was asked for with it. */
+  sourcesProblem: string | null;
   /** The warnings waiting for an answer, and for which image. */
   pending: { imageId: string; warnings: readonly LinkWarning[] } | null;
   anyway(): Promise<void>;
@@ -63,12 +69,23 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
   const [pending, setPending] = useState<LinkState['pending']>(null);
   const [passed, setPassed] = useState<Readonly<Record<string, readonly string[]>>>({});
   const groups = upgradeGroups(plan);
+  // Prefilled once from the plan's devices; after that it is the person's.
+  const [typed, setTyped] = useState<TypedSources | null>(null);
+  const [sourcesProblem, setSourcesProblem] = useState<string | null>(null);
   if (!api || groups.length === 0) return <>{children}</>;
+  const fromDevices = addressesOf(groups.flatMap((g) => g.deviceIds.flatMap((id) => deviceFirmware(api.doc, id) ?? []).map((d) => d.managementAddress))).join(', ');
+  const sourcesText = sourcesFor(typed, plan.id, fromDevices);
   const byStep = new Map(groups.flatMap((g) => (g.fetchStep ? [[g.fetchStep.id, imageOfGroup(api.doc, g)] as const] : [])));
   const get = async (imageId: string, codes: readonly string[]): Promise<FetchLink | null> => {
+    const read = parseSources(sourcesText);
+    if ('problem' in read) {
+      setSourcesProblem(read.problem);
+      return null;
+    }
+    setSourcesProblem(null);
     setBusy(true);
     setError(null);
-    const got = await api.issueLink(imageId, codes);
+    const got = await api.issueLink(imageId, read.list, codes, plan.id);
     setBusy(false);
     if ('refused' in got) {
       setError(got.refused);
@@ -90,6 +107,12 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
     links,
     busy,
     error,
+    sources: sourcesText,
+    setSources: (t) => {
+      setTyped({ planId: plan.id, text: t });
+      setSourcesProblem(null);
+    },
+    sourcesProblem,
     pending,
     issue: async (imageId, warnings = []) => {
       if (imageId === null) {
@@ -189,6 +212,7 @@ export function FirmwarePlanExtras({ plan }: { plan: Plan }) {
           </li>
         ))}
       </ul>
+      {fetches.length > 0 && api.canStage ? <LinkSources value={scope.sources} onChange={scope.setSources} problem={scope.sourcesProblem} /> : null}
       {fetches.length === 0 ? null : api.canStage ? (
         fetches.map((g) => <GroupLink key={g.fetchStep!.id} group={g} scope={scope} plan={plan} />)
       ) : (
@@ -232,6 +256,11 @@ function GroupLink({ group, scope, plan }: { group: UpgradeGroup; scope: LinkSta
               Get another
             </button>
           </div>
+          {link.allowedSources.length > 0 ? (
+            <p className="plans-note" data-testid="fw-link-from">
+              Works only from <span className="plans-mono">{link.allowedSources.join(', ')}</span>.
+            </p>
+          ) : null}
           <p className="plans-note">
             Works once, then expires: 15 minutes.{devices.length > 1 ? ' Get another for each device.' : ''} Fathom never logs in to the device.
           </p>

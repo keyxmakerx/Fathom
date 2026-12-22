@@ -1346,3 +1346,56 @@ fn only_a_capture_reads_a_marker_as_a_filled_value() {
         Some(2)
     );
 }
+
+/// #525: a name/value pair over two lines is refused at its value's line by every line check,
+/// a pasted capture's included, and a Kubernetes `env` entry that names no credential is not.
+#[test]
+fn a_name_value_pair_over_two_lines_is_refused_at_its_value() {
+    let env = "env:\n  - name: DB_HOST\n    value: db.example.net\n  - name: DB_PASSWORD\n    value: Hunter22\n";
+    assert_eq!(fathom_workspace::credential_line(env, false), Some(5));
+    assert_eq!(fathom_workspace::credential_line(env, true), Some(5));
+    assert_eq!(fathom_workspace::capture_credential_line(env), Some(5));
+    let plain = "env:\n  - name: DEMO_GREETING\n    value: \"Hello from the environment\"\n";
+    assert_eq!(fathom_workspace::credential_line(plain, false), None);
+    assert_eq!(fathom_workspace::credential_line(plain, true), None);
+}
+
+/// #525: a line longer than the checks read (1 MiB, the director's call) is refused unread, in
+/// time, with its line number and the words a person is told; a line of exactly 1 MiB is read as
+/// any other.
+#[test]
+fn a_line_longer_than_the_checks_read_is_refused() {
+    let limit = fathom_workspace::MAX_CHECKED_LINE;
+    assert_eq!(limit, 1024 * 1024);
+    let words = "the rack ".repeat(limit / 9 + 1);
+    let at_limit = format!("note\n{}", &words[..limit]);
+    assert_eq!(at_limit.lines().nth(1).map(str::len), Some(limit));
+    assert_eq!(fathom_workspace::long_line(&at_limit), None);
+    assert_eq!(fathom_workspace::credential_line(&at_limit, true), None);
+    assert_eq!(fathom_workspace::capture_credential_line(&at_limit), None);
+
+    let one_over = format!("note\n{}", &words[..limit + 1]);
+    assert_eq!(one_over.lines().nth(1).map(str::len), Some(limit + 1));
+    assert_eq!(fathom_workspace::long_line(&one_over), Some(2));
+    assert_eq!(fathom_workspace::credential_line(&one_over, true), Some(2));
+    assert_eq!(
+        fathom_workspace::capture_credential_line(&one_over),
+        Some(2)
+    );
+    let refused = ChangeError::LineTooLong {
+        kind: "Note",
+        line: 2,
+    }
+    .to_string();
+    assert!(
+        refused.contains("line 2")
+            && refused.contains("this line is too long to check; break it into shorter lines"),
+        "{refused}"
+    );
+
+    let over = format!("note\n{}", "PGPASSWORD=$( ".repeat(4 * 1024 * 1024 / 14));
+    let started = std::time::Instant::now();
+    assert_eq!(fathom_workspace::credential_line(&over, true), Some(2));
+    assert_eq!(fathom_workspace::capture_credential_line(&over), Some(2));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}

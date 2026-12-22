@@ -922,6 +922,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const statusDots = useMemo(() => (statusOn && doc != null ? dotsByChassis(doc, status.answer, status.now) : null), [statusOn, doc, status.answer, status.now]);
   const firmwareApi = useFirmwareApi({
     organisationId,
+    designId,
     scopeId,
     doc: session.doc,
     canDraw: session.canDraw,

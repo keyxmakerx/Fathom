@@ -989,7 +989,8 @@ pub async fn withhold_range_login(
 
 /// Whether `address` is drawn on anything in a design the person cannot read. The estate index
 /// answers for every design it is up to date with; the rest are read as they stand, so an
-/// address drawn a moment ago counts too.
+/// address drawn a moment ago counts too. A design that cannot be read may hold the address, so it
+/// counts as drawn: the range's login is withheld, and a login marked on the device still works.
 async fn drawn_out_of_sight(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1035,11 +1036,19 @@ async fn drawn_out_of_sight(
         tracing::warn!(%why, "the estate index could not be read for a range login");
         VaultError::Corrupt("the estate index")
     };
-    let mut drawn = estate::drawing(tx, &index, &organisation, address)
+    // Each design that withholds the login is named in the server's log, for the operator who
+    // is asked why; nobody else is told.
+    let holds = |id: &str| tracing::info!(design = %id, "a range login was withheld: the address is drawn in this design");
+    let mut drawn = false;
+    for id in estate::drawing(tx, &index, &organisation, address)
         .await
         .map_err(unread)?
         .iter()
-        .any(|d| hidden.contains_key(d));
+        .filter(|id| hidden.contains_key(*id))
+    {
+        holds(id);
+        drawn = true;
+    }
 
     // Read even when the index has already answered, so how long this takes does not say so.
     let ids: Vec<String> = hidden.keys().cloned().collect();
@@ -1060,15 +1069,28 @@ async fn drawn_out_of_sight(
     }
     for id in behind {
         let design: DesignId = id.parse().map_err(|_| VaultError::Corrupt("design id"))?;
-        let head = crate::designs::read_head_for_the_server(tx, auth, heads, design)
-            .await
-            .map_err(|_| VaultError::Corrupt("a design's head"))?;
-        let payload = head.payload;
-        let (_, _, addresses) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
-            .await
-            .map_err(|_| VaultError::Corrupt("a design's head"))?
-            .map_err(VaultError::Corrupt)?;
-        drawn |= addresses.contains(&estate::canonical_ip(address));
+        let addresses =
+            match crate::designs::read_head_for_the_server(tx, auth, heads, design).await {
+                Ok(head) => tokio::task::spawn_blocking(move || estate::rows_of(&head.payload))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|(_, _, addresses)| addresses),
+                Err(_) => None,
+            };
+        drawn |= match addresses {
+            Some(addresses) => {
+                let here = addresses.contains(address);
+                if here {
+                    holds(id);
+                }
+                here
+            }
+            None => {
+                tracing::warn!(design = %id, "a range login was withheld: this design could not be read");
+                true
+            }
+        };
     }
     Ok(drawn)
 }

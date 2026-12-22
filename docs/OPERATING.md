@@ -253,8 +253,8 @@ keeps ciphertext it cannot open. What that means for you:
 A login's owner can let Fathom use it, so that Auto-populate can sign in to the device. Fathom then
 keeps a second copy, sealed by the server under a key derived from **`vault.key`**, a root key file
 of its own beside `master.key` and `chain.key` (`FATHOM_VAULT_KEY`, default
-`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it, and a server started
-without one makes it). The server refuses to start (exit code 10) if it is the same key as either
+`file:///var/lib/fathom/keys/vault.key`; the `db` container's start makes it; a server started
+without one does not make it, and logins Fathom can use and outside vaults stay off). The server refuses to start (exit code 10) if it is the same key as either
 of the other two.
 
 - **This copy is readable by the server.** It protects a stolen database or backup, not a
@@ -435,8 +435,16 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
     member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
     should read the device, mark the login on that device.
-  - **Longer text is not searched.** An address inside a note, a link or a captured config is not found.
-  - **After the upgrade that brings migration 0308, every design is indexed again**, a few at a time as
+  - **A drawn range counts for every address in it**, however long: a DHCP range, a NAT pool's, an
+    overlay network's. So one very large range drawn in a design withholds range logins inside it from
+    everyone who cannot read that design. An interface's prefix counts for its own address only.
+  - **A design that cannot be read counts as holding the address.** Range logins are then refused to
+    everyone who cannot read that design until it is repaired or deleted. A login marked on the device
+    still works.
+  - **Words are not searched.** An address in a name, a note, a link or a captured config is not found.
+    Only fields that hold an address or a range count.
+  - **The server's log names the design** each time one withholds a range login.
+  - **After the upgrade that brings migration 0309, every design is indexed again**, a few at a time as
     people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
     is refused every range login.
   - A database that ran 0308 from the unmerged branch of PR #538 before 22 December 2026 will not start
@@ -675,7 +683,9 @@ Fathom mails (ADR-0085, ADR-0106): a **password reset**, to an account whose sig
 address and which has an authenticator app, when someone asks on the sign-in page; an **invitation
 link**, when a Steward ticks *Email them the link* while adding someone; **work and order notices**,
 as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
-place, an AI key stopped, a changed notice address). The invitation mail never carries the sign-in
+place, an AI key stopped, a changed notice address, and a changed password, authenticator app or
+passkey). A mail about a changed credential goes to the address the person added **and** to their
+sign-in address. `recover-operator` mails nobody: tell the person yourself. The invitation mail never carries the sign-in
 name, and a reset still needs the authenticator code, so no mail lets anybody in by itself.
 
 Three things make it work:
@@ -704,10 +714,16 @@ the from address's domain and `Auto-Submitted: auto-generated`. Work and order n
 
 Mail is written to a sealed outbox in the same transaction as what caused it and sent by a worker
 every 20 seconds, with retries at 1, 5 and 30 minutes, then 2 and 12 hours; then it is marked
-failed. Each organisation's Stewards see their own mail, with the relay's reply, on Steward ›
-Mail. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
+failed. While the mail settings cannot be read, mail waits and no try is counted, until the mail expires. Each
+organisation's Stewards see their own mail, with the relay's reply, on Steward › Mail. For a mail
+to an address someone added for their notices they see the person's name and that a notice address is set, and the
+reply's codes without its words, which often repeat the address. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
 chain master is rekeyed cannot be opened and is marked failed, so send a test after a rekey. A
 mail's text is removed once it is sent or fails, and its line is kept for 90 days.
+
+**One address is sent at most three password resets in 15 minutes, and ten reset mails in a UTC day.** The
+answer on the page is the same either way. A stranger can spend that on someone else's address; the
+newest link they were mailed still works for 24 hours, and asking again works after midnight UTC.
 
 ## The setup password
 
@@ -952,6 +968,8 @@ then deletes the file. The record and every fetch of it stay. If the file can't 
 log says so and the image still serves nothing, but its bytes count against the totals until you
 remove the file named `<image id>.img` from the firmware volume.
 
+**One-time links and addresses.** A firmware link is limited to the addresses listed when it is made (the plan's devices' management addresses, edited by the person). The server compares the address it sees. Behind a reverse proxy without `FATHOM_TRUSTED_PROXIES`, every device arrives as the proxy: a list of the devices' addresses then refuses all of them, and a list that covers the proxy admits everyone. Name the proxy in `FATHOM_TRUSTED_PROXIES` before relying on the list. A refused fetch is logged at warn level (`firmware fetch refused`) with the link's id, the address and the reason. **Done does not stop a download already under way:** it voids links not yet used, and an image being sent finishes.
+
 ## Engines
 
 **Installing an engine changes what the redaction gate destroys in a paste.** It does not make
@@ -1104,6 +1122,13 @@ docker image ls --digests ghcr.io/keyxmakerx/fathom-server   # a row with sha256
   first one have no binding either; they cannot sign in, the start lists them, and they should be
   disabled from the console. `recover-operator` refuses an unbound operator, so run the server once
   on the new build before reaching for it.
+- **Upgrading an install whose compose file is older than `vault.key` (2026-12):** the new server
+  starts, but the log warns `vault.key does not exist and this server cannot create it` and logins
+  Fathom can use and outside vaults stay off; everything else works. Replace your compose file with
+  the current `compose.yaml` and redeploy: the `db` container's start makes `vault.key` in the
+  `keys` volume. Then copy it off the machine with the other keys, and make a new keys file
+  (`backup-keys`), since an older one does not hold it. Seen in a rehearsal on 2026-12-21: a
+  database from 2026-11-12 upgraded to main with this one warning.
 - The startup log line naming `master_key_id` and `chain_key_id` — the same ids as before the
   upgrade. If the server exits instead with a wrong-key error, see Restore above; it did not start.
 - The migration count in the startup log — it should match what you expect for the version you

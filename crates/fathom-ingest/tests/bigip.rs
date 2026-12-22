@@ -229,15 +229,12 @@ fn the_device_its_interfaces_vlans_and_self_ips_are_read() {
     let out = read(&config());
     assert!(format!("{:?}", names(&out, NodeKind::Device)).contains("bigip-r4600-a.example.net"));
     let ifaces = names(&out, NodeKind::Interface).join(" ");
-    for want in [
-        "\"1.1\"",
-        "\"1.2\"",
-        "\"1.3\"",
-        "uplink to edge",
-        "self_internal",
-    ] {
+    for want in ["\"1.1\"", "\"1.2\"", "\"1.3\"", "self_internal"] {
         assert!(ifaces.contains(want), "{want} not read: {ifaces}");
     }
+    // No description is kept from a BIG-IP paste (#524's ninth round).
+    assert!(!ifaces.contains("uplink to edge"), "{ifaces}");
+    assert!(!out.capture.text().contains("uplink to edge"));
     let disabled = index_of(&out, NodeKind::Interface, "\"1.3\"");
     assert!(format!("{:?}", out.fragment.nodes[disabled as usize].fields).contains("Bool(false)"));
 
@@ -352,14 +349,140 @@ fn pools_members_and_virtual_servers_are_read() {
 }
 
 /// A route domain (`%2`) is not read yet (#445): the member is not made up from half its address.
+/// #445: a route domain is a routing instance (an EOS VRF's shape), named by its block; a self IP
+/// and a route whose addresses say `%ID` are in it; `%0` is the default table. Written from F5's
+/// tmsh reference 17.0.0 (`net route-domain`, `net self`, `net route`) and TMOS Routing
+/// Administration 14.1.0 ("About route domain IDs"), read 2026-12-21: synthetic, as the README says.
+const ROUTE_DOMAINS: &str = "\
+net route-domain /Common/0 {
+    id 0
+    vlans {
+        external
+    }
+}
+net route-domain /Common/tenant-a {
+    description \"Tenant A\"
+    id 2
+    strict enabled
+    vlans {
+        v20
+    }
+}
+net self /Common/self-ext {
+    address 203.0.113.2%0/24
+    vlan external
+}
+net self /Common/self-v20 {
+    address 10.1.20.2%2/24
+    vlan v20
+}
+net self /Common/self-v30 {
+    address 10.1.30.2%3/24
+    vlan v30
+}
+net route /Common/tenant-a-default {
+    gw 10.1.20.1%2
+    network 0.0.0.0%2/0
+}
+net route /Common/default {
+    gw 203.0.113.1
+    network default
+}
+";
+
+fn instance(out: &IngestOutput, has: &str) -> u32 {
+    index_of(out, NodeKind::RoutingInstance, has)
+}
+
 #[test]
-fn a_route_domain_address_is_left_unread() {
+fn a_route_domain_is_a_routing_instance_and_its_addresses_are_in_it() {
+    let out = read(ROUTE_DOMAINS);
+    let instances = names(&out, NodeKind::RoutingInstance);
+    // The default table (route domain 0, and every route with no `%`) and tenant-a by its
+    // block's name. Route domain 3 has no block, so the address that names it is destroyed
+    // (#539's check: only an id a kept block defines is read).
+    assert_eq!(instances.len(), 2, "{instances:#?}");
+    let tenant = instance(&out, "tenant-a");
+    assert!(
+        !out.capture.text().contains("10.1.30.2"),
+        "{}",
+        out.capture.text()
+    );
+    assert!(
+        !instances.iter().any(|i| i.contains("\"0\"")),
+        "{instances:#?}"
+    );
+
+    let v20 = unit_of(&out, index_of(&out, NodeKind::Interface, "self-v20"));
+    let ext = unit_of(&out, index_of(&out, NodeKind::Interface, "self-ext"));
+    assert!(edge(&out, EdgeKind::InRoutingInstance, v20, tenant));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::InRoutingInstance && e.from.0 == ext));
+
+    // Every address is read without its `%ID`.
+    let addresses = names(&out, NodeKind::Address).join("\n");
+    for a in ["10.1.20.2", "203.0.113.2"] {
+        assert!(addresses.contains(a), "{a} in {addresses}");
+    }
+    assert!(!addresses.contains('%'), "{addresses}");
+
+    // Tenant A's default route is tenant A's; the other is the default table's.
+    let routes: Vec<_> = out
+        .fragment
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::StaticRoute)
+        .collect();
+    assert_eq!(routes.len(), 2, "{routes:#?}");
+    let in_tenant: Vec<_> = routes
+        .iter()
+        .filter(|n| n.owner.map(|o| o.0) == Some(tenant))
+        .collect();
+    assert_eq!(in_tenant.len(), 1, "{routes:#?}");
+    let route = format!("{:?}", in_tenant[0].fields);
+    assert!(
+        route.contains("10.1.20.1") && route.contains("len: 0"),
+        "{route}"
+    );
+}
+
+/// A pool member or a virtual server in a route domain is not read: neither kind can say which
+/// table it is in yet, and an address read without its route domain could meet another table's
+/// same address. Route domain 0 is the default table, so `%0` reads as no `%` at all.
+#[test]
+fn a_member_in_a_route_domain_is_left_unread_and_route_domain_0_is_read() {
     let out = read("ltm pool p {\n    members {\n        10.1.20.11%2:80 {\n            address 10.1.20.11%2\n        }\n    }\n}\n");
     assert!(names(&out, NodeKind::LbPoolMember).is_empty());
     assert!(out.ledger.lines.iter().any(|l| !matches!(
         l.outcome,
         LineOutcome::Bound { .. } | LineOutcome::Header { .. } | LineOutcome::Blank
     )));
+    let out = read("ltm virtual vs2 {\n    destination 203.0.113.10%2:443\n}\n");
+    assert!(!names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+
+    let out = read("ltm pool p {\n    members {\n        10.1.20.11%0:80 {\n            address 10.1.20.11%0\n        }\n    }\n}\nltm virtual vs0 {\n    destination 203.0.113.10%0:443\n}\n");
+    let member = names(&out, NodeKind::LbPoolMember).join("");
+    assert!(
+        member.contains("10.1.20.11") && member.contains("80"),
+        "{member}"
+    );
+    assert!(names(&out, NodeKind::VirtualServer)
+        .join("")
+        .contains("203.0.113.10"));
+}
+
+/// Only an IPv4 address and a short id are split: an IPv6 `%` is also a zone, and F5's pages
+/// give the form for IPv4 alone.
+#[test]
+fn only_an_ipv4_address_with_a_short_id_takes_a_route_domain() {
+    let out = read("net self s6 {\n    address 2001:db8::2%2/64\n    vlan v20\n}\nnet self s9 {\n    address 10.1.20.9%123456/24\n    vlan v20\n}\n");
+    assert!(names(&out, NodeKind::RoutingInstance).is_empty());
+    assert!(names(&out, NodeKind::Address).is_empty());
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
@@ -413,10 +536,13 @@ fn a_script_after_a_block_left_open_is_destroyed_whole() {
                     "`{k}` survives `{obj}` after {before:?}\n{text}"
                 );
             }
+            // After a block or a quote the paste cut off, the script is inside it as far as any
+            // reading can tell, and so is the VLAN: since #524's ninth round an object opening
+            // inside an open block stops the reading, so it is lost, not read.
             assert_eq!(
                 names(&out, NodeKind::Vlan).len(),
-                1,
-                "the VLAN after `{obj}` is not read after {before:?}"
+                usize::from(before.is_empty()),
+                "the VLAN after `{obj}` is not read as it should be after {before:?}"
             );
         }
     }
@@ -504,12 +630,10 @@ net vlan /Common/v20 {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    // `API_TOKEN` is a name too, but its word names a secret, so the shared sweep takes it.
+    // #524's eighth round: none of these objects is one the reader understands, so each is
+    // destroyed whole, its names with it.
     for name in ["pool__pw", "pool__note", "alice"] {
-        assert!(
-            text.contains(name),
-            "the name `{name}` was not kept\n{text}"
-        );
+        assert!(!text.contains(name), "the name `{name}` was kept\n{text}");
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
 }
@@ -602,7 +726,9 @@ net vlan /Common/v20 {
     ] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+    // The first monitor's body holds `\"`, so nothing after it is read, the VLAN included
+    // (#524's eighth round).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 0);
 }
 
 /// R3: with its indentation lost, `net {` inside a data-group's records is a record's name,
@@ -628,14 +754,16 @@ fn an_object_line_inside_a_secret_quote_does_not_end_it() {
     }
 }
 
-/// R5: an escaped quote earlier in a string does not hide a later `Authorization`, and `Basic`
-/// in plain words is not a credential.
+/// R5: an escaped quote earlier in a string does not hide a later `Authorization`. Since #524's
+/// ninth round no description is kept, plain words included.
 #[test]
-fn an_escaped_quote_does_not_hide_a_credential_and_basic_alone_is_kept() {
-    let paste = "net vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\n";
+fn an_escaped_quote_does_not_hide_a_credential_and_no_description_is_kept() {
+    // The plain one first: after the line holding `\"` nothing more is read (#524's eighth round).
+    let paste = "net vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\nnet vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\n";
     let text = read(paste).capture.text().to_owned();
     assert!(!text.contains("YWRtaW46UzNjcjN0"), "{text}");
-    assert!(text.contains("Basic connectivity to core"), "{text}");
+    assert!(!text.contains("Basic connectivity to core"), "{text}");
+    assert!(text.contains("tag 30"), "{text}");
 }
 
 /// R6: tmsh's `one-line` output (the `list` reference, 16.0.0, read 2026-12-19 by the review)
@@ -661,4 +789,966 @@ fn one_line_scripts_and_flattened_values_are_destroyed() {
         1,
         "the VLAN after a one-line key block is not read\n{text}"
     );
+}
+
+/// #519: an `ltm policy`'s free text (tmsh reference 17.0.0, `ltm policy`, read 2026-12-20): a
+/// `tcl set-variable`'s `expression`, a `log write`'s `message`, an `http-reply redirect`'s
+/// `location`, an `http-uri replace`'s `query-string`, and the `values` a condition matches,
+/// printed nested (`tmsh list`) and flattened (`one-line`, or a `create` command's form). The
+/// values are short, as a person writes them (CLAUDE.md rule 2); the names stay.
+#[test]
+fn an_ltm_policys_free_text_is_destroyed_and_its_names_kept() {
+    let paste = r#"ltm policy /Common/p_nested {
+    requires { http }
+    rules {
+        r1 {
+            actions {
+                0 {
+                    http-reply
+                    redirect
+                    location "https://portal.example.net/Lc8q"
+                }
+                1 {
+                    log
+                    write
+                    message "tcl:token=Ms7k [HTTP::uri]"
+                }
+                2 {
+                    tcl
+                    set-variable
+                    expression "set k Ex4p"
+                    name k
+                }
+                3 {
+                    http-uri
+                    replace
+                    query-string "sig=Qs5w"
+                }
+            }
+            conditions {
+                0 {
+                    http-uri
+                    query-string
+                    contains
+                    values { apikey=Vq3z }
+                }
+                1 {
+                    http-cookie
+                    name session
+                    values { Ck6r }
+                }
+            }
+        }
+    }
+    strategy /Common/first-match
+}
+net vlan /Common/v20 {
+    tag 20
+}
+ltm policy /Common/p_flat { rules { r1 { actions { 0 { http-reply redirect location "https://Lf2x.example.net/" } 1 { log write message "Mf9y" } } conditions { 0 { http-header name X-Key values { Hv1t } } } } } strategy /Common/first-match }
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "Lc8q", "Ms7k", "Ex4p", "Qs5w", "Vq3z", "Ck6r", "Lf2x", "Mf9y", "Hv1t",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // #524's eighth round: a policy is not an object the reader understands, so both are
+    // destroyed whole, their names and keys with them.
+    for gone in [
+        "location",
+        "message",
+        "expression",
+        "query-string",
+        "p_nested",
+    ] {
+        assert!(!text.contains(gone), "`{gone}` was kept\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// #519: Basic credentials shorter than eight characters. RFC 7617 §2 (read 2026-12-20) builds
+/// them as base64 of the user-id, a colon and the password, so `a:b` is `YTpi` and `op:Pw9`
+/// is `b3A6UHc5` (`op:Pw` is `b3A6UHc`, its `=` left off). They are destroyed in a description
+/// however short; since #524's ninth round the rest of every description goes too.
+#[test]
+fn short_basic_credentials_are_destroyed_and_so_is_basic_prose() {
+    let paste = "net vlan /Common/v20 {\n    description \"probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic b3A6UHc5 for the lab\"\n    tag 30\n}\nnet vlan /Common/v35 {\n    description \"Basic b3A6UHc\"\n    tag 35\n}\nnet vlan /Common/v40 {\n    description \"Basic auth only\"\n    tag 40\n}\nnet vlan /Common/v50 {\n    description \"Basic connectivity to core\"\n    tag 50\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["YTpi", "b3A6UHc5", "b3A6UHc"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    for gone in ["Basic auth only", "Basic connectivity to core"] {
+        assert!(!text.contains(gone), "`{gone}` was kept\n{text}");
+    }
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 5);
+}
+
+/// #524's security round, 3: a block left open (a stray `{`, a pasted fragment) no longer
+/// carries its words into the objects after it, so their place rules still hold. Each object
+/// after it starts with a module word and three or more words before its `{`, indented or not,
+/// one line or many. Repros from the round's report.
+#[test]
+fn place_rules_hold_after_a_block_left_open() {
+    for (paste, secret) in [
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm policy /Common/p { rules { r1 { actions { 0 { log write message \"Mf9y\" } } } } }\n",
+            "Mf9y",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\n    ltm policy /Common/p {\n        rules {\n            r1 {\n                actions {\n                    0 {\n                        log\n                        write\n                        message \"Mf9y\"\n                    }\n                }\n            }\n        }\n    }\n",
+            "Mf9y",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm monitor http /Common/m1 { send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\" }\n",
+            "Zq93Ap",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm data-group internal /Common/dg { records { k1 { data Zq93Ap } } type string }\n",
+            "Zq93Ap",
+        ),
+        (
+            "net vlan /Common/v10 {\n    tag 10\nltm policy /Common/p { rules { r1 { conditions { 0 { http-cookie name s values { Zq93Ap } } } } } }\n",
+            "Zq93Ap",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+    }
+}
+
+/// #524's security round, 3b: the object after a long one-line object is read whole as its
+/// possible continuation, and a `}` inside one of its quoted values does not end that early and
+/// leave the rest of it in clear.
+#[test]
+fn a_quoted_brace_after_a_one_line_object_does_not_end_the_continuation() {
+    let paste = "ltm policy /Common/p { rules { r1 { actions { 0 { log write message \"Mf9y\" } } } } strategy /Common/first-match }\nltm monitor http /Common/m1 {\n    description \"a}b\"\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n";
+    let text = read(paste).capture.text().to_owned();
+    for k in ["Mf9y", "Zq93Ap"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+}
+
+/// #524's security round, L3 and L4: a policy's `path`, `domain` and persist `key` (TCLSTRING,
+/// tmsh reference 17.0.0 `ltm policy`, read 2026-12-20) are destroyed, and an escaped quote
+/// followed by a `}` inside a quoted value is part of the value, not a block's close.
+#[test]
+fn policy_tclstrings_and_an_escaped_quote_before_a_brace_are_read() {
+    let paste = r#"ltm policy /Common/p {
+    rules {
+        r1 {
+            actions {
+                0 {
+                    http-uri
+                    replace
+                    path "/x/Pt4h"
+                }
+                1 {
+                    http-cookie
+                    insert
+                    name s
+                    domain "Dm5n.example.net"
+                }
+                2 {
+                    persist
+                    universal
+                    key "Ky6p"
+                }
+                3 {
+                    log
+                    write
+                    message "a\" } Hunter22"
+                }
+            }
+        }
+    }
+}
+net vlan /Common/v20 {
+    tag 20
+}
+"#;
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in ["Pt4h", "Dm5n", "Ky6p", "Hunter22"] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // The `\"` in the last action leaves the quote state uncertain, so the VLAN after it is not
+    // read (#524's eighth round).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 0, "{text}");
+}
+
+/// #524's security round, 2: Basic credentials anywhere in a quoted value: every occurrence,
+/// past a double space (RFC 7235 §2.1, `1*SP`, read 2026-12-20), with punctuation or a literal
+/// escape after them, after an escaped quote (R5), and on a later line of a value that runs on.
+#[test]
+fn every_basic_credential_in_a_quoted_value_is_destroyed() {
+    let paste = "net vlan /Common/v20 {\n    description \"Basic auth only, probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"probe: Basic  b3A6UHc5.\"\n    tag 30\n}\nnet vlan /Common/v40 {\n    description \"a \\\"b\\\" Basic Zq93Ap1abcdefg\"\n    tag 40\n}\nltm monitor http /Common/m1 {\n    send \"GET / HTTP/1.0\\r\\nX-Auth: Basic b3A6UHc\\r\\n\\r\\n\"\n}\nsys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Basic YTpi\nthen Basic\ndGVzdDoxMjPCow==\nthanks\"\n}\nnet vlan /Common/v50 {\n    tag 50\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    for k in [
+        "YTpi",
+        "b3A6UHc5",
+        "Zq93Ap1abcdefg",
+        "b3A6UHc",
+        "dGVzdDoxMjPCow",
+    ] {
+        assert!(!text.contains(k), "`{k}` survives\n{text}");
+    }
+    // v40's description holds `\"`, so from that line to the end of the paste everything is
+    // destroyed and neither v40 nor v50 is read (#524's eighth round: after a state that is not
+    // certain, nothing more is read).
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 2, "{text}");
+}
+
+/// #524's second round, R2-1 and R2-2: a module line inside a multi-line quoted value is part of
+/// the value, not a new object, so the object around it keeps its place rules; and a quoted
+/// value that ends in a backslash (`"C:\dir\"`, a shape real devices print: F5 bug ID453256, read
+/// by the round 2026-12-20) closes there when nothing later on the line closes it.
+#[test]
+fn a_module_line_in_a_quote_and_a_closing_backslash_do_not_hide_what_follows() {
+    for (paste, secret) in [
+        (
+            "ltm data-group internal /Common/dg {\n    description \"Owner notes:\nsys ops team contact {\nend\"\n    records { k1 { data Zq93Ap } }\n    type string\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm monitor external /Common/e1 {\n    description \"Owner notes:\n    sys ops team contact {\nend\"\n    args \"ops Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm policy /Common/p {\n    description \"notes:\nltm ops team contact {\nend\"\n    rules { r1 { conditions { 0 { http-cookie name s values { Zq93Ap } } } } }\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm virtual /Common/vs1 {\n    description \"cut off here\nltm monitor http /Common/m1 {\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+        (
+            "ltm monitor http /Common/m1 {\n    description \"C:\\dir\\\"\n    send \"POST /l\\r\\n\\r\\nusername=ops&pass=Zq93Ap\"\n}\n",
+            "Zq93Ap",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+    }
+}
+
+/// #524's third round. R3-1: a module-shaped line inside a quote that balances its own braces
+/// leaves the place rules of the object around it standing. R3-2: a line whose escaped quotes
+/// leave it unsettled whether a quote is open destroys every line to its object's close (a),
+/// a value whose first line is all escaped quotes stays open to its real close (b), and an
+/// escaped quote does not close a value that runs on (c). The clean object after each survives.
+/// Every case was read in clear at c826a85d, and the fourth round's at 7f1dd192.
+#[test]
+fn quotes_that_cannot_be_settled_fail_closed_to_the_end_of_the_paste() {
+    let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
+    for (paste, secret) in [
+        (
+            "ltm data-group internal /Common/dg {\n    description \"Notes:\nnet admin on-call {bob}\nend\"\n    records { k1 { data Mf9y } }\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e0 {\n    description \"Notes:\nnet admin on-call {bob}\nend\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor http /Common/m1 { description \"C:\\dir\\\" send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\" interval 5 }\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e1 {\n    description \"\\\"x\\\"\\r\\n\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e2 {\n    description \"line one\nsay \\\"hi\\\" then\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // #524's fourth round. R4-1: a lone `"` after a module line in a quote reopened one.
+        (
+            "ltm monitor external /Common/e3 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // R4-2: two escaped quotes on a line hid each other from a count of them.
+        (
+            "ltm monitor http /Common/m2 { description \"C:\\dir\\\" send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\" interval 5 defaults-from \"a\\\"b\" }\n",
+            "Mf9y",
+        ),
+        (
+            "ltm monitor external /Common/e4 {\n    description \"a\\\"\\\"\\\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // R4-3: a `}` at the margin inside a quoted value is no close.
+        (
+            "ltm monitor external /Common/e5 {\n    description \"x \\\" y\n}\nz\"\n    args \"ops Mf9y\"\n}\n",
+            "Mf9y",
+        ),
+        // The lows: Basic in Latin-1 (`a:£`), and `Bearer` at the end of a line with its token
+        // on the next.
+        (
+            "net vlan /Common/v1 {\n    description \"probe Basic YTqj ok\"\n    tag 5\n}\n",
+            "YTqj",
+        ),
+        (
+            "sys global-settings {\n    gui-security-banner-text \"Lab box.\nprobe: Bearer\nopsToken99\nthanks\"\n}\n",
+            "opsToken99",
+        ),
+    ] {
+        let text = read(&format!("{paste}{clean}")).capture.text().to_owned();
+        assert!(!text.contains(secret), "`{secret}` survives\n{text}");
+        // #524's eighth round: after a state that is not certain nothing more is read, so the
+        // object after it is destroyed too.
+        assert!(!text.contains("/Common/clean"), "the object after was read\n{text}");
+    }
+}
+
+/// The final check of #524, B1, and the check after it: inside a quoted value that runs on, any
+/// number of module-shaped lines and lone `}`s keep the stretch unsettled. Every combination of
+/// four objects with a place rule, two openings, two or three of seven such lines and two
+/// closings (6,272 pastes). Opened plainly, the quote is tracked exactly, so nothing leaks and
+/// the clean object after each survives. Opened on a line holding `\"`, no reading tells where
+/// the quote is: nothing leaks unless a lone `}` and then a module line at the margin end the
+/// stretch early, the residual this accepts (#525), held here to its count on 2026-12-20.
+#[test]
+fn module_lines_in_a_quote_never_end_an_unsettled_stretch() {
+    let objects = [
+        ("ltm monitor external /Common/e {", "    args \"ops Mf9y\""),
+        (
+            "ltm data-group internal /Common/dg {",
+            "    records { k1 { data Mf9y } }",
+        ),
+        (
+            "ltm monitor http /Common/m {",
+            "    send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\"",
+        ),
+        (
+            "ltm policy /Common/p {",
+            "    rules { r1 { conditions { 0 { http-cookie name s values { Mf9y } } } } }",
+        ),
+    ];
+    let openings = [
+        ("    description \"Notes:", true),
+        ("    description \"a \\\" b", false),
+    ];
+    let inside = [
+        "net admin on-call {bob}",
+        "net admin off-call {bob}",
+        "sys ops team contact {",
+        "ltm ops team x {",
+        "net vlan /Common/fake {",
+        "    sys ops a b {",
+        "}",
+    ];
+    let closings = ["end\"", "\""];
+    let clean = "ltm monitor http /Common/clean {\n    interval 7\n}\n";
+    let mut runs: Vec<Vec<&str>> = Vec::new();
+    for a in inside {
+        for b in inside {
+            runs.push(vec![a, b]);
+            for c in inside {
+                runs.push(vec![a, b, c]);
+            }
+        }
+    }
+    // The dictionary is loaded once: `read` loads it for every paste.
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let (mut read_count, mut residual) = (0, 0);
+    for (head, secret) in objects {
+        for (opening, plain) in openings {
+            for run in &runs {
+                for closing in closings {
+                    let paste = format!(
+                        "{head}\n{opening}\n{}\n{closing}\n{secret}\n}}\n{clean}",
+                        run.join("\n")
+                    );
+                    let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+                    let text = out.capture.text().to_owned();
+                    read_count += 1;
+                    let leaked = text.contains("Mf9y");
+                    if plain || !run.contains(&"}") {
+                        assert!(!leaked, "`Mf9y` survives\n{paste}\n---\n{text}");
+                    } else if leaked {
+                        residual += 1;
+                    }
+                    // #524's eighth round: nothing after the stretch is read, the clean object
+                    // included.
+                    assert!(
+                        !text.contains("/Common/clean"),
+                        "the object after was read\n{paste}\n---\n{text}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(read_count, 6_272);
+    eprintln!("residual: {residual} of 1,120 pastes opened on `\\\"` with a lone `}}` inside");
+    assert_eq!(residual, RESIDUAL, "the residual moved to {residual}");
+}
+
+/// #524's last check: a quote opened plainly is tracked through every line, a lone `}` read
+/// outside it included (A), and a quote opens a value only at the start of a word, one in the
+/// middle of a word holding the stretch to the end of the paste (B, and `\\"`). Every run of one
+/// to four of six lines that move the quote, after a plain opening, in four objects with a place
+/// rule and with two closings (12,432 pastes), then a monitor whose `args` is read in clear only
+/// if a quote is wrongly left open or wrongly closed: none leaves `Mf9y`.
+#[test]
+fn a_plain_quote_is_tracked_through_every_line_of_a_stretch() {
+    let objects = [
+        ("ltm monitor external /Common/e {", "    args \"ops Mf9y\""),
+        (
+            "ltm data-group internal /Common/dg {",
+            "    records { k1 { data Mf9y } }",
+        ),
+        (
+            "ltm monitor http /Common/m {",
+            "    send \"GET /\\r\\nX-Tok: Mf9y\\r\\n\"",
+        ),
+        (
+            "ltm policy /Common/p {",
+            "    rules { r1 { conditions { 0 { http-cookie name s values { Mf9y } } } } }",
+        ),
+    ];
+    let moves = [
+        "\"",
+        "}",
+        "net admin on-call {bob}",
+        "end\" 5\" \"cont",
+        "end\" {a\"b} \"cont",
+        "a \\\\\" b",
+    ];
+    let mut runs: Vec<Vec<&str>> = vec![Vec::new()];
+    let mut all: Vec<Vec<&str>> = Vec::new();
+    for _ in 0..4 {
+        runs = runs
+            .iter()
+            .flat_map(|r| {
+                moves.iter().map(move |m| {
+                    let mut r = r.clone();
+                    r.push(*m);
+                    r
+                })
+            })
+            .collect();
+        all.extend(runs.iter().cloned());
+    }
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    // The check's own repros: A, B twice, and `\\"`; then A in a data group, where no quote
+    // after the stretch's wrong end would unsettle a line of its own.
+    for paste in [
+        "ltm data-group internal /Common/dg {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\n}\n\"\n}\nnet admin on-call {bob}\n\"\n    records { k1 { data Mf9y } }\n}\n",
+        "ltm monitor external /Common/e6 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\n}\n\"\n}\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e7 {\n    description \"Notes:\nnet admin on-call {bob}\nend\" 5\" \"cont\n}\nsys ops team contact {\ndone\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e8 {\n    description \"Notes:\nnet admin on-call {bob}\nend\" {a\"b} \"cont\n}\nsys ops team contact {\ndone\"\n    args \"ops Mf9y\"\n}\n",
+        "ltm monitor external /Common/e9 {\n    description \"Notes:\nnet admin on-call {bob}\n\"\n    rules {\na \\\\\" b\n\"\n}\nnet admin on-call {bob}\n\"\n    args \"ops Mf9y\"\n}\n",
+    ] {
+        let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+        let text = out.capture.text().to_owned();
+        assert!(!text.contains("Mf9y"), "`Mf9y` survives\n{paste}\n---\n{text}");
+    }
+    let mut read_count = 0;
+    for (head, secret) in objects {
+        for run in &all {
+            for closing in ["end\"", "\""] {
+                let paste = format!(
+                    "{head}\n    description \"Notes:\nnet admin on-call {{bob}}\n{}\n{closing}\n{secret}\n}}\nltm monitor external /Common/e2 {{\ndone\"\n    args \"ops Kq7z\"\n}}\n",
+                    run.join("\n")
+                );
+                let out = ingest_bigip(paste.as_bytes(), &dict).expect("within the caps");
+                let text = out.capture.text().to_owned();
+                let lines: Vec<&str> = paste.lines().collect();
+                let states = tmsh_reading(&lines);
+                for (at, line) in lines.iter().enumerate() {
+                    let Some(word) = ["Mf9y", "Kq7z"].into_iter().find(|w| line.contains(w)) else {
+                        continue;
+                    };
+                    // Inside an object by tmsh's own reading, or where nothing is known: the
+                    // place rule's value must not be read. Inside a quoted value it is that
+                    // value's text, and after its object closed it belongs to none.
+                    let owned = match states.get(at).copied().flatten() {
+                        None => true,
+                        Some((open, depth)) => !open && depth >= 1,
+                    };
+                    assert!(
+                        !(owned && text.contains(word)),
+                        "`{word}` survives\n{paste}\n---\n{text}"
+                    );
+                }
+                read_count += 1;
+            }
+        }
+    }
+    assert_eq!(read_count, 12_432);
+}
+
+/// tmsh's own reading of a paste, the truth the reader must not contradict: at the start of each
+/// line, whether a quoted value is open and how many braces deep it is. A quote not escaped by a
+/// backslash closes an open value, and opens one only at the start of a word; a brace counts only
+/// outside a value. `None` from the first quote in the middle of a word on, where nothing is known.
+fn tmsh_reading(lines: &[&str]) -> Vec<Option<(bool, i32)>> {
+    let mut states = Vec::with_capacity(lines.len());
+    let (mut open, mut depth, mut known) = (false, 0i32, true);
+    for line in lines {
+        states.push(known.then_some((open, depth)));
+        let mut escaped = false;
+        let mut word_start = true;
+        for c in line.chars() {
+            if !known {
+                break;
+            }
+            if escaped {
+                escaped = false;
+                word_start = false;
+                continue;
+            }
+            match c {
+                '\\' => escaped = true,
+                '"' if open => open = false,
+                '"' if word_start => open = true,
+                '"' => known = false,
+                '{' if !open => depth += 1,
+                '}' if !open => depth -= 1,
+                _ => {}
+            }
+            word_start = c.is_whitespace();
+        }
+    }
+    states
+}
+
+/// #524's re-check at 0c18fea8: a quote in the middle of a word on a line that opens no stretch
+/// held as one (a plain quote left open by a description, then `end" 5"`) must hold the stretch
+/// to the end of the paste too; the `}` heuristic let a lone `}` and a module line end it, and the
+/// record after them was read in clear.
+#[test]
+fn a_mid_word_quote_outside_a_stretch_holds_it_too() {
+    let paste = "ltm data-group internal /Common/dg {\n    description \"Notes:\nend\" 5\" \"cont\n}\nsys ops team contact {\n\"\n    records { k1 { data Mf9y } }\n}\n";
+    let out = read(paste);
+    let text = out.capture.text();
+    assert!(!text.contains("Mf9y"), "{text}");
+}
+
+/// What the heuristic for a quote opened on a line holding `\"` reads in clear: 150 of the
+/// 1,120 such pastes at 0c18fea8's re-check fix (2026-12-21), and none since #524's eighth round,
+/// which reads nothing after a state that is not certain and keeps only what the allowlist
+/// understands (read off the run, 2026-12-22). It may only shrink.
+const RESIDUAL: usize = 0;
+
+/// #525, L5: a paste nested far deeper than tmsh prints is read in linear time, and what is
+/// past the depth cap is destroyed, not read. 16,000 levels took 31 s in a release build when
+/// each level carried its whole path.
+#[test]
+fn a_paste_nested_past_any_real_depth_is_destroyed_and_read_quickly() {
+    let mut paste = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..40 {
+        paste.push_str("    a {\n");
+    }
+    paste.push_str("    description \"Dp4q9z\"\n");
+    for _ in 0..40 {
+        paste.push_str("    }\n");
+    }
+    paste.push_str("}\nnet vlan /Common/v20 {\n    tag 20\n}\n");
+    let out = read(&paste);
+    let text = out.capture.text();
+    assert!(
+        !text.contains("Dp4q9z"),
+        "a value past the depth cap is read\n{text}"
+    );
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1, "{text}");
+
+    let mut deep = String::from("ltm virtual /Common/vs1 {\n");
+    for _ in 0..16_000 {
+        deep.push_str("a {\n");
+    }
+    let started = std::time::Instant::now();
+    let _ = read(&deep);
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "16,000 levels took {took:?}"
+    );
+}
+
+/// #524's fifth security round (2026-12-21), each repro as the round wrote it: S is destroyed.
+#[test]
+fn the_fifth_rounds_repros_are_destroyed() {
+    let long = "x".repeat(90);
+    let cases: Vec<(String, &str)> = vec![
+        // 1. A secret line long enough to have wrapped, then a quoted value over lines.
+        (
+            format!("ltm monitor external /Common/m {{\n    user-defined URL \"{long}\"\n    user-defined TOKENS \"first\nSq7k\n\"\n}}\n"),
+            "Sq7k",
+        ),
+        (
+            format!("ltm monitor http /Common/m {{\n    password {long}\n    recv \"first\nSq7k\n\"\n}}\n"),
+            "Sq7k",
+        ),
+        // 2. A prompt inside a quoted value is not a prompt.
+        (
+            "ltm monitor external /Common/m {\n    description \"from (tmos)# list\"\n    args \"monitor Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "ltm data-group internal /Common/dg {\n    description \"root@(b)(tmos)# list\"\n    records {\n        k1 {\n            data Sq7k\n        }\n    }\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "ltm policy /Common/p {\n    description \"(tmos)# x\"\n    rules {\n        r1 {\n            conditions {\n                0 {\n                    tcl\n                    expression Sq7k\n                }\n            }\n        }\n    }\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        // 3. sys snmp's and sys syslog's include text is net-snmp's and syslog-ng's own config.
+        (
+            "sys snmp {\n    include \"com2sec notConfigUser default Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys snmp {\n    include \"createUser bob SHA Sq7k AES Sp2x\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys snmp {\n    include \"createUser bob SHA Sq7k AES Sp2x\"\n}\n".to_owned(),
+            "Sp2x",
+        ),
+        (
+            "sys snmp {\n    include \"view all included .1\nrocommunity Sq7k\n\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "sys syslog {\n    include \"destination d { network(\\\"10.0.0.1\\\" password('Sq7k')); };\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        // Lesser: a multi-line secret that closes with more after it on the line.
+        (
+            "ltm monitor http /Common/m {\n    password \"abc\n\" send \"Sq7k\"\n}\n".to_owned(),
+            "Sq7k",
+        ),
+        (
+            "auth user ops {\n    password \"abc\n\"\n    description Sq7k-kept\n}\n".to_owned(),
+            "",
+        ),
+    ];
+    let mut kept = Vec::new();
+    for (at, (paste, secret)) in cases.iter().enumerate() {
+        let out = read(paste);
+        let text = out.capture.text();
+        if !secret.is_empty() && text.contains(secret) {
+            kept.push(format!(
+                "case {at}: `{secret}` survives\n{paste}\n---\n{text}"
+            ));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+
+    // What is not a secret still reads: a VLAN after a quoted "prompt", and after a long line.
+    let out = read("ltm monitor external /Common/m {\n    description \"from (tmos)# list\"\n}\nnet vlan /Common/v20 {\n    tag 20\n}\n");
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+    let out = read(&format!("ltm monitor http /Common/m {{\n    password {long}\n    recv \"first\nSq7k\n\"\n}}\nnet vlan /Common/v20 {{\n    tag 20\n}}\n"));
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        1,
+        "{}",
+        out.capture.text()
+    );
+}
+
+/// #524's sixth security round (2026-12-22), each repro as the round wrote it, at the lengths it
+/// named: Sq7k is destroyed. L is a line long enough to have wrapped.
+#[test]
+fn the_sixth_rounds_repros_are_destroyed() {
+    let m = "ltm monitor http m {";
+    let mut cases: Vec<String> = Vec::new();
+    for n in [79, 80, 90] {
+        let l = "x".repeat(n);
+        // 1. A quote that a line read as a possible wrapped rest closes.
+        cases.push(format!(
+            "{m}\n    password \"{l}\nend\"\n    recv \"first\nSq7k\n\"\n}}\n"
+        ));
+        // 3. A `}` inside a quoted value does not end its block.
+        cases.push(format!(
+            "{m}\n    description \"Authorization: Bearer {l}\n}}\n\"\n    recv \"Sq7k\"\n}}\n"
+        ));
+        cases.push(format!("ltm data-group internal dg {{\n    description \"Authorization: Bearer {l}\n}}\n\"\n    records {{\n        k1 {{\n            data Sq7k\n        }}\n    }}\n}}\n"));
+    }
+    // 2. Plain prose, with no secret.
+    let prose = "Restart the pool members one at a time and wait for each health check to pass before the next one";
+    cases.push(format!("{m}\n    description \"Reset steps:\n{prose}\nend\"\n    user-defined U \"first\nSq7k\n\"\n}}\n"));
+    cases.push(format!("ltm monitor external m {{\n    description \"Reset steps:\n{prose}\nend\"\n    user-defined U \"first\nSq7k\n\"\n}}\n"));
+    // 4. A prompt's words in a value are not a prompt.
+    cases.push("ltm monitor external m {\n    description (tmos)#\n    args Sq7k\n}\n".to_owned());
+    let mut kept = Vec::new();
+    for paste in &cases {
+        let out = read(paste);
+        let text = out.capture.text();
+        if text.contains("Sq7k") {
+            kept.push(format!("{paste}\n---\n{text}"));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
+
+/// #524's seventh round: the checker's cases, one file each under `tests/bigip-r7/`. A
+/// second quote tracker in the tokenizer read words after a quote closed from the line's start
+/// (`" recv S`, `" records {`), a `#` line's brace closed its block, a typed `create` at a prompt
+/// had no place rule, and a terminal's wrap split a credential's or a block's word. Each case
+/// plants `Sq7kHunter22Zp4w`; no piece of it may be stored.
+#[test]
+fn the_seventh_rounds_repros_are_destroyed() {
+    let dir = repo_root().join("crates/fathom-ingest/tests/bigip-r7");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("the round's cases")
+        .map(|e| e.expect("a case").path())
+        .collect();
+    files.sort();
+    assert!(files.len() >= 40, "{} cases", files.len());
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let mut kept = Vec::new();
+    for file in &files {
+        let paste = std::fs::read(file).expect("a case reads");
+        let out = ingest_bigip(&paste, &dict).expect("within the caps");
+        let text: String = out
+            .capture
+            .text()
+            .chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect();
+        if ["Sq7kHunt", "Hunter22", "er22Zp4w"]
+            .iter()
+            .any(|p| text.contains(p))
+        {
+            kept.push(format!("{}\n{}", file.display(), out.capture.text()));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
+
+/// #524's eighth round, and the allowlist it brought: each case the checker read in clear at
+/// a69817d7, and the shapes behind them. The reader now keeps only statements it understands,
+/// so none of these objects keeps a byte.
+#[test]
+fn the_eighth_rounds_repros_are_destroyed() {
+    let s = "Sq7kHunter22Zp4w";
+    let to80 = |head: &str| format!("{head}{}", "n".repeat(80 - head.len()));
+    let cases = [
+        // 1. A wrap before a space: the rest is indented by one.
+        format!(
+            "{}\n {s}\n}}\n",
+            to80("ltm monitor external /Common/m {\n    user-defined ")
+                .split_once('\n')
+                .map(|(a, b)| format!("{a}\n{b}"))
+                .unwrap_or_default()
+        ),
+        format!(
+            "{} {{ records\n {{ k1 {{ data \"{s}\" }} }} }}\n",
+            to80("ltm data-group internal /Common/")
+        ),
+        format!(
+            "{}\n {{\n args {s}\n}}\n",
+            to80("ltm monitor external /Common/")
+        ),
+        // 2. A prompt's words or a comment's in wrapped text.
+        format!(
+            "ltm monitor external /Common/m {{\n    description x\n (tmos)#\n    args {s}\n}}\n"
+        ),
+        format!(
+            "ltm monitor external /Common/m {{\n    description x\n [rack] #4\n    args {s}\n}}\n"
+        ),
+        // 3. A shell prompt and a backslash continuation.
+        format!("[root@b:Active] config # tmsh modify auth user bob password \\\n{s}\n"),
+        // 4. A typed command with no prompt.
+        format!("modify ltm monitor external m args {s}\n"),
+        format!("create ltm monitor http m send \"X-Api-Key: {s}\"\n"),
+        // 5. A paste that starts inside an object.
+        format!("\"\n user-defined HDR1 {s}\n}}\n"),
+        // 6. A comment at the top level.
+        format!("# user-defined HDR1 {s}\n"),
+    ];
+    let mut kept = Vec::new();
+    for paste in &cases {
+        let out = read(paste);
+        let text: String = out
+            .capture
+            .text()
+            .chars()
+            .filter(|c| *c != '\n' && *c != '\r')
+            .collect();
+        if ["Sq7kHunt", "Hunter22", "er22Zp4w"]
+            .iter()
+            .any(|p| text.contains(p))
+        {
+            kept.push(format!("{paste}\n---\n{}", out.capture.text()));
+        }
+    }
+    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
+
+/// #524's ninth round, from the checkers' report: free text is never kept, an object opening
+/// inside an unread one is not read, a value that loses to an earlier one is not kept, and a
+/// quoted name is not kept.
+#[test]
+fn the_ninth_rounds_repros_are_destroyed() {
+    for (paste, gone) in [
+        ("net vlan /Common/v {\n    description \"the root login is Winter2026x\"\n    tag 20\n}\n", "Winter2026x"),
+        ("net vlan /Common/v {\n    description \"switch enable is Cisco123\"\n    tag 20\n}\n", "Cisco123"),
+        ("net interface 1.1 {\n    description \"login netops Summer2024 for console\"\n}\n", "Summer2024"),
+        ("net vlan /Common/v {\n    description \"Winter2026!abc\nis the password\"\n    tag 20\n}\n", "Winter2026!abc"),
+        ("net vlan /Common/v {\n    description \"Winter2026!abc\nis the password\"\n    tag 20\n}\n", "the password"),
+        ("ltm profile http /Common/p {\nnet vlan /Common/v {\n    description Hk9vQ2xh\n    tag 20\n}\n", "Hk9vQ2xh"),
+        ("ltm profile http /Common/p {\nnet vlan /Common/Hk9vQ2xh {\n    tag 20\n}\n", "Hk9vQ2xh"),
+        ("sys global-settings {\n    hostname a.example.net\n    hostname Winter2026x\n}\n", "Winter2026x"),
+        ("sys global-settings {\n    hostname a.example.net\n}\nsys global-settings {\n    hostname Winter2026x\n}\n", "Winter2026x"),
+        ("net vlan \"/Common/Winter2026x\" {\n    tag 20\n}\n", "Winter2026x"),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+    }
+    // What the reader reads still stands beside them.
+    let out = read("sys global-settings {\n    hostname a.example.net\n    hostname Winter2026x\n}\nnet vlan /Common/v {\n    description \"notes\"\n    tag 20\n}\n");
+    assert!(out.capture.text().contains("hostname a.example.net"));
+    assert!(out.capture.text().contains("tag 20"));
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// #524's ninth round: the sweep's filter was quadratic in the lines (80,000 VLAN descriptions
+/// took 131 s). Four times the lines must take well under sixteen times as long.
+#[test]
+fn many_descriptions_read_in_linear_time() {
+    let paste = |n: usize| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "net vlan /Common/v{i} {{\n    description \"rack {i}\"\n    tag {}\n}}\n",
+                    1 + i % 4000
+                )
+            })
+            .collect::<String>()
+    };
+    let time = |n: usize| {
+        let p = paste(n);
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let _ = read(&p);
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let (small, large) = (time(2_000), time(8_000));
+    assert!(
+        large < small * 8,
+        "2,000 objects took {small:?} and 8,000 took {large:?}"
+    );
+}
+
+/// #524's tenth round: a VLAN's member is kept only as an interface in its real shape or a trunk
+/// the paste defines, and any object opening inside an open block, `sys global-settings {`
+/// included, stops the reading.
+#[test]
+fn the_tenth_rounds_repros_are_destroyed() {
+    for (paste, gone) in [
+        (
+            "net vlan /Common/v {\n    interfaces {\n        password \\\n        S3cretPw99\n    }\n    tag 20\n}\n",
+            "S3cretPw99",
+        ),
+        (
+            "net vlan /Common/v {\n    interfaces {\n        S3cretPw99 { }\n    }\n    tag 20\n}\n",
+            "S3cretPw99",
+        ),
+        (
+            "ltm profile http /Common/p {\nsys global-settings {\n    hostname Winter2026x\n}\n",
+            "Winter2026x",
+        ),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+    }
+    let out = read(
+        "net trunk trunk1 {\n    interfaces {\n        1.3\n    }\n}\nnet vlan /Common/v {\n    interfaces {\n        1.1 { }\n        mgmt { }\n        trunk1 { }\n        trunk9 { }\n    }\n    tag 20\n}\n",
+    );
+    let text = out.capture.text();
+    for kept in ["1.1 {", "mgmt {", "trunk1 {", "tag 20"] {
+        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+    }
+    assert!(!text.contains("trunk9"), "{text}");
+    // Nothing after `sys global-settings {` opening inside a block is read, even once the
+    // braces balance again.
+    let out = read(
+        "ltm profile http /Common/p {\nsys global-settings {\n    hostname h1\n}\n}\nnet vlan /Common/v {\n    tag 20\n}\n",
+    );
+    assert_eq!(
+        names(&out, NodeKind::Vlan).len(),
+        0,
+        "{}",
+        out.capture.text()
+    );
+}
+
+/// #539's check, 2026-12-22: a route domain's id is a number; a `%` is read only joined to its
+/// address and only for an id a kept block defines; a route-domain line inside a script or a
+/// quoted description names nothing; a quoted name makes no instance.
+#[test]
+fn route_domain_repros_from_the_check_are_destroyed() {
+    let block = "net route-domain /Common/rd2 {\n    id 2\n}\n";
+    for (paste, gone) in [
+        ("net route-domain /Common/rd {\n    id hunter22\n}\n".to_owned(), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % hunter22\n    vlan v20\n}}\n"), "hunter22"),
+        (format!("{block}net route /Common/r {{\n    gw 10.1.20.1 % hunter22\n    network 0.0.0.0 % hunter22\n}}\n"), "hunter22"),
+        (format!("{block}net self /Common/s {{\n    address 10.1.20.2/24 % 2\n    vlan v20\n}}\n"), "% 2"),
+        (
+            "ltm rule /Common/r1 {\nwhen HTTP_REQUEST {\nnet route-domain hunter22 {\n    id 7\n}\n}\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+        (
+            "net vlan /Common/v {\n    description \"net route-domain hunter22 {\n    id 7\n}\"\n    tag 20\n}\nnet self /Common/s {\n    address 10.1.20.2%7/24\n}\n".to_owned(),
+            "hunter22",
+        ),
+    ] {
+        let out = read(&paste);
+        let text = out.capture.text();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+        let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+        assert!(!instances.contains("hunter22"), "{instances}");
+    }
+    let out = read("net route-domain \"/Common/rd x\" {\n    id 2\n}\nnet self /Common/s {\n    address 10.1.20.2%2/24\n}\n");
+    let instances = names(&out, NodeKind::RoutingInstance).join("\n");
+    assert!(
+        !instances.contains("\\\"") && !instances.contains("rd x"),
+        "{instances}"
+    );
+    // Joined, with its block, it reads.
+    let out = read(&format!(
+        "{block}net self /Common/s {{\n    address 10.1.20.2%2/24\n    vlan v20\n}}\n"
+    ));
+    assert!(names(&out, NodeKind::RoutingInstance)
+        .join("\n")
+        .contains("rd2"));
+    assert!(
+        out.capture.text().contains("10.1.20.2%2/24"),
+        "{}",
+        out.capture.text()
+    );
+}
+
+/// #539's check: a 150 KB paste with a 100,000-character name and 5,000 `%2` addresses took 44 s
+/// and 1.47 GB. No word over 255 bytes is kept, and nothing resolves a `%ID` against the paste.
+#[test]
+fn a_long_name_and_many_route_domain_addresses_read_quickly() {
+    let name = "a".repeat(100_000);
+    let mut paste = format!("net route-domain /Common/{name} {{\n    id 2\n}}\nnet route-domain /Common/rd2 {{\n    id 2\n}}\nltm pool /Common/p {{\n    members {{\n");
+    for i in 0..5_000 {
+        paste += &format!(
+            "        1.1.{}.{}%2:80 {{ address 1.1.1.1%2 }}\n",
+            i / 250,
+            i % 250
+        );
+    }
+    paste += "    }\n}\n";
+    let started = std::time::Instant::now();
+    let out = read(&paste);
+    let took = started.elapsed();
+    assert!(!out.capture.text().contains(&name[..300]));
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
 }

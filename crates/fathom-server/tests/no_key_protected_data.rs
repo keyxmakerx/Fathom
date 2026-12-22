@@ -928,6 +928,13 @@ const TABLES: &[TableClaim] = &[
               key-protected material either: it protects a public vendor image, it is single-use \
               and minutes long, and it wraps no key.",
     },
+    TableClaim {
+        name: "firmware_windows",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "who opened a maintenance's firmware window, when it closes, and who closed it: \
+              ids and times. It holds no credential and wraps no key; the URLs it allows are \
+              the hashed rows in `firmware_fetch_tokens`.",
+    },
     // ---- Sign-off r71: migration 0062's three firmware settings tables ----
     TableClaim {
         name: "firmware_server_settings",
@@ -1280,8 +1287,8 @@ const TABLES: &[TableClaim] = &[
         name: "estate_addresses",
         protection: Protection::NoKeyProtectedMaterial,
         why:
-            "one row per design (migration 0308): keyed hashes (HMAC under a key derived from the \
-              tenant key) of the IP addresses drawn in it, beside the design id and the version it \
+            "one row per design (migrations 0308 and 0309): keyed hashes (HMAC under a key derived from the \
+              tenant key) of the IP addresses and address blocks drawn in it, beside the design id and the version it \
               was built from. A hash cannot be read back; what the database learns is which \
               designs share an address.",
     },

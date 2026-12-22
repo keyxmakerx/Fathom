@@ -102,6 +102,8 @@ use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::wire::parse_scope;
 
+mod windows;
+
 // ---- Constants that are this module's own ----
 
 /// How long a declaration's upload token is good for. An hour, because a
@@ -442,6 +444,22 @@ pub fn router(state: FirmwareState) -> Router {
             post(issue_fetch_url_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/windows",
+            post(windows::open_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/windows/close",
+            post(windows::close_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/windows/{design}",
+            get(windows::list_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/windows/{design}/{plan}",
+            get(windows::status_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/{image}/models",
             put(models_handler),
         )
@@ -480,6 +498,9 @@ pub enum FirmwareError {
     NoSuchScope,
     /// No image with that id in this organisation.
     NoSuchImage,
+    /// A fetch URL needs an open firmware window (a maintenance that has been started) and
+    /// there is none by that id.
+    NoOpenWindow,
     /// The image exists but is not staged, so there is nothing whole to serve or
     /// issue a URL for.
     NotStaged,
@@ -550,6 +571,9 @@ impl core::fmt::Display for FirmwareError {
             Self::Pool(_) => f.write_str("no database connection was available"),
             Self::NoSuchScope => f.write_str("no scope with that id in this organisation"),
             Self::NoSuchImage => f.write_str("no firmware image with that id in this organisation"),
+            Self::NoOpenWindow => f.write_str(
+                "no open firmware window: start the maintenance first, then issue the URL",
+            ),
             Self::NotStaged => f.write_str(
                 "that image has no complete, hash-checked copy held by this server, so there is \
                  nothing to serve",
@@ -697,6 +721,11 @@ impl IntoResponse for FirmwareError {
 
             Self::NoSuchScope => (StatusCode::NOT_FOUND, "no such scope\n").into_response(),
             Self::NoSuchImage => (StatusCode::NOT_FOUND, "no such image\n").into_response(),
+            Self::NoOpenWindow => (
+                StatusCode::CONFLICT,
+                "no open firmware window: start the maintenance first, then issue the URL\n",
+            )
+                .into_response(),
             Self::NotStaged => (
                 StatusCode::CONFLICT,
                 "that image has not been staged: no complete, hash-checked copy of it is held\n",
@@ -762,10 +791,9 @@ impl IntoResponse for FirmwareError {
             }
 
             Self::TokenNotFresh => {
-                // No detail, no token in the log, one message for all three causes.
-                tracing::info!(
-                    "a firmware token was refused: not issued, already spent, or expired"
-                );
+                // No detail to the caller, one message for every cause. The real cause is logged
+                // where it is known (`fetch_handler`, by link id), never here: a line here only
+                // contradicted it.
                 (StatusCode::UNAUTHORIZED, "not authenticated\n").into_response()
             }
 
@@ -1211,7 +1239,13 @@ fn parse_declaration(body: &[u8]) -> Result<Declaration, FirmwareError> {
 }
 
 const WARNINGS_SHAPE: &str = "warnings_passed (each of downgrade, not_chosen, wrong_model at \
-                              most once, sorted), or no body";
+                              most once, sorted) and/or allowed_sources (at most 64 addresses \
+                              or ranges, such as 10.0.0.5 or 10.1.0.0/24; none wider than /16 for IPv4 or /48 for \
+                              IPv6; required) and window (the id of an open firmware window, \
+                              required)";
+
+/// Most addresses or ranges one fetch URL may be limited to.
+pub const MAX_ALLOWED_SOURCES: usize = 64;
 
 const MODELS_SHAPE: &str = "models (at most 16 distinct catalogue model ids, each 1 to 64 \
                             characters of letters, digits and - _ . / +)";
@@ -1717,8 +1751,7 @@ async fn issue_fetch_url_handler(
 ) -> Result<Response, FirmwareError> {
     let tenant = parse_organisation(&organisation)?;
     let image = parse_image(&image)?;
-    let warnings_passed = parse_warnings_body(&signed.body)?;
-
+    let (warnings_passed, allowed_sources, window) = parse_issue_body(&signed.body)?;
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
@@ -1726,8 +1759,7 @@ async fn issue_fetch_url_handler(
     // Authorised against the image's own scope when it exists, else the
     // ORGANISATION's (`design_api`'s "absent, not forbidden" rule), so a caller
     // without `firmware` cannot learn which image ids are real.
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let row = tx
         .query_opt(
@@ -1762,9 +1794,41 @@ async fn issue_fetch_url_handler(
     .fetch_base_url
     .ok_or(FirmwareError::NoAddress)?;
 
+    // The window must be open now, and the URL never outlives it. Checked after the
+    // caller's authority, so a refusal for lack of it is the same with or without one.
+    let window = window.ok_or(FirmwareError::NoOpenWindow)?;
+    let window_row = tx
+        .query_opt(
+            "SELECT extract(epoch FROM expires_at)::bigint, design_id FROM firmware_windows \
+             WHERE id = $1 AND organisation_id = $2 AND closed_at IS NULL \
+               AND expires_at > now() FOR SHARE",
+            &[&window, &ctx.tenant().to_string()],
+        )
+        .await?
+        .ok_or(FirmwareError::NoOpenWindow)?;
+    // The window belongs to a plan in a design; the caller needs `firmware` on that plan's
+    // folder too, not only on the image's, or a window of another folder could be borrowed.
+    let window_design: String = window_row.get(1);
+    let window_ends: i64 = window_row.get(0);
+    windows::authorise_on_plan(
+        &tx,
+        &state,
+        &session,
+        tenant,
+        &window_design,
+        Capability::Firmware,
+    )
+    .await?;
+    // A link with no list works from anywhere. Fathom's own page always sends one; a caller that
+    // sends none is refused rather than handed an unlimited link (audit of #532, finding 1).
+    // After the caller's authority and the window, so those refusals read as they always did.
+    if allowed_sources.is_empty() {
+        return Err(FirmwareError::Malformed(WARNINGS_SHAPE));
+    }
+
     let token = fresh_token()?;
     let token_id = FirmwareImageId::new();
-    let expires = now_unix() + FETCH_TOKEN_LIFETIME_SECONDS;
+    let expires = (now_unix() + FETCH_TOKEN_LIFETIME_SECONDS).min(window_ends);
 
     let tenant_key = keys::tenant_key(&tx, &state.ring, &ctx).await?;
     let metadata = fetch_issued_metadata(
@@ -1774,6 +1838,8 @@ async fn issue_fetch_url_handler(
         token_id,
         expires,
         &warnings_passed,
+        &allowed_sources,
+        &window,
     );
     let appended = chains::append_org(
         &tx,
@@ -1787,8 +1853,9 @@ async fn issue_fetch_url_handler(
 
     tx.execute(
         "INSERT INTO firmware_fetch_tokens \
-             (id, image_id, organisation_id, token_hash, issued_by, issued_seq, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint))",
+             (id, image_id, organisation_id, token_hash, issued_by, issued_seq, expires_at, \
+              allowed_sources, window_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7::bigint), $8::text[]::inet[], $9)",
         &[
             &token_id.to_string(),
             &image.to_string(),
@@ -1797,6 +1864,8 @@ async fn issue_fetch_url_handler(
             &ctx.actor().to_string(),
             &appended.seq,
             &expires,
+            &allowed_sources,
+            &window,
         ],
     )
     .await?;
@@ -1830,6 +1899,8 @@ async fn issue_fetch_url_handler(
         Json::Str(token_id.to_string()),
     );
     map.insert("fetch_url_expires_at_unix".to_string(), Json::Int(expires));
+    map.insert("allowed_sources".to_string(), strings(&allowed_sources));
+    map.insert("window".to_string(), Json::Str(window.clone()));
     map.insert("issued_seq".to_string(), Json::Int(appended.seq));
     map.insert(
         "commands".to_string(),
@@ -1844,31 +1915,48 @@ async fn issue_fetch_url_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
-/// The image's own scope, or `None` if no such image exists in this tenant; see
-/// [`issue_fetch_url_handler`].
-async fn image_scope(
+/// Authorise against the image's own folder, or against the whole organisation when there is no
+/// such image (`design_api`'s "absent, not forbidden" rule), so a caller without `firmware` cannot
+/// learn which image ids are real.
+///
+/// **The folder is read after the tenant context is open.** Row security hides every image until
+/// it is, so looking it up first (as this once did) always found nothing and sent a holder of
+/// `firmware` on one folder to the organisation-wide check, which refused them for their own
+/// folder's images (audit of #532, 2026-12-22, finding 3).
+async fn authorise_image(
     tx: &Transaction<'_>,
+    state: &FirmwareState,
+    session: &VerifiedSession,
     tenant: OrganisationId,
     image: FirmwareImageId,
-) -> Result<Option<ScopeId>, FirmwareError> {
-    // Runs before a tenant context is open, so under `FORCE ROW LEVEL SECURITY` it
-    // always sees zero rows. That is the safe direction: `None` means "authorise
-    // against the organisation", the stricter choice.
-    let row = tx
+    needed: Capability,
+) -> Result<repo::TenantContext, FirmwareError> {
+    let ctx = sessions::open_tenant_context(tx, tenant, session).await?;
+    let scope = match tx
         .query_opt(
             "SELECT scope_id FROM firmware_images WHERE id = $1 AND organisation_id = $2",
-            &[&image.to_string(), &tenant.to_string()],
+            &[&image.to_string(), &ctx.tenant().to_string()],
         )
-        .await?;
-    match row {
-        None => Ok(None),
+        .await?
+    {
+        None => None,
         Some(row) => {
             let text: String = row.get(0);
-            Ok(Some(text.parse().map_err(|_| {
-                FirmwareError::Session(SessionError::Corrupt("image scope id"))
-            })?))
+            Some(
+                text.parse()
+                    .map_err(|_| FirmwareError::Session(SessionError::Corrupt("image scope id")))?,
+            )
         }
-    }
+    };
+    let tenant_key = keys::tenant_key(tx, &state.ring, &ctx).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    grants::authorise_account(tx, &auth, scope, needed).await?;
+    Ok(ctx)
 }
 
 // ---- 4. The device's fetch ----
@@ -1905,6 +1993,15 @@ async fn fetch_handler(
         .ok_or(FirmwareError::TokenNotFresh)?;
 
     let source = source_of(&state, request.headers(), request.extensions());
+    // The address as an address, IPv4-mapped IPv6 read as the IPv4 it carries; `None`
+    // for `unknown` or anything else, which a limited URL then refuses.
+    let source_ip: Option<String> = source.parse::<std::net::IpAddr>().ok().map(|ip| match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(|v4| v4.to_string())
+            .unwrap_or_else(|| v6.to_string()),
+        v4 => v4.to_string(),
+    });
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
@@ -1913,12 +2010,42 @@ async fn fetch_handler(
     let spent = tx
         .query_opt(
             "UPDATE firmware_fetch_tokens SET redeemed_at = now(), redeemed_from = $2 \
-             WHERE token_hash = $1 AND redeemed_at IS NULL AND expires_at > now() \
+             WHERE token_hash = $1 AND redeemed_at IS NULL AND voided_at IS NULL \
+               AND expires_at > now() \
+               AND (cardinality(allowed_sources) = 0 \
+                    OR EXISTS (SELECT 1 FROM unnest(allowed_sources) AS s \
+                               WHERE $3::text::inet <<= s)) \
              RETURNING id, image_id, organisation_id, issued_by",
-            &[&token_hash(&token).to_vec(), &source],
+            &[&token_hash(&token).to_vec(), &source, &source_ip],
         )
-        .await?
-        .ok_or(FirmwareError::TokenNotFresh)?;
+        .await?;
+    let Some(spent) = spent else {
+        // The caller is told only "not fresh", the same for every cause. The operator is told
+        // the real one, by the link's id (never the token) and the address it came from, when
+        // the hash is one this server issued: a leaked link tried from elsewhere, or a device
+        // refused by a wrong list, is otherwise invisible (audit of #532, finding 4).
+        if let Some(row) = tx
+            .query_opt(
+                "SELECT id, redeemed_at IS NOT NULL, voided_at IS NOT NULL, expires_at <= now() \
+                 FROM firmware_fetch_tokens WHERE token_hash = $1",
+                &[&token_hash(&token).to_vec()],
+            )
+            .await?
+        {
+            let id: String = row.get(0);
+            let reason = if row.get::<_, bool>(1) {
+                "the link was already used"
+            } else if row.get::<_, bool>(2) {
+                "the link was voided when its firmware window closed"
+            } else if row.get::<_, bool>(3) {
+                "the link had expired"
+            } else {
+                "the request came from an address that is not on the link's list"
+            };
+            tracing::warn!(fetch_token_id = %id, source = %source, reason, "firmware fetch refused");
+        }
+        return Err(FirmwareError::TokenNotFresh);
+    };
     let token_id: String = spent.get(0);
     let image_text: String = spent.get(1);
     let organisation: String = spent.get(2);
@@ -2455,8 +2582,7 @@ async fn models_handler(
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     // Authorised against the image's own scope when it exists, else the
     // organisation's, as in `issue_fetch_url_handler`.
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let current: Vec<String> = tx
         .query_opt(
@@ -2524,8 +2650,17 @@ const ACTIVITY_TYPES: [EntryType; 5] = [
     EntryType::FirmwareRetired,
 ];
 
-/// Most entries one activity answer holds.
+/// Most image entries (uploads, links, downloads, model changes, retirements) one activity answer holds.
 pub const ACTIVITY_LIMIT: i64 = 200;
+
+/// A maintenance's window entries are read apart, with a limit of their own: a firmware holder can
+/// open and close windows as often as they like, and those must never crowd an upload, a link or a
+/// download out of the 200 a Steward is shown.
+const WINDOW_ACTIVITY_TYPES: [EntryType; 2] = [
+    EntryType::FirmwareWindowOpened,
+    EntryType::FirmwareWindowClosed,
+];
+pub const WINDOW_ACTIVITY_LIMIT: i64 = 50;
 
 /// `GET /organisations/{organisation}/firmware/activity`: the organisation's
 /// firmware history, newest first, read from its sealed chain. **Requires
@@ -2547,8 +2682,19 @@ async fn activity_handler(
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
 
-    let entries =
+    let mut entries =
         chains::recent_org_entries(&tx, &state.ring, &ctx, &ACTIVITY_TYPES, ACTIVITY_LIMIT).await?;
+    entries.extend(
+        chains::recent_org_entries(
+            &tx,
+            &state.ring,
+            &ctx,
+            &WINDOW_ACTIVITY_TYPES,
+            WINDOW_ACTIVITY_LIMIT,
+        )
+        .await?,
+    );
+    entries.sort_by_key(|e| std::cmp::Reverse(e.seq));
 
     let mut opened = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -2788,8 +2934,7 @@ async fn retire_handler(
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let row = tx
         .query_opt(
@@ -2868,31 +3013,75 @@ async fn retire_handler(
 /// client's; only the codes are sealed, so nothing a person typed reaches the chain.
 pub const LINK_WARNING_CODES: [&str; 3] = ["downgrade", "not_chosen", "wrong_model"];
 
+#[cfg(test)]
 fn parse_warnings_body(body: &[u8]) -> Result<Vec<String>, FirmwareError> {
+    Ok(parse_issue_body(body)?.0)
+}
+
+/// What an issue call asked for: warning codes passed, allowed sources, the window.
+type IssueBody = (Vec<String>, Vec<String>, Option<String>);
+
+/// The body of an issue call: `warnings_passed` and `allowed_sources`, each
+/// optional, nothing else. `allowed_sources` is addresses or ranges, each
+/// written back in canonical form (`10.0.0.5/32`), sorted and unique after
+/// that, so what is sealed is what is enforced.
+fn parse_issue_body(body: &[u8]) -> Result<IssueBody, FirmwareError> {
     if body.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new(), None));
     }
     let bad = || FirmwareError::Malformed(WARNINGS_SHAPE);
     let Ok(Json::Obj(mut object)) = Json::parse_canonical(body) else {
         return Err(bad());
     };
-    let Some(Json::Arr(items)) = object.remove("warnings_passed") else {
-        return Err(bad());
+    let warnings = object.remove("warnings_passed");
+    let sources = object.remove("allowed_sources");
+    let window = match object.remove("window") {
+        None => None,
+        Some(Json::Str(w)) if w.parse::<FirmwareImageId>().is_ok() => Some(w),
+        Some(_) => return Err(bad()),
     };
-    if !object.is_empty() {
+    if !object.is_empty() || (warnings.is_none() && sources.is_none() && window.is_none()) {
         return Err(bad());
     }
-    let codes = items
-        .into_iter()
-        .map(|item| match item {
-            Json::Str(s) if LINK_WARNING_CODES.contains(&s.as_str()) => Ok(s),
-            _ => Err(bad()),
-        })
-        .collect::<Result<Vec<String>, _>>()?;
+    let codes = match warnings {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Json::Str(s) if LINK_WARNING_CODES.contains(&s.as_str()) => Ok(s),
+                _ => Err(bad()),
+            })
+            .collect::<Result<Vec<String>, _>>()?,
+        Some(_) => return Err(bad()),
+    };
     if codes.windows(2).any(|w| w[0] >= w[1]) {
         return Err(bad());
     }
-    Ok(codes)
+    let allowed = match sources {
+        None => Vec::new(),
+        Some(Json::Arr(items)) => {
+            if items.is_empty() || items.len() > MAX_ALLOWED_SOURCES {
+                return Err(bad());
+            }
+            let mut out = items
+                .into_iter()
+                .map(|item| match item {
+                    // Ranges wider than /16 (IPv4) or /48 (IPv6) are no limit at all, and two halves
+                    // are everyone: refused. So is an IPv4-mapped IPv6 range, which matches nothing.
+                    Json::Str(s) => crate::client_address::Cidr::parse(&s)
+                        .filter(|c| !c.is_too_wide() && !c.is_ipv4_mapped_range())
+                        .map(|c| c.to_string())
+                        .ok_or_else(bad),
+                    _ => Err(bad()),
+                })
+                .collect::<Result<Vec<String>, _>>()?;
+            out.sort();
+            out.dedup();
+            out
+        }
+        Some(_) => return Err(bad()),
+    };
+    Ok((codes, allowed, window))
 }
 
 /// `{"models":[...]}` and nothing else: one key, an array of strings, each a
@@ -3016,6 +3205,7 @@ fn staged_metadata(
     Json::Obj(map).to_canonical_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch_issued_metadata(
     organisation: &str,
     actor: &str,
@@ -3023,8 +3213,15 @@ fn fetch_issued_metadata(
     token_id: FirmwareImageId,
     expires_at_unix: i64,
     warnings_passed: &[String],
+    allowed_sources: &[String],
+    window: &str,
 ) -> Vec<u8> {
     let mut map = BTreeMap::new();
+    map.insert("window".to_string(), Json::Str(window.to_string()));
+    // Only when the URL is limited, so an unlimited link's entry keeps its shape.
+    if !allowed_sources.is_empty() {
+        map.insert("allowed_sources".to_string(), strings(allowed_sources));
+    }
     // Only when there were any, so an ordinary link's entry keeps its shape.
     if !warnings_passed.is_empty() {
         map.insert("warnings_passed".to_string(), strings(warnings_passed));
@@ -3626,13 +3823,68 @@ mod tests {
     }
 
     #[test]
+    fn allowed_sources_are_addresses_or_ranges_written_canonically_sorted_and_unique() {
+        let (_, sources, _) = parse_issue_body(
+            br#"{"allowed_sources":["10.1.0.9/24","10.0.0.5","10.0.0.5/32","fd00::1"]}
+"#,
+        )
+        .unwrap();
+        assert_eq!(sources, vec!["10.0.0.5/32", "10.1.0.0/24", "fd00::1/128"]);
+        for refused in [
+            &br#"{"allowed_sources":[]}
+"#[..],
+            br#"{"allowed_sources":["not an address"]}
+"#,
+            br#"{"allowed_sources":["10.0.0.0/33"]}
+"#,
+            br#"{"allowed_sources":["0.0.0.0/0"]}
+"#,
+            br#"{"allowed_sources":["::/0"]}
+"#,
+            br#"{"allowed_sources":["::ffff:0:0/96"]}
+"#,
+            br#"{"allowed_sources":["::ffff:10.0.0.5"]}
+"#,
+            br#"{"allowed_sources":["10.0.0.5","10.0.0.0/0"]}
+"#,
+            br#"{"allowed_sources":"10.0.0.5"}
+"#,
+            br#"{"allowed_sources":[5]}
+"#,
+            br#"{"allowed_sources":["10.0.0.5"],"note":"x"}
+"#,
+            br#"{}
+"#,
+        ] {
+            assert!(
+                parse_issue_body(refused).is_err(),
+                "{}",
+                String::from_utf8_lossy(refused)
+            );
+        }
+        let many: Vec<String> = (0..=MAX_ALLOWED_SOURCES)
+            .map(|i| format!("\"10.0.0.{i}\""))
+            .collect();
+        let body = format!("{{\"allowed_sources\":[{}]}}\n", many.join(","));
+        assert!(parse_issue_body(body.as_bytes()).is_err());
+    }
+
+    #[test]
     fn a_link_past_warnings_seals_their_codes_and_an_ordinary_one_keeps_its_shape() {
         let image = FirmwareImageId::new();
         let token = FirmwareImageId::new();
-        let plain = fetch_issued_metadata("org", "me", image, token, 5, &[]);
+        let plain = fetch_issued_metadata("org", "me", image, token, 5, &[], &[], "W");
         assert!(!String::from_utf8_lossy(&plain).contains("warnings_passed"));
-        let past =
-            fetch_issued_metadata("org", "me", image, token, 5, &["wrong_model".to_string()]);
+        let past = fetch_issued_metadata(
+            "org",
+            "me",
+            image,
+            token,
+            5,
+            &["wrong_model".to_string()],
+            &[],
+            "W",
+        );
         assert!(String::from_utf8_lossy(&past).contains(r#""warnings_passed":["wrong_model"]"#));
     }
 }
