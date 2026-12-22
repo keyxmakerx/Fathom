@@ -413,6 +413,13 @@ services:
       # the management ranges it may reach.
       FATHOM_DEVICE_READ: ${FATHOM_DEVICE_READ:-off}
       FATHOM_DEVICE_READER: /run/fathom-reader/reader.sock
+      # The SCP/SFTP add-on (docs/SSH-FETCH.md), off unless FATHOM_SSH_FETCH_HOST is set AND the
+      # `ssh-fetch` profile runs. HOST is the name a device reaches the add-on by (needs a route
+      # from the device, and the port below open to it), never a name a person typed on a page.
+      FATHOM_SSH_FETCH_SPOOL: ${FATHOM_SSH_FETCH_HOST:+/var/lib/fathom/ssh-spool}
+      FATHOM_SSH_FETCH_INFO: ${FATHOM_SSH_FETCH_HOST:+/var/lib/fathom/ssh-info}
+      FATHOM_SSH_FETCH_HOST: ${FATHOM_SSH_FETCH_HOST:-}
+      FATHOM_SSH_FETCH_PORT: ${FATHOM_SSH_FETCH_PORT:-}
     volumes:
       # Read-only: the server reads the generated database password and, later,
       # the master key. It writes neither. **Unchanged, and deliberately so** --
@@ -428,6 +435,10 @@ services:
       - bootstrap:/var/lib/fathom/bootstrap
       # Writable: staged firmware images, one to two gigabytes each.
       - firmware:/var/lib/fathom/firmware
+      # The SCP/SFTP add-on's two folders (empty unless the `ssh-fetch` profile runs): grants Fathom
+      # writes for the sidecar, and the sidecar's host-key fingerprint, which Fathom only reads.
+      - ssh-spool:/var/lib/fathom/ssh-spool
+      - ssh-info:/var/lib/fathom/ssh-info:ro
       # Read-only: the nightly backup service's status, for Admin's Backups
       # panel (ADR-0070). The server makes no backup and holds no keys file.
       - backups:/var/lib/fathom/backups:ro
@@ -569,6 +580,41 @@ services:
     mem_limit: 256m
     volumes:
       - reader-socket:/run/fathom-reader
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }
+
+  # The opt-in SCP/SFTP firmware add-on (docs/SSH-FETCH.md; migration 0311). Off unless asked for:
+  # `docker compose --profile ssh-fetch up -d` with FATHOM_SSH_FETCH_HOST set for the server. An
+  # OpenSSH server that serves staged images, read-only, to one-time accounts from the addresses a
+  # maintenance names. It has no database, no key and no route to Fathom: Fathom drops grant files in
+  # `ssh-spool` and this container's helper turns them into accounts. Debian trixie, OpenSSH
+  # 1:10.0p1-7+deb13u4, both pinned and checked by scripts/gate-ssh-fetch.sh.
+  #
+  # HOST NETWORKING, on purpose: behind Docker's userland proxy every login would appear to come from
+  # the bridge, and the addresses a maintenance lists could never match. The cost: it listens on the
+  # host's own address (port FATHOM_SSH_FETCH_PORT, 2222), and the host's firewall decides who can
+  # reach it. It needs to run as root (it makes accounts and chroots), so no read-only root and no
+  # `user:`; every other capability is dropped.
+  ssh-fetch:
+    build:
+      context: deploy/ssh-fetch
+    image: ghcr.io/keyxmakerx/fathom-ssh-fetch:${FATHOM_TAG:-latest}${FATHOM_SSH_FETCH_DIGEST:+@${FATHOM_SSH_FETCH_DIGEST}}
+    profiles: [ssh-fetch]
+    pull_policy: always
+    restart: unless-stopped
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SYS_CHROOT, KILL, AUDIT_WRITE]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 256m
+    volumes:
+      - ssh-spool:/spool:ro
+      - ssh-info:/run/fathom-info
+      - ssh-hostkey:/etc/ssh/hostkeys
+      - firmware:/srv/images:ro
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "3" }
@@ -835,6 +881,13 @@ volumes:
   # The Passbolt helper's socket, and nothing else (ADR-0071 part four). Empty unless the
   # `passbolt` profile is on.
   passbolt-socket:
+  # The SCP/SFTP add-on (docs/SSH-FETCH.md). Empty unless the `ssh-fetch` profile is on. `ssh-spool`:
+  # grant files, written by Fathom, read by the sidecar. `ssh-info`: the host-key fingerprint, written
+  # by the sidecar, read by Fathom. `ssh-hostkey`: the sidecar's host key, which only it can read;
+  # losing it only means devices see a new fingerprint.
+  ssh-spool:
+  ssh-info:
+  ssh-hostkey:
 
 # The device reader's own network (ADR-0082 §4.3): a route out to the devices, and no other
 # service on it. Every other service stays on compose's default network.

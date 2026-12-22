@@ -94,6 +94,8 @@ env:
   PASSBOLT_IMAGE: ghcr.io/keyxmakerx/fathom-passbolt-helper
   # ADR-0082 §4.3: the device reader, pulled only by the compose `reader` profile.
   READER_IMAGE: ghcr.io/keyxmakerx/fathom-reader
+  # The opt-in SCP/SFTP firmware add-on, pulled only by the compose `ssh-fetch` profile (docs/SSH-FETCH.md).
+  SSH_FETCH_IMAGE: ghcr.io/keyxmakerx/fathom-ssh-fetch
   # As in ci.yml: no debugger and no second build, so neither is worth writing.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -333,6 +335,41 @@ jobs:
           subject-digest: ${{ steps.build_reader.outputs.digest }}
           push-to-registry: true
 
+      - name: The add-on's pins (base digest, OpenSSH version, config)
+        run: ./scripts/gate-ssh-fetch.sh
+
+      - name: Tags and labels (SCP/SFTP add-on)
+        id: meta_ssh_fetch
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.SSH_FETCH_IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.title=Fathom SCP/SFTP firmware add-on
+            org.opencontainers.image.description=Optional. Serves staged firmware read-only to one-time accounts from listed addresses. docs/SSH-FETCH.md.
+
+      - name: Build and push (SCP/SFTP add-on)
+        id: build_ssh_fetch
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: deploy/ssh-fetch
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta_ssh_fetch.outputs.tags }}
+          labels: ${{ steps.meta_ssh_fetch.outputs.labels }}
+          provenance: false
+          sbom: false
+
+      - name: Attest build provenance (SCP/SFTP add-on)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.SSH_FETCH_IMAGE }}
+          subject-digest: ${{ steps.build_ssh_fetch.outputs.digest }}
+          push-to-registry: true
+
       - name: Record what shipped
         run: |
           set -euo pipefail
@@ -344,6 +381,7 @@ jobs:
             echo "backup  ${BACKUP_IMAGE}@${{ steps.build_backup.outputs.digest }}"
             echo "passbolt-helper  ${PASSBOLT_IMAGE}@${{ steps.build_passbolt.outputs.digest }}"
             echo "reader  ${READER_IMAGE}@${{ steps.build_reader.outputs.digest }}"
+            echo "ssh-fetch  ${SSH_FETCH_IMAGE}@${{ steps.build_ssh_fetch.outputs.digest }}"
             echo "commit  ${GITHUB_SHA}"
             echo '```'
             echo

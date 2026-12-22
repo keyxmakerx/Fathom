@@ -3,7 +3,7 @@
 # maintenance names. It holds no database access, no tenant key and no network path to Fathom: Fathom
 # writes grants into a spool directory and this container's helper reads them (docs/SSH-FETCH.md).
 #
-# Base and package are pinned (director's package check, 2026-12-21). BASE_DIGEST.txt records the
+# Base and package are pinned (director's package check, 2026-12-21). BASE_IMAGE_DIGEST.txt records the
 # digest; scripts/gate-ssh-fetch.sh fails CI if the Dockerfile and that file disagree or the package
 # version is not the cleared one.
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
@@ -17,8 +17,8 @@ RUN apt-get update \
       openssh-server="${OPENSSH_VERSION}" openssh-client="${OPENSSH_VERSION}" procps \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system fathomfetch \
- && mkdir -p /etc/ssh/fathom.d /etc/ssh/hostkeys /run/sshd /srv/sftp /srv/fetch /run/fathom-proto \
- && chmod 0755 /srv/sftp /srv/fetch \
+ && mkdir -p /etc/ssh/fathom.d /etc/ssh/hostkeys /run/sshd /srv/sftp /srv/fetch /run/fathom-proto /spool /run/fathom-info /srv/images \
+ && chmod 0755 /srv/sftp /srv/fetch /run/fathom-info \
  && rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 
 COPY sshd_config /etc/ssh/sshd_config
