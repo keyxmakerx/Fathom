@@ -109,6 +109,7 @@ pub mod heads;
 pub mod health;
 pub mod healthcheck;
 pub mod ids;
+pub mod image_clean;
 pub mod invitations;
 pub mod ipam;
 pub mod jpeg_clean;

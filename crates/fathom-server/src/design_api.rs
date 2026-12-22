@@ -80,6 +80,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use deadpool_postgres::Transaction;
+use sha2::{Digest, Sha256};
 
 use fathom_canon::Json;
 use fathom_corpus::catalogue::{Catalogue, CatalogueError, Face, Model, Port, PsuSlot, Role, Row};
@@ -3246,12 +3247,32 @@ async fn store_file_handler(
             Ok(None) => {}
         }
     }
-    let id = designs::store_file_in_tx(&tx, &auth, design_id, scope, &signed.body).await?;
+    // A picture is rewritten with only what draws it (`image_clean`): no location, camera serial
+    // number or thumbnail is kept, whatever the browser sent. The bytes kept are not the bytes
+    // sent, so the answer carries their hash and size for the design to record.
+    let (stored, picture): (std::borrow::Cow<'_, [u8]>, Option<(String, usize)>) =
+        if media == designs::FileMedia::Image {
+            let body = signed.body.to_vec();
+            let cleaned = tokio::task::spawn_blocking(move || crate::image_clean::clean(&body))
+                .await
+                .map_err(|_| DesignError::FileTypeRefused)?
+                .map_err(|_| DesignError::FileTypeRefused)?;
+            let hash = hex(&Sha256::digest(&cleaned.bytes));
+            let size = cleaned.bytes.len();
+            (std::borrow::Cow::Owned(cleaned.bytes), Some((hash, size)))
+        } else {
+            (std::borrow::Cow::Borrowed(&signed.body[..]), None)
+        };
+    let id = designs::store_file_in_tx(&tx, &auth, design_id, scope, &stored).await?;
     tx.commit().await.map_err(SessionError::Db)?;
+    let answer = match picture {
+        Some((hash, size)) => format!("{id} {} {hash} {size}\n", media.as_str()),
+        None => format!("{id} {}\n", media.as_str()),
+    };
     Ok((
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        format!("{id} {}\n", media.as_str()),
+        answer,
     )
         .into_response())
 }

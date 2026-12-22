@@ -205,7 +205,7 @@ export function useDocsApi(opts: {
               docId,
               {
                 name: file.name,
-                size: bytes.length,
+                size: stored.size,
                 media: stored.media,
                 checked: stored.media === 'text' ? checked : 'unread',
                 removed,
@@ -280,7 +280,7 @@ export function useDocsApi(opts: {
           next = addDocFile(
             next,
             docId,
-            { name, size: raw.length, media: 'image', checked: 'unread', removed: 0, fileId: stored.fileId, sha256: stored.sha256 },
+            { name, size: stored.size, media: 'image', checked: 'unread', removed: 0, fileId: stored.fileId, sha256: stored.sha256 },
             actor,
           );
           applyDocChange(foldIntoOneBatch(next, from, 'add a photo'));
