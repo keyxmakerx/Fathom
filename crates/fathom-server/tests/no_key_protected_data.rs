@@ -865,6 +865,15 @@ const TABLES: &[TableClaim] = &[
               `body_ct`; in the clear only the organisation id and when it was queued.",
     },
     TableClaim {
+        name: "log_ship_leaving",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "A log server shipping no longer goes to, for the day it is still sent what waited for \
+              it: the settings `organisation_log_shipping` held (host, port, path, level, the \
+              certificate's SHA-256, the vault login's id, who set it) and up to which spool \
+              number. No entry and no token.",
+    },
+    TableClaim {
         name: "scope_trail_reading",
         protection: Protection::NoKeyProtectedMaterial,
         why:
@@ -1254,6 +1263,15 @@ const TABLES: &[TableClaim] = &[
         why: "one row per design (migration 0160, sign-off d86): every tag the design holds and \
               how many things carry it, sealed. In the clear: the design id and the version it \
               was built from.",
+    },
+    TableClaim {
+        name: "estate_addresses",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "one row per design (migration 0308): keyed hashes (HMAC under a key derived from the \
+              tenant key) of the IP addresses drawn in it, beside the design id and the version it \
+              was built from. A hash cannot be read back; what the database learns is which \
+              designs share an address.",
     },
     TableClaim {
         name: "estate_built",

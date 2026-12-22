@@ -710,6 +710,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0306_ai_ipam_idea_vlan_group.sql",
         sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
     },
+    // A log server shipping no longer goes to still gets what waited for it, for a bounded time
+    // (security audit of 21 Dec 2026, finding 5), and the addresses each design draws are indexed
+    // (finding 3). 0307 belongs to the firmware work.
+    Migration {
+        version: 308,
+        name: "0308_security_audit_fixes.sql",
+        sql: include_str!("../migrations/0308_security_audit_fixes.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

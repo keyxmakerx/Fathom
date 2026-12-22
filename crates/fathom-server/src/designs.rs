@@ -1200,6 +1200,18 @@ pub async fn read_version_in_tx(
     read_version_locked(tx, auth.ring, auth.ctx, design, version, heads).await
 }
 
+/// A design's head for a check the server makes on its own account, whatever the caller may read.
+/// Nothing from it may be answered to a person: every read a person asked for goes through
+/// [`read_version_in_tx`].
+pub(crate) async fn read_head_for_the_server(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
+    design: DesignId,
+) -> Result<DesignVersion, DesignError> {
+    read_version_locked(tx, auth.ring, auth.ctx, design, None, heads).await
+}
+
 /// The wire number of this build's schema version (`"0.13"` is 13).
 pub(crate) fn current_schema_number() -> i32 {
     fathom_ir::generated::ir_types::SCHEMA_VERSION

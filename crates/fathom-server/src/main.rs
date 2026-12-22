@@ -127,13 +127,14 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         None => tracing::info!("the AI connector is off (FATHOM_AI_PUBLIC_URL is unset)"),
     }
     // ADR-0072: the AI router has its own state and its own extractor; it is given the
-    // pool, never the session store, so nothing on it can verify a session.
+    // pool and one budget, never the session store, so nothing on it can verify a session.
     let ai_api = fathom_server::ai_api::AiApiState {
         pool: sessions.pool().clone(),
         ring: Arc::clone(&ring),
         watch: Arc::clone(&watch),
         live: Arc::clone(&live),
         client_address: client_address.clone(),
+        registrations: fathom_server::sessions::AppRegistrationBudget::new(Arc::clone(&sessions)),
         connector: ai_connector.clone(),
     };
     // ADR-0082: the reader's socket, shared by the Steward routes and Admin › Settings.
