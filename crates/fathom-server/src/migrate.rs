@@ -718,6 +718,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0308_security_audit_fixes.sql",
         sql: include_str!("../migrations/0308_security_audit_fixes.sql"),
     },
+    // A long drawn range is indexed as every address in it, so the index is built again.
+    Migration {
+        version: 309,
+        name: "0309_estate_ranges.sql",
+        sql: include_str!("../migrations/0309_estate_ranges.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

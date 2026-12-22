@@ -1268,8 +1268,8 @@ const TABLES: &[TableClaim] = &[
         name: "estate_addresses",
         protection: Protection::NoKeyProtectedMaterial,
         why:
-            "one row per design (migration 0308): keyed hashes (HMAC under a key derived from the \
-              tenant key) of the IP addresses drawn in it, beside the design id and the version it \
+            "one row per design (migrations 0308 and 0309): keyed hashes (HMAC under a key derived from the \
+              tenant key) of the IP addresses and address blocks drawn in it, beside the design id and the version it \
               was built from. A hash cannot be read back; what the database learns is which \
               designs share an address.",
     },

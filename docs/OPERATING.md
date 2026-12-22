@@ -435,8 +435,16 @@ FATHOM_DEVICE_READ=on docker compose --profile reader up -d
   - **Naming an address counts as drawing it.** A device's, an interface's, a guest's, a pool or overlay
     member's, and one a config names, such as a gateway or a DNS server. Where this refuses someone who
     should read the device, mark the login on that device.
-  - **Longer text is not searched.** An address inside a note, a link or a captured config is not found.
-  - **After the upgrade that brings migration 0308, every design is indexed again**, a few at a time as
+  - **A drawn range counts for every address in it**, however long: a DHCP range, a NAT pool's, an
+    overlay network's. So one very large range drawn in a design withholds range logins inside it from
+    everyone who cannot read that design. An interface's prefix counts for its own address only.
+  - **A design that cannot be read counts as holding the address.** Range logins are then refused to
+    everyone who cannot read that design until it is repaired or deleted. A login marked on the device
+    still works.
+  - **Words are not searched.** An address in a name, a note, a link or a captured config is not found.
+    Only fields that hold an address or a range count.
+  - **The server's log names the design** each time one withholds a range login.
+  - **After the upgrade that brings migration 0309, every design is indexed again**, a few at a time as
     people who can read it search. Until then, someone who cannot read more than 64 designs still waiting
     is refused every range login.
   - A database that ran 0308 from the unmerged branch of PR #538 before 22 December 2026 will not start
@@ -675,7 +683,9 @@ Fathom mails (ADR-0085, ADR-0106): a **password reset**, to an account whose sig
 address and which has an authenticator app, when someone asks on the sign-in page; an **invitation
 link**, when a Steward ticks *Email them the link* while adding someone; **work and order notices**,
 as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
-place, an AI key stopped, a changed notice address). The invitation mail never carries the sign-in
+place, an AI key stopped, a changed notice address, and a changed password, authenticator app or
+passkey). A mail about a changed credential goes to the address the person added **and** to their
+sign-in address. `recover-operator` mails nobody: tell the person yourself. The invitation mail never carries the sign-in
 name, and a reset still needs the authenticator code, so no mail lets anybody in by itself.
 
 Three things make it work:
@@ -704,10 +714,16 @@ the from address's domain and `Auto-Submitted: auto-generated`. Work and order n
 
 Mail is written to a sealed outbox in the same transaction as what caused it and sent by a worker
 every 20 seconds, with retries at 1, 5 and 30 minutes, then 2 and 12 hours; then it is marked
-failed. Each organisation's Stewards see their own mail, with the relay's reply, on Steward ›
-Mail. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
+failed. While the mail settings cannot be read, mail waits and no try is counted, until the mail expires. Each
+organisation's Stewards see their own mail, with the relay's reply, on Steward › Mail. For a mail
+to an address someone added for their notices they see the person's name and that a notice address is set, and the
+reply's codes without its words, which often repeat the address. The outbox is sealed under a subkey of the chain master: a mail still waiting when the
 chain master is rekeyed cannot be opened and is marked failed, so send a test after a rekey. A
 mail's text is removed once it is sent or fails, and its line is kept for 90 days.
+
+**One address is sent at most three password resets in 15 minutes, and ten reset mails in a UTC day.** The
+answer on the page is the same either way. A stranger can spend that on someone else's address; the
+newest link they were mailed still works for 24 hours, and asking again works after midnight UTC.
 
 ## The setup password
 
