@@ -234,6 +234,22 @@ async fn close_window(
         &[&window, &ctx.actor().to_string(), &appended.seq],
     )
     .await?;
+    // The window's SCP/SFTP grants end with it: the spool files go (the sidecar ends the accounts
+    // and kills their sessions) and the rows say so. A file that cannot be removed is logged, and
+    // the grant's own `expires` still ends it.
+    let ended = tx
+        .query(
+            "UPDATE firmware_ssh_grants SET ended_at = now() \
+             WHERE window_id = $1 AND ended_at IS NULL RETURNING id",
+            &[&window],
+        )
+        .await?;
+    if let Some(cfg) = state.store.ssh_fetch() {
+        for row in ended {
+            let id: String = row.get(0);
+            super::ssh::remove_spool(&cfg.spool, &id);
+        }
+    }
     Ok(Some(voided))
 }
 

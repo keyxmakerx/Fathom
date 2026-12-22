@@ -102,7 +102,9 @@ use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::wire::parse_scope;
 
+mod ssh;
 mod windows;
+pub use ssh::{sha512_crypt, SshFetchConfig};
 
 // ---- Constants that are this module's own ----
 
@@ -195,6 +197,8 @@ pub struct FirmwareStore {
     upload_idle: std::time::Duration,
     fetch_base_url: Option<String>,
     client_address: crate::client_address::ClientAddress,
+    /// The opt-in SCP/SFTP add-on, when it is set up (`FATHOM_SSH_FETCH_*`).
+    ssh_fetch: Option<SshFetchConfig>,
     /// Uploads in flight, counted in this process. Several servers behind one
     /// load balancer each keep their own count, so the server-wide limit is per
     /// process; the per-organisation total is read from the database and holds
@@ -235,6 +239,17 @@ impl FirmwareStore {
     /// what the browser used. It is rendered into the `file copy` command, so a wrong
     /// value gives a command that does not work, not a security problem. The server
     /// cannot discover it.
+    /// Turn the SCP/SFTP add-on on (`FATHOM_SSH_FETCH_*`). Off unless this is called.
+    pub fn with_ssh_fetch(mut self, config: Option<SshFetchConfig>) -> Self {
+        self.ssh_fetch = config;
+        self
+    }
+
+    /// The add-on's configuration, when it is on.
+    pub fn ssh_fetch(&self) -> Option<&SshFetchConfig> {
+        self.ssh_fetch.as_ref()
+    }
+
     pub fn open(
         directory: PathBuf,
         max_image_bytes: u64,
@@ -275,6 +290,7 @@ impl FirmwareStore {
                 .map(|u| u.trim_end_matches('/').to_string())
                 .filter(|u| !u.is_empty()),
             client_address,
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         })
     }
@@ -444,6 +460,14 @@ pub fn router(state: FirmwareState) -> Router {
             post(issue_fetch_url_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/{image}/ssh-grants",
+            post(ssh::grant_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-access",
+            get(ssh::access_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/windows",
             post(windows::open_handler),
         )
@@ -501,6 +525,10 @@ pub enum FirmwareError {
     /// A fetch URL needs an open firmware window (a maintenance that has been started) and
     /// there is none by that id.
     NoOpenWindow,
+    /// The SCP/SFTP add-on is not set up on this server (`FATHOM_SSH_FETCH_SPOOL` is not set).
+    SshOff,
+    /// This window already holds as many live SCP/SFTP grants as it may.
+    TooManyGrants,
     /// The image exists but is not staged, so there is nothing whole to serve or
     /// issue a URL for.
     NotStaged,
@@ -574,6 +602,8 @@ impl core::fmt::Display for FirmwareError {
             Self::NoOpenWindow => f.write_str(
                 "no open firmware window: start the maintenance first, then issue the URL",
             ),
+            Self::SshOff => f.write_str("the SCP/SFTP add-on is not set up on this server"),
+            Self::TooManyGrants => f.write_str("this window already holds as many SCP/SFTP grants as it may"),
             Self::NotStaged => f.write_str(
                 "that image has no complete, hash-checked copy held by this server, so there is \
                  nothing to serve",
@@ -724,6 +754,16 @@ impl IntoResponse for FirmwareError {
             Self::NoOpenWindow => (
                 StatusCode::CONFLICT,
                 "no open firmware window: start the maintenance first, then issue the URL\n",
+            )
+                .into_response(),
+            Self::SshOff => (
+                StatusCode::NOT_FOUND,
+                "the SCP/SFTP add-on is not set up on this server\n",
+            )
+                .into_response(),
+            Self::TooManyGrants => (
+                StatusCode::CONFLICT,
+                "this window already holds as many SCP/SFTP grants as it may: end one first\n",
             )
                 .into_response(),
             Self::NotStaged => (
@@ -2656,9 +2696,10 @@ pub const ACTIVITY_LIMIT: i64 = 200;
 /// A maintenance's window entries are read apart, with a limit of their own: a firmware holder can
 /// open and close windows as often as they like, and those must never crowd an upload, a link or a
 /// download out of the 200 a Steward is shown.
-const WINDOW_ACTIVITY_TYPES: [EntryType; 2] = [
+const WINDOW_ACTIVITY_TYPES: [EntryType; 3] = [
     EntryType::FirmwareWindowOpened,
     EntryType::FirmwareWindowClosed,
+    EntryType::FirmwareSshGrantIssued,
 ];
 pub const WINDOW_ACTIVITY_LIMIT: i64 = 50;
 
@@ -3452,6 +3493,7 @@ mod tests {
             upload_idle: std::time::Duration::from_secs(1),
             fetch_base_url: Some("https://example.invalid".to_string()),
             client_address: crate::client_address::ClientAddress::peer(),
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         };
         let path = store.image_path(FirmwareImageId::new());
@@ -3475,6 +3517,7 @@ mod tests {
             upload_idle: std::time::Duration::from_secs(1),
             fetch_base_url: Some("https://example.invalid".to_string()),
             client_address: crate::client_address::ClientAddress::peer(),
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         });
         let a = store

@@ -935,6 +935,14 @@ const TABLES: &[TableClaim] = &[
               ids and times. It holds no credential and wraps no key; the URLs it allows are \
               the hashed rows in `firmware_fetch_tokens`.",
     },
+    TableClaim {
+        name: "firmware_ssh_grants",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "who asked for SCP/SFTP access to which image inside which firmware window, from \
+              which addresses and until when: ids, names of throwaway accounts and times. The \
+              password is shown once and never stored; its hash goes to the add-on's spool file, \
+              not to this table.",
+    },
     // ---- Sign-off r71: migration 0062's three firmware settings tables ----
     TableClaim {
         name: "firmware_server_settings",

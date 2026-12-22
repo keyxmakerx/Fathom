@@ -700,6 +700,10 @@ pub enum EntryType {
     /// A firmware window closed (migration `0307`): the `plan`, `window` id, `reason`
     /// (`done` or `replaced`), how many unused URLs it voided, and the `actor`.
     FirmwareWindowClosed,
+    /// SCP/SFTP access granted inside a firmware window (migration `0311`): the `grant`, `window`,
+    /// `image`, the two account names, the `allowed_sources`, when it `expires_at_unix`, and the
+    /// `actor`. Never the password or its hash.
+    FirmwareSshGrantIssued,
 }
 
 impl EntryType {
@@ -836,6 +840,7 @@ impl EntryType {
             Self::TrailReadingSet => "trail_reading_set",
             Self::FirmwareWindowOpened => "firmware_window_opened",
             Self::FirmwareWindowClosed => "firmware_window_closed",
+            Self::FirmwareSshGrantIssued => "firmware_ssh_grant_issued",
             Self::CorrectionSent => "correction_sent",
             Self::CorrectionDismissed => "correction_dismissed",
         }
@@ -974,6 +979,7 @@ impl EntryType {
             "trail_reading_set" => Some(Self::TrailReadingSet),
             "firmware_window_opened" => Some(Self::FirmwareWindowOpened),
             "firmware_window_closed" => Some(Self::FirmwareWindowClosed),
+            "firmware_ssh_grant_issued" => Some(Self::FirmwareSshGrantIssued),
             "correction_sent" => Some(Self::CorrectionSent),
             "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
@@ -1122,6 +1128,7 @@ impl EntryType {
             | Self::CorrectionSent
             | Self::FirmwareWindowOpened
             | Self::FirmwareWindowClosed
+            | Self::FirmwareSshGrantIssued
             | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the
