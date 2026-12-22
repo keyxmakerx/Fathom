@@ -9,7 +9,10 @@
 //! (`http://ns.adobe.com/xap/1.0/\0`); IPTC in APP13 (a Photoshop resource block); ICC profiles in
 //! APP2; comments in COM. All are written before the scan data.
 //!
-//! What is kept: SOI, APP0 only when it is a bare JFIF header (no thumbnail), the tables and frame
+//! What is kept: SOI, APP0 only when it is a bare JFIF header (no thumbnail), APP14 only when it is
+//! a bare Adobe header (12 bytes: the colour transform an RGB or CMYK file needs to be read right),
+//! an Exif block rebuilt to hold only the Orientation tag (a phone writes its sideways-or-not into
+//! Exif, and a picture without it turns on its side; see `image_clean::minimal_exif`), the tables and frame
 //! headers (DQT, DHT, DAC, DRI, DNL, DHP, EXP, SOFn), each SOS with its entropy-coded data
 //! (restart markers included), and EOI. Anything else, and anything malformed, is refused: the
 //! input is untrusted, and every loop below is bounded by the input's length.
@@ -34,6 +37,12 @@ fn bare_jfif(body: &[u8]) -> bool {
     body.len() == 14 && body.starts_with(b"JFIF\0") && body[12] == 0 && body[13] == 0
 }
 
+/// An Adobe APP14: "Adobe", version (2), flags0 (2), flags1 (2), transform (1) = 12 bytes. It says
+/// how the components are coloured, and a decoder that does not find it reads an RGB file as YCbCr.
+fn bare_adobe(body: &[u8]) -> bool {
+    body.len() == 12 && body.starts_with(b"Adobe")
+}
+
 /// Segments that describe the picture itself and are kept.
 fn kept(marker: u8) -> bool {
     matches!(
@@ -54,6 +63,7 @@ pub fn strip(bytes: &[u8]) -> Result<Vec<u8>, JpegError> {
     }
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&[0xff, SOI]);
+    let mut wrote_orientation = false;
     let mut i = 2;
     loop {
         // Every pass moves `i` forward by at least one byte or returns.
@@ -113,7 +123,20 @@ pub fn strip(bytes: &[u8]) -> Result<Vec<u8>, JpegError> {
             out.extend_from_slice(&bytes[start..i]);
             continue;
         }
-        if kept(marker) || (marker == APP0 && bare_jfif(body)) {
+        if marker == 0xe1 && !wrote_orientation && body.starts_with(b"Exif\0\0") {
+            // The first Exif block gives its orientation and nothing else.
+            if let Some(tiff) = crate::image_clean::minimal_exif(&body[6..]) {
+                let mut keep = b"Exif\0\0".to_vec();
+                keep.extend_from_slice(&tiff);
+                out.extend_from_slice(&[0xff, 0xe1]);
+                out.extend_from_slice(&((keep.len() + 2) as u16).to_be_bytes());
+                out.extend_from_slice(&keep);
+                wrote_orientation = true;
+            }
+        } else if kept(marker)
+            || (marker == APP0 && bare_jfif(body))
+            || (marker == 0xee && bare_adobe(body))
+        {
             out.extend_from_slice(&[0xff, marker]);
             out.extend_from_slice(segment);
         } else if !(0xe0..=0xef).contains(&marker) && marker != 0xfe {

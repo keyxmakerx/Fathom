@@ -684,13 +684,20 @@ async function main() {
       }
       return new Response(`${nextVersion}\n`, { status: 200 });
     }
-    // Doc files: kept in memory, answered the way `store_file_handler` does (`{id} {media}`).
-    if (method === 'POST' && p === `${org}/designs/${DESIGN_ID}/files`) {
+    // Doc files: kept in memory, answered the way `store_file` does (`{id} {media}`, and for a
+    // picture `{id} image {sha256} {size}` from the page's `.../files/v2`; this harness keeps the
+    // bytes it was sent, where the real server keeps a cleaned copy).
+    if (method === 'POST' && (p === `${org}/designs/${DESIGN_ID}/files` || p === `${org}/designs/${DESIGN_ID}/files/v2`)) {
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
       const head = String.fromCharCode(...requestBody.slice(0, 5));
       const media = head === '%PDF-' ? 'pdf' : requestBody[0] === 0x89 ? 'image' : 'text';
       driveFiles[id] = requestBody;
       window.__uploads__.push(bytesToLatin1(requestBody));
+      if (media === 'image') {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', requestBody as BufferSource));
+        const hash = Array.from(digest, (x) => x.toString(16).padStart(2, '0')).join('');
+        return new Response(`${id} image ${hash} ${requestBody.length}\n`, { status: 200 });
+      }
       return new Response(`${id} ${media}\n`, { status: 200 });
     }
     if (method === 'DELETE' && p.startsWith(`${org}/designs/${DESIGN_ID}/files/`)) {

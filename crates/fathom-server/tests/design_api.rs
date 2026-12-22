@@ -4152,21 +4152,26 @@ async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
         "/organisations/{}/designs/{}/files",
         estate.organisation, design
     );
+    let v2 = format!("{files}/v2");
     let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
 
     // The phone's own photo, as a browser that skipped its redraw would send it.
     assert!(has(PHONE_PHOTO, b"Exif\0\0"), "the photo carries Exif");
-    let (status, body) = call(addr, &drawer, "POST", &files, PHONE_PHOTO).await;
+    let (status, body) = call(addr, &drawer, "POST", &v2, PHONE_PHOTO).await;
     let answer = String::from_utf8_lossy(&body).to_string();
     assert_eq!(status, "200", "{answer}");
     let parts: Vec<&str> = answer.split_whitespace().collect();
     assert_eq!((parts.len(), parts[1]), (4, "image"), "{answer}");
     let (id, hash, size) = (parts[0], parts[2], parts[3]);
+    let id0 = id.to_string();
 
     // What is stored is the cleaned picture, and the answer names its hash and size.
     let (status, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
     assert_eq!(status, "200");
-    assert!(!has(&got, b"Exif"), "the stored photo keeps no Exif");
+    assert!(
+        got.len() + 10_000 < PHONE_PHOTO.len(),
+        "the thumbnail and the rest are gone"
+    );
     assert!(got.len() < PHONE_PHOTO.len());
     assert_eq!(size, got.len().to_string());
     use sha2::{Digest, Sha256};
@@ -4182,7 +4187,7 @@ async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
         .position(|w| w == b"Exif\0\0")
         .unwrap()
         + 6..][..200];
-    let (status, body) = call(addr, &drawer, "POST", &files, &png_with(b"eXIf", exif)).await;
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"eXIf", exif)).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
     let id = String::from_utf8_lossy(&body)
         .split(' ')
@@ -4190,15 +4195,11 @@ async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
         .unwrap()
         .to_string();
     let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
-    assert!(!has(&got, b"eXIf") && !has(&got, &exif[..32]));
-    let (status, body) = call(
-        addr,
-        &drawer,
-        "POST",
-        &files,
-        &png_with(b"tEXt", b"GPS\0here"),
-    )
-    .await;
+    assert!(
+        !has(&got, &exif[..32]),
+        "only the orientation is left of the Exif"
+    );
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"tEXt", b"GPS\0here")).await;
     assert_eq!(status, "200");
     let id = String::from_utf8_lossy(&body)
         .split(' ')
@@ -4207,18 +4208,51 @@ async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
         .to_string();
     let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
     assert!(!has(&got, b"tEXt") && !has(&got, b"here"));
-    let (status, _) = call(addr, &drawer, "POST", &files, b"II*\0\x08\0\0\0\0\0").await;
+    let (status, _) = call(addr, &drawer, "POST", &v2, b"II*\0\x08\0\0\0\0\0").await;
     assert_eq!(status, "415", "a TIFF is not kept");
     // A photo cut in half is refused rather than kept with whatever is left.
     let (status, _) = call(
         addr,
         &drawer,
         "POST",
-        &files,
+        &v2,
         &PHONE_PHOTO[..PHONE_PHOTO.len() / 2],
     )
     .await;
     assert_eq!(status, "415");
+
+    // The phone's orientation is kept (the photo was taken upside down), its GPS is not.
+    let (_, stored) = call(addr, &drawer, "GET", &format!("{files}/{id0}"), b"").await;
+    assert!(stored
+        .windows(26)
+        .any(|w| w.starts_with(b"MM\0*") && w[8..10] == [0, 1] && w[18..20] == [0, 3]));
+    assert!(
+        !stored.windows(4).any(|w| w == [0x88, 0x25, 0x00, 0x04]),
+        "no GPS tag"
+    );
+
+    // A page from before this change posts to the old route: a picture is refused with a reason
+    // (its recorded hash would be of the bytes it sent), and text and PDFs go on as they were.
+    let (status, body) = call(addr, &drawer, "POST", &files, PHONE_PHOTO).await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("reload"));
+    let (status, _) = call(addr, &drawer, "POST", &files, b"%PDF-1.7\nscan").await;
+    assert_eq!(status, "200");
+
+    // An SVG, whichever route, and a picture behind a PDF header are not kept.
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>";
+    for route in [&files, &v2] {
+        let (status, body) = call(addr, &drawer, "POST", route, svg).await;
+        assert_eq!(status, "415");
+        assert!(
+            String::from_utf8_lossy(&body).contains("SVG"),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let polyglot = [&b"%PDF-1.4\n"[..], PHONE_PHOTO].concat();
+        let (status, _) = call(addr, &drawer, "POST", route, &polyglot).await;
+        assert_eq!(status, "415");
+    }
 }
 
 #[tokio::test]

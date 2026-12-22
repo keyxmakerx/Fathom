@@ -4,7 +4,7 @@
 //! (Pillow 13.0.0 and libwebp, 22 December 2026); metadata is put around them using the real
 //! phone's own Exif block, because no real GPS-tagged file in those formats was found.
 
-use fathom_server::image_clean::{clean, ImageError, ImageKind};
+use fathom_server::image_clean::{clean, minimal_exif, ImageError, ImageKind};
 
 fn photo() -> Vec<u8> {
     std::fs::read(concat!(
@@ -42,6 +42,46 @@ fn exif_of(jpeg: &[u8]) -> Option<Vec<u8>> {
         i += 2 + len;
     }
     None
+}
+
+/// The Orientation value in a TIFF's first directory, if there is one.
+fn orientation_of(tiff: &[u8]) -> Option<u16> {
+    let big = tiff.starts_with(b"MM");
+    let u16_at = |at: usize| -> Option<u16> {
+        let b: [u8; 2] = tiff.get(at..at + 2)?.try_into().ok()?;
+        Some(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
+    };
+    let first = {
+        let b: [u8; 4] = tiff.get(4..8)?.try_into().ok()?;
+        (if big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        }) as usize
+    };
+    (0..usize::from(u16_at(first)?)).find_map(|n| {
+        (u16_at(first + 2 + n * 12) == Some(0x0112))
+            .then(|| u16_at(first + 2 + n * 12 + 8))
+            .flatten()
+    })
+}
+
+/// What a cleaned picture may keep of the Exif: a block of exactly the Orientation, the same as
+/// the original's, and no GPS directory.
+fn assert_only_the_orientation(original_tiff: &[u8], kept_tiff: &[u8]) {
+    assert_eq!(kept_tiff.len(), 26, "the kept block is the minimal one");
+    assert_eq!(
+        kept_tiff,
+        minimal_exif(original_tiff)
+            .expect("the original turns")
+            .as_slice()
+    );
+    assert_eq!(orientation_of(kept_tiff), orientation_of(original_tiff));
+    assert!(!has_gps_directory(kept_tiff));
 }
 
 /// True when the TIFF's first directory points at a GPS directory (tag 0x8825).
@@ -109,15 +149,24 @@ fn a_real_phone_photo_loses_its_location_and_keeps_its_picture() {
     assert_eq!(cleaned.kind, ImageKind::Jpeg);
     let after = cleaned.bytes;
 
-    assert!(exif_of(&after).is_none(), "no Exif block is left");
-    assert!(!contains(&after, b"Exif"), "not even the word");
+    // The phone's own sideways-or-not survives, alone; the GPS, the thumbnail and the rest do not.
+    assert_eq!(
+        orientation_of(&exif),
+        Some(3),
+        "this photo was taken upside down"
+    );
+    assert_only_the_orientation(&exif, &exif_of(&after).expect("the orientation is kept"));
     assert!(
         !contains(&after, &exif[..64]),
         "none of the phone's Exif bytes remain"
     );
+    assert!(
+        jpeg_markers(&after).iter().filter(|m| **m == 0xe1).count() == 1,
+        "one APP1, the orientation"
+    );
     for marker in jpeg_markers(&after) {
         assert!(
-            !(0xe1..=0xef).contains(&marker) && marker != 0xfe,
+            !((0xe2..=0xef).contains(&marker) && marker != 0xee) && marker != 0xfe,
             "a metadata segment {marker:#x} survived"
         );
     }
@@ -142,7 +191,13 @@ fn any_phone_photos_in_the_named_folder_are_cleaned() {
         }
         let before = std::fs::read(&path).expect("a photo");
         let cleaned = clean(&before).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-        assert!(exif_of(&cleaned.bytes).is_none(), "{}", path.display());
+        // Whatever turned in the original turns in the copy, and nothing else of the Exif is left.
+        match exif_of(&before).filter(|t| minimal_exif(t).is_some()) {
+            Some(original) => {
+                assert_only_the_orientation(&original, &exif_of(&cleaned.bytes).expect("kept"));
+            }
+            None => assert!(exif_of(&cleaned.bytes).is_none(), "{}", path.display()),
+        }
         keep_for_a_decoder(
             &format!("clean-{}", path.file_name().unwrap().to_string_lossy()),
             &cleaned.bytes,
@@ -150,7 +205,7 @@ fn any_phone_photos_in_the_named_folder_are_cleaned() {
         assert!(
             jpeg_markers(&cleaned.bytes)
                 .iter()
-                .all(|m| !(0xe1..=0xef).contains(m) && *m != 0xfe),
+                .all(|m| !((0xe2..=0xef).contains(m) && *m != 0xee) && *m != 0xfe),
             "{}",
             path.display()
         );
@@ -231,7 +286,13 @@ fn a_png_keeps_its_picture_and_loses_exif_and_text() {
     let cleaned = clean(&p).expect("a PNG is accepted");
     assert_eq!(cleaned.kind, ImageKind::Png);
     keep_for_a_decoder("clean.png", &cleaned.bytes);
-    assert_eq!(png_chunks(&cleaned.bytes), ["IHDR", "pHYs", "IDAT", "IEND"]);
+    assert_eq!(
+        png_chunks(&cleaned.bytes),
+        ["IHDR", "eXIf", "pHYs", "IDAT", "IEND"]
+    );
+    // The eXIf that is left holds the orientation alone.
+    let at = cleaned.bytes.windows(4).position(|w| w == b"eXIf").unwrap();
+    assert_only_the_orientation(&exif, &cleaned.bytes[at + 4..at + 4 + 26]);
     assert!(!contains(&cleaned.bytes, &exif[..64]));
     assert!(!contains(&cleaned.bytes, b"GPS"));
     assert!(!contains(&cleaned.bytes, b"xmpmeta"));
@@ -250,7 +311,11 @@ fn gif_with_metadata(exif: &[u8]) -> Vec<u8> {
             .replace(' ', "")
             .as_str(),
     );
-    g.extend(unhex("21f9040100000000"));
+    // A graphic-control extension with a second sub-block of text after its four bytes.
+    g.extend(unhex("21f90401000000"));
+    g.extend(unhex("06"));
+    g.extend(b"hidden");
+    g.push(0);
     g.extend([0x21, 0xfe, 14]);
     g.extend(b"lat 41.85 long");
     g.extend([0, 0x21, 0xff, 11]);
@@ -259,7 +324,10 @@ fn gif_with_metadata(exif: &[u8]) -> Vec<u8> {
     g.extend(&exif[..exif.len().min(255)]);
     g.extend([0, 0x21, 0xff, 11]);
     g.extend(b"NETSCAPE2.0");
-    g.extend([3, 1, 0, 0, 0]);
+    g.extend([3, 1, 0, 0]);
+    g.extend([12]);
+    g.extend(b"home address");
+    g.extend([0]);
     g.extend(unhex("2c00000000010001000002024401003b"));
     g
 }
@@ -274,7 +342,12 @@ fn a_gif_keeps_its_picture_and_its_loop_and_loses_comments_and_xmp() {
     assert!(!contains(&cleaned.bytes, b"lat 41.85"));
     assert!(!contains(&cleaned.bytes, b"XMP Data"));
     assert!(!contains(&cleaned.bytes, &exif[..32]));
-    assert!(contains(&cleaned.bytes, b"NETSCAPE2.0"));
+    // Only the loop count is left of the loop extension, and only the four bytes of the other.
+    assert!(contains(
+        &cleaned.bytes,
+        &[&b"NETSCAPE2.0"[..], &[3, 1, 0, 0, 0]].concat()
+    ));
+    assert!(!contains(&cleaned.bytes, b"home address") && !contains(&cleaned.bytes, b"hidden"));
     assert!(contains(&cleaned.bytes, &unhex("21f9040100000000")));
     assert_eq!(*cleaned.bytes.last().unwrap(), 0x3b);
 }
@@ -315,15 +388,18 @@ fn a_webp_keeps_its_picture_and_loses_exif_xmp_and_icc_and_their_flags() {
     assert_eq!(cleaned.kind, ImageKind::Webp);
     let out = cleaned.bytes;
     keep_for_a_decoder("clean.webp", &out);
-    assert!(!contains(&out, b"EXIF") && !contains(&out, b"XMP ") && !contains(&out, b"ICCP"));
+    assert!(!contains(&out, b"XMP ") && !contains(&out, b"ICCP"));
     assert!(!contains(&out, &exif[..64]));
     assert!(contains(
         &out,
         &unhex("2f00000000075081540820000a9afec78888fe07")
     ));
-    // The flags that said "Exif", "XMP" and "ICC" are cleared, and the sizes still add up.
+    // The orientation is kept in an EXIF chunk of its own, and its flag says so; the ICC and XMP
+    // flags are cleared; the sizes still add up.
     let vp8x = out.windows(4).position(|w| w == b"VP8X").unwrap();
-    assert_eq!(out[vp8x + 8] & (0x20 | 0x08 | 0x04), 0);
+    assert_eq!(out[vp8x + 8] & (0x20 | 0x08 | 0x04), 0x08);
+    let at = out.windows(4).position(|w| w == b"EXIF").unwrap();
+    assert_only_the_orientation(&exif, &out[at + 8..at + 8 + 26]);
     let riff = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
     assert_eq!(riff + 8, out.len());
 }
@@ -340,4 +416,95 @@ fn what_is_not_a_listed_picture_or_is_cut_short_is_refused() {
         clean(&p[..p.len() / 2]).is_err(),
         "a photo cut in half is not kept"
     );
+}
+
+/// A real encoder's RGB JPEG (Pillow 13.0.0, `keep_rgb`, 22 December 2026): its components are
+/// R, G, B and a bare Adobe APP14 says so. Without that marker a decoder reads it as YCbCr and
+/// the colours turn, so the marker is kept.
+const RGB_JPEG_WITH_ADOBE: &str = "ffd8ffee000e41646f626500640000000000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffc00011080010001003521100471100421100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda000c03520047004200003f00fcc4afbd6bf3eabf7eebf016b6abf012bf7eab16bf7eebf016b6abffd9";
+
+#[test]
+fn an_rgb_jpeg_keeps_the_adobe_marker_that_says_its_components_are_rgb() {
+    let before = unhex(RGB_JPEG_WITH_ADOBE);
+    let cleaned = clean(&before).expect("accepted");
+    keep_for_a_decoder("clean-rgb.jpg", &cleaned.bytes);
+    assert!(contains(&cleaned.bytes, b"Adobe"));
+    assert!(jpeg_markers(&cleaned.bytes).contains(&0xee));
+    // Nothing else was in it to take out, so the file is what came in.
+    assert_eq!(cleaned.bytes, before);
+    // An Adobe segment with text after it is not the bare one, and goes.
+    let mut with_text = before.clone();
+    let seg = [
+        &[0xff, 0xee, 0x00, 0x1e][..],
+        b"Adobe",
+        &[0; 7],
+        b"owner: A. Person",
+    ]
+    .concat();
+    with_text.splice(2..2 + 16, seg);
+    let cleaned = clean(&with_text).expect("accepted");
+    assert!(!contains(&cleaned.bytes, b"A. Person"));
+}
+
+#[test]
+fn an_svg_and_a_picture_behind_a_pdf_header_are_not_kept_as_files() {
+    use fathom_server::designs::sniff_file;
+    for svg in [
+        &b"<svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>"[..],
+        b"\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- made in an editor -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x\" [ <!ENTITY a \"b\"> ]>\n<SVG/>",
+    ] {
+        assert!(sniff_file(svg).is_none(), "{}", String::from_utf8_lossy(svg));
+    }
+    // Text that merely mentions svg, and other XML, is still text.
+    assert!(sniff_file(b"<config><svg-enabled>yes</svg-enabled></config>").is_some());
+    assert!(sniff_file(b"the <svg tag is a drawing").is_some());
+    // Text with multi-byte characters where a keyword would end is text, and is not a panic.
+    for text in [
+        "<!doctyp\u{2013}x",
+        "<sv\u{e9}g>",
+        "<!doc\u{2013}\u{2013}type",
+        "\u{2013}",
+        "<?xml \u{2013}",
+    ] {
+        assert!(
+            sniff_file(text.as_bytes()).is_some() || text.starts_with("<?xml"),
+            "{text}"
+        );
+    }
+
+    // A phone photo with a PDF header put in front is refused; a PDF with the photo far inside
+    // it (as a real PDF holds pictures) is a PDF.
+    let photo = photo();
+    let polyglot = [&b"%PDF-1.4\n"[..], &photo].concat();
+    assert!(sniff_file(&polyglot).is_none());
+    let real = [&b"%PDF-1.4\n"[..], &[b'%'; 4000], &photo].concat();
+    assert_eq!(
+        sniff_file(&real),
+        Some(fathom_server::designs::FileMedia::Pdf)
+    );
+    assert_eq!(
+        sniff_file(b"%PDF-1.7\n1 0 obj"),
+        Some(fathom_server::designs::FileMedia::Pdf)
+    );
+}
+
+#[test]
+fn an_exif_that_lies_about_its_lengths_gives_no_orientation_and_no_panic() {
+    assert!(minimal_exif(b"").is_none());
+    assert!(minimal_exif(b"MM\0*\xff\xff\xff\xff").is_none());
+    assert!(minimal_exif(b"II*\0\x08\0\0\0\xff\xff").is_none());
+    let upright = [
+        &b"MM\0*\0\0\0\x08\0\x01"[..],
+        &[0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 1, 0, 0],
+        &[0; 4],
+    ]
+    .concat();
+    assert!(minimal_exif(&upright).is_none(), "upright needs no block");
+    let sideways = [
+        &b"II*\0\x08\0\0\0\x01\0"[..],
+        &[0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0],
+        &[0; 4],
+    ]
+    .concat();
+    assert_eq!(orientation_of(&minimal_exif(&sideways).unwrap()), Some(6));
 }

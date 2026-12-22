@@ -394,6 +394,10 @@ pub fn router(state: DesignApiState) -> Router {
             post(store_file_handler),
         )
         .route(
+            "/organisations/{organisation}/designs/{design}/files/v2",
+            post(store_file_v2_handler),
+        )
+        .route(
             "/organisations/{organisation}/designs/{design}/files/{file}",
             get(read_file_handler).delete(delete_file_handler),
         )
@@ -579,6 +583,14 @@ fn is_file_route(method: &str, path: &str) -> bool {
         && matches!(
             segments.as_slice(),
             ["organisations", _organisation, "designs", _design, "files"]
+                | [
+                    "organisations",
+                    _organisation,
+                    "designs",
+                    _design,
+                    "files",
+                    "v2"
+                ]
         )
 }
 
@@ -854,6 +866,16 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::FileTypeRefused => (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "a doc file must be a PDF, an image or text\n",
+        )
+            .into_response(),
+        DesignError::FileSvgRefused => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "an SVG is not kept, because it can carry script and hidden metadata; save it as a PNG\n",
+        )
+            .into_response(),
+        DesignError::FilePageTooOld => (
+            StatusCode::CONFLICT,
+            "this page is older than the server and cannot record a picture's hash; reload Fathom and add it again\n",
         )
             .into_response(),
         DesignError::InvalidName => (
@@ -3190,6 +3212,27 @@ async fn store_file_handler(
     PathExtractor((organisation, design)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
+    store_file(state, organisation, design, signed, false).await
+}
+
+/// `POST .../files/v2`: the same, from a page that records the hash and size the server answers
+/// with for a picture. A page from before that change posts to `.../files`, which refuses a
+/// picture (its recorded hash would be of the bytes it sent, not the bytes kept) and says to reload.
+async fn store_file_v2_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    store_file(state, organisation, design, signed, true).await
+}
+
+async fn store_file(
+    state: DesignApiState,
+    organisation: String,
+    design: String,
+    signed: Signed,
+    records_kept_hash: bool,
+) -> Result<Response, RouteError> {
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
     if signed.body.len() > designs::MAX_FILE_BYTES {
@@ -3198,7 +3241,18 @@ async fn store_file_handler(
         }
         .into());
     }
-    let media = designs::sniff_file(&signed.body).ok_or(DesignError::FileTypeRefused)?;
+    let media = match designs::sniff_file(&signed.body) {
+        Some(media) => media,
+        None if core::str::from_utf8(&signed.body)
+            .is_ok_and(crate::image_clean::looks_like_svg) =>
+        {
+            return Err(DesignError::FileSvgRefused.into())
+        }
+        None => return Err(DesignError::FileTypeRefused.into()),
+    };
+    if media == designs::FileMedia::Image && !records_kept_hash {
+        return Err(DesignError::FilePageTooOld.into());
+    }
 
     let mut client = state
         .sessions

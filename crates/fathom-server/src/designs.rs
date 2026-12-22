@@ -241,6 +241,11 @@ pub enum DesignError {
     FileQuota,
     /// A doc file that is not a PDF, an image or text, by what its bytes are.
     FileTypeRefused,
+    /// An SVG: text that is a picture, with metadata, script and outside references it can hold.
+    FileSvgRefused,
+    /// A picture sent by a page that predates the server's rewriting of pictures (the old upload
+    /// route), whose recorded hash would not match the kept bytes.
+    FilePageTooOld,
     /// No such file on this design.
     NoSuchFile,
     /// The file was deleted for good, on this date (`YYYY-MM-DD`).
@@ -388,6 +393,12 @@ impl fmt::Display for DesignError {
                 MAX_DESIGN_FILE_BYTES / (1024 * 1024)
             ),
             Self::FileTypeRefused => f.write_str("a doc file must be a PDF, an image or text"),
+            Self::FilePageTooOld => f.write_str(
+                "this page is older than the server; reload Fathom and add the picture again",
+            ),
+            Self::FileSvgRefused => f.write_str(
+                "an SVG is not kept, because it can carry script and hidden metadata; save it as a PNG",
+            ),
             Self::NoSuchFile => f.write_str("no such file on this design"),
             Self::FileGone { on } => write!(f, "deleted for good on {on}"),
             Self::PayloadTooLarge { bytes } => write!(
@@ -3341,6 +3352,10 @@ pub fn sniff_file(bytes: &[u8]) -> Option<FileMedia> {
         return None;
     }
     if bytes.starts_with(b"%PDF-") {
+        // A picture with a PDF header in front of it is not a PDF; it would be kept uncleaned.
+        if crate::image_clean::picture_hiding_behind_a_pdf_header(bytes) {
+            return None;
+        }
         return Some(FileMedia::Pdf);
     }
     let image = bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
@@ -3352,6 +3367,9 @@ pub fn sniff_file(bytes: &[u8]) -> Option<FileMedia> {
         return Some(FileMedia::Image);
     }
     let text = core::str::from_utf8(bytes).ok()?;
+    if crate::image_clean::looks_like_svg(text) {
+        return None; // see `DesignError::FileSvgRefused`
+    }
     let clean = text
         .chars()
         .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\u{c}'));

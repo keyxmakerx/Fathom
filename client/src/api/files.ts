@@ -19,7 +19,7 @@ const base = (o: string, d: string) => `/organisations/${encodeURIComponent(o)}/
 /** Stores the bytes (already through the gate, for text). The server refuses a type it does not
  * recognise by content, a size over 25 MB, and text that still carries a password. */
 export async function storeFile(organisationId: string, designId: string, bytes: Uint8Array): Promise<StoredFile> {
-  const { bytes: reply } = await signedFetchWithHeaders('POST', base(organisationId, designId), bytes);
+  const { bytes: reply } = await signedFetchWithHeaders('POST', `${base(organisationId, designId)}/v2`, bytes);
   const [fileId, media, keptHash, keptSize] = new TextDecoder().decode(reply).trim().split(' ');
   if (!fileId || !/^[0-9a-f]{32}$/.test(fileId) || (media !== 'text' && media !== 'pdf' && media !== 'image'))
     throw new Error('The server answered a file upload in a form this page does not know.');
