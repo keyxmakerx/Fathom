@@ -3,6 +3,7 @@
 
 import { ABSENT, type ClosetView, type EditorActions, type PortView } from '../drawing/contract';
 import { cableEndText } from '../drawing/Editor';
+import { UNKNOWN_CONNECTOR } from '../drawing/faceplate';
 import { inPortOrder } from './portOrder';
 
 export function PortsList(props: { view: ClosetView; ports: readonly PortView[]; actions: EditorActions }) {
@@ -30,7 +31,7 @@ export function PortsList(props: { view: ClosetView; ports: readonly PortView[];
               <span className="inv-page__muted">no cable</span>
             )}
             <span className="inv-page__muted inv-page__mono">
-              {p.connector} · {p.face}
+              {p.connector || UNKNOWN_CONNECTOR} · {p.face}
             </span>
           </li>
         );

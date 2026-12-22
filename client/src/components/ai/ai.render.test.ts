@@ -6,7 +6,8 @@ import { helperAppConfig, helperPairCommand, parseOnly, parsePolicy, plainWords,
 import { accessOf, workInEffect } from './Access';
 import { WorkTable, workInWords } from './WorkTable';
 import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
-import { planIdeaDetails, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
+import { MAX_BATCH, planIdeaDetails, planIdeaDiff, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
+import { acceptWords, doneWords, groupIdeas, selectableIdeas, Uses } from './PlanIdeas';
 import { keyAppName, rulesInWords, stateWords } from './AiPanel';
 import { HowToConnect, whyCannotConnect } from './HowToConnect';
 import { Info, until } from './parts';
@@ -21,6 +22,7 @@ const idea = (over: Partial<AiIdea> = {}): AiIdea => ({
   steps: [{ action: 'connect', target: 'D1', text: 'Connect core-sw-02 to edge-fw-01' }],
   changes: null,
   preview: null,
+  operations: [],
   createdAt: 0,
   state: 'open',
   decidedBy: null,
@@ -44,6 +46,14 @@ const planIdea = (over: Partial<PlanIdea> = {}): PlanIdea => ({
   owner: 'A1',
   ownerName: 'Key Maker',
   kind: 'prefix',
+  action: 'add',
+  target: null,
+  targetLabel: '',
+  before: {},
+  group: '',
+  stale: false,
+  uses: [],
+  needsSteward: false,
   folder: null,
   fields: { prefix: '10.0.30.0/24', status: 'active', is_pool: false, mark_utilised: false },
   why: 'The new lab switch needs a subnet.',
@@ -177,6 +187,7 @@ describe('AI ideas for the IP plan', () => {
     const details = planIdeaDetails({ kind: 'vlan', fields: { vid: '30', status: 'active', group: '01JGROUP00000000000000000A' } }).join(' · ');
     expect(details).toBe('Status active · Names a VLAN group on the plan');
     expect(details).not.toContain('01JGROUP');
+    expect(planIdeaDetails({ kind: 'prefix', fields: { prefix: '10.0.5.0/24', name: 'Personal', status: 'active' } }).join(' · ')).toBe('Name Personal · Status active');
   });
 });
 
@@ -418,5 +429,130 @@ describe('what an AI may do, by kind of work', () => {
       entries: ['Device', 'Port.description', 'bad entry'],
       bad: ['bad entry'],
     });
+  });
+});
+
+describe('AI changes and releases for the IP plan', () => {
+  const change = (over: Partial<PlanIdea> = {}) =>
+    planIdea({
+      id: 'C1',
+      action: 'change',
+      target: 'R1',
+      targetLabel: '10.0.20.0/24',
+      fields: { role: 'wired staff', vlan: null },
+      before: { role: 'staff', vlan: '20' },
+      why: 'It is wired only.',
+      ...over,
+    });
+  const release = (over: Partial<PlanIdea> = {}) =>
+    planIdea({
+      id: 'X1',
+      kind: 'range',
+      action: 'release',
+      target: 'R2',
+      targetLabel: '10.0.20.100-10.0.20.199',
+      fields: {},
+      before: { range: '10.0.20.100-10.0.20.199', status: 'active' },
+      uses: [{ what: 'record', label: '10.0.20.150/24', how: 'sits inside it', detail: 'IpamAddress' }],
+      ...over,
+    });
+  const panel = (plan: PlanIdea[], canDraw = true) =>
+    renderToStaticMarkup(createElement(AiIdeasPanel, { organisationId: 'O', designId: 'D', state: state([], plan), nameOf: () => null, canDraw }));
+
+  it('says a VLAN group idea and the VLANs that wait for it in plain words, and holds Accept for a person who is no Steward', () => {
+    const group = planIdea({ id: 'G1', kind: 'vlan_group', fields: { name: 'Bnuuy', vid_ranges: ['10-50'] }, group: 'first fill', needsSteward: true });
+    expect(planIdeaHeadline(group)).toBe('Add the VLAN group Bnuuy');
+    expect(planIdeaDetails(group).join(' · ')).toBe('VLAN numbers 10–50');
+    expect(doneWords(group)).toBe('Added the VLAN group Bnuuy to the IP plan.');
+    const vlan = planIdea({ id: 'V1', kind: 'vlan', fields: { group: 'idea:Bnuuy', vid: '10', name: 'Personal', status: 'active' } });
+    expect(planIdeaDetails(vlan).join(' · ')).toBe('Status active · In the VLAN group Bnuuy, made with it');
+    const shown = panel([group]);
+    expect(shown).toContain('Only a Steward can make a VLAN group');
+    expect(shown).toMatch(/<button[^>]*disabled=""[^>]*>Add to IP plan<\/button>/);
+    // A Steward sees no warning and may accept.
+    const steward = panel([{ ...group, needsSteward: false }]);
+    expect(steward).not.toContain('Only a Steward can make');
+    expect(selectableIdeas([group, vlan]).map((i) => i.id)).toEqual(['V1']);
+    // A VLAN waiting for a group that is only an idea is accepted with it, not alone.
+    const together = panel([{ ...group, needsSteward: false }, vlan]);
+    expect(together).toContain('which isn’t made yet');
+    expect(together).toMatch(/Add VLAN 10[\s\S]*<button[^>]*disabled=""[^>]*>Add to IP plan<\/button>/);
+    expect(panel([vlan])).not.toContain('which isn’t made yet');
+  });
+
+  it('shows a change as before and after, the old value struck and the new one marked', () => {
+    const out = panel([change()]);
+    expect(out).toContain('Change the prefix 10.0.20.0/24');
+    expect(out).toContain('class="ai-diff__old">staff<');
+    expect(out).toContain('class="ai-diff__new">wired staff<');
+    expect(out).toContain('(cleared)');
+    expect(out).toContain('>Apply change<');
+    expect(out).not.toContain('>Add to IP plan<');
+  });
+
+  it('shows what a release removes, and never says nothing uses it before that is known', () => {
+    const out = panel([release()]);
+    expect(out).toContain('Remove the range 10.0.20.100-10.0.20.199');
+    expect(out).toContain('Checking what still uses it');
+    expect(out).not.toContain('Nothing else in the plan');
+    // Until what uses it is known, it cannot be removed.
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>Remove<\/button>/);
+    expect(acceptWords({ action: 'release', kind: 'reservation' })).toBe('Release');
+  });
+
+  it('says what still uses a release once known, that nothing does, or that it could not be checked', () => {
+    const show = (idea: PlanIdea, found: Parameters<typeof Uses>[0]['found']) => renderToStaticMarkup(createElement(Uses, { idea, found }));
+    const ready = show(release(), { status: 'ready', devices: [{ what: 'device', label: 'printer-2f', how: 'holds 10.0.20.150', detail: 'Floor 2' }] });
+    expect(ready).toContain('Still uses it (2)');
+    expect(ready).toContain('10.0.20.150/24');
+    expect(ready).toContain('printer-2f');
+    expect(show(release({ uses: [] }), { status: 'ready', devices: [] })).toContain('Nothing else in the plan');
+    const failed = show(release({ uses: [] }), { status: 'error' });
+    expect(failed).toContain('Couldn’t check');
+    expect(failed).not.toContain('Nothing else in the plan');
+    expect(show(release({ uses: [] }), undefined)).not.toContain('Nothing else in the plan');
+  });
+
+  it('offers a release to a batch only once what uses it is known', () => {
+    const r = release();
+    expect(selectableIdeas([r], new Set())).toHaveLength(0);
+    expect(selectableIdeas([r], new Set(['X1']))).toHaveLength(1);
+  });
+
+  it('marks an out-of-date idea, and will not let it be accepted', () => {
+    const out = panel([change({ stale: true })]);
+    expect(out).toContain('Out of date');
+    expect(out).toMatch(/<button[^>]*disabled=""[^>]*>Apply change<\/button>/);
+    expect(out).toContain('>Dismiss<');
+  });
+
+  it('offers accepting several only when there are several, and only to someone who can plan', () => {
+    const two = panel([change(), release()]);
+    expect(two).toContain('Select all shown (1 of 2)');
+    expect(two).toContain('Review selected');
+    expect(two).toContain('Dismiss selected');
+    expect(panel([change()])).not.toContain('Select all shown');
+    expect(panel([change(), release()], false)).not.toContain('Select all shown');
+    // An out-of-date idea is not picked by "select all".
+    expect(panel([change(), release({ stale: true })])).toContain('Select all shown (1 of 2)');
+  });
+
+  it('groups ideas sent together and caps what select-all takes', () => {
+    const ideas = [change({ id: 'a', group: 'split' }), planIdea({ id: 'b', group: 'split' }), planIdea({ id: 'c' })];
+    expect(groupIdeas(ideas).map((g) => [g.label, g.ideas.length])).toEqual([['split', 2], ['', 1]]);
+    expect(panel(ideas)).toContain('Sent together: split (2)');
+    const many = Array.from({ length: MAX_BATCH + 5 }, (_, i) => planIdea({ id: `m${i}` }));
+    expect(selectableIdeas(many)).toHaveLength(MAX_BATCH);
+  });
+
+  it('says what each did in the line after it is decided, and diffs a release as all removed', () => {
+    expect(doneWords(change())).toBe('Changed the prefix 10.0.20.0/24.');
+    expect(doneWords(release())).toBe('Removed the range 10.0.20.100-10.0.20.199.');
+    expect(doneWords(planIdea())).toBe('Added the prefix 10.0.30.0/24 to the IP plan.');
+    expect(planIdeaDiff(release()).map((r) => [r.label, r.before, r.after])).toEqual([
+      ['Range', '10.0.20.100-10.0.20.199', ''],
+      ['Status', 'active', ''],
+    ]);
+    expect(planIdeaDiff(planIdea())).toEqual([]);
   });
 });

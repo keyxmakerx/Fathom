@@ -82,6 +82,7 @@ interface FieldSpec {
 }
 
 const NOTE: FieldSpec = { name: 'note', label: 'Note', type: 'text' };
+const NAME: FieldSpec = { name: 'name', label: 'Name', type: 'text', placeholder: 'Personal' };
 const FOLDER: FieldSpec = { name: 'folder', label: 'Folder', type: 'folder', hint: 'The site, building or closet it belongs to. None is the whole organisation.' };
 const VRF: FieldSpec = { name: 'vrf', label: 'VRF', type: 'vrf' };
 
@@ -97,6 +98,7 @@ export const FORMS: Record<PlanKind, readonly FieldSpec[]> = {
   ],
   prefix: [
     { name: 'prefix', label: 'Prefix', type: 'text', required: true, placeholder: '10.20.1.0/24' },
+    NAME,
     VRF,
     { name: 'status', label: 'Status', type: 'choice', required: true, choices: ['container', 'active', 'reserved', 'deprecated'], start: 'active' },
     { name: 'role', label: 'Role', type: 'text', placeholder: 'Users' },
@@ -108,6 +110,7 @@ export const FORMS: Record<PlanKind, readonly FieldSpec[]> = {
   ],
   range: [
     { name: 'range', label: 'Range', type: 'text', required: true, placeholder: '10.20.1.100-10.20.1.199' },
+    NAME,
     VRF,
     { name: 'status', label: 'Status', type: 'choice', required: true, choices: ['active', 'reserved', 'deprecated'], start: 'active' },
     { name: 'role', label: 'Role', type: 'text', placeholder: 'DHCP' },
@@ -289,6 +292,7 @@ export function IpPlanPage({ organisationId, folders, names, you }: IpPlanPagePr
       ideas={{
         waiting: ideas.planOpen.length,
         panel: <PlanIdeas organisationId={org} state={ideas} canDraw alwaysShow onDecided={reload} />,
+        targets: new Set(ideas.planOpen.flatMap((i) => (i.target ? [i.target] : []))),
       }}
       onDownload={(name, csv) => downloadBytes(name, new TextEncoder().encode(csv), 'text/csv')}
       onReadFiles={async (files) => {
@@ -329,7 +333,7 @@ export interface IpPlanViewProps {
   onApplyImport?: (files: readonly ImportFile[], alsoChange: boolean) => Promise<ApplyResult>;
   /** The AI's waiting ideas for the plan (sign-off r-ipam-ideas): how many, and the panel that
    * decides them. Absent: the page offers no AI ideas. */
-  ideas?: { waiting: number; panel: ReactNode };
+  ideas?: { waiting: number; panel: ReactNode; /** Records a waiting change or release is about, marked with a bar in the table. */ targets?: ReadonlySet<string> };
   /** For a test or a screenshot: where the page opens. */
   initialTab?: PlanTab;
   initialSelected?: string | null;
@@ -421,7 +425,7 @@ export function IpPlanView(props: IpPlanViewProps) {
             </thead>
             <tbody>
               {tree.map((row) => (
-                <tr key={row.record.id} className={row.record.kind === 'reservation' && row.record.lapsed ? 'ipplan__row--lapsed' : undefined}>
+                <tr key={row.record.id} className={[row.record.kind === 'reservation' && row.record.lapsed ? 'ipplan__row--lapsed' : '', props.ideas?.targets?.has(row.record.id) ? 'ipplan__row--ai' : ''].filter(Boolean).join(' ') || undefined} data-ai-idea={props.ideas?.targets?.has(row.record.id) ? 'true' : undefined}>
                   <td style={{ paddingLeft: `calc(var(--s2) + ${row.depth} * var(--s4))` }}>
                     <button {...pick(row.record.id)}>
                       <span className="org-mono">{headline(row.record)}</span>
@@ -487,7 +491,7 @@ export function IpPlanView(props: IpPlanViewProps) {
                 </thead>
                 <tbody>
                   {vlans.map((v) => (
-                    <tr key={v.id}>
+                    <tr key={v.id} className={props.ideas?.targets?.has(v.id) ? 'ipplan__row--ai' : undefined}>
                       <td>
                         <button {...pick(v.id)}>
                           <span className="org-mono">{text(v.fields, 'vid')}</span>
@@ -522,7 +526,7 @@ export function IpPlanView(props: IpPlanViewProps) {
           {list
             .sort((a, b) => Number(text(a.fields, 'asn')) - Number(text(b.fields, 'asn')))
             .map((a) => (
-              <tr key={a.id}>
+              <tr key={a.id} className={props.ideas?.targets?.has(a.id) ? 'ipplan__row--ai' : undefined}>
                 <td>
                   <button {...pick(a.id)}>
                     <span className="org-mono">{text(a.fields, 'asn')}</span>
@@ -602,7 +606,7 @@ export function IpPlanView(props: IpPlanViewProps) {
           </thead>
           <tbody>
             {vrfList.map((v) => (
-              <tr key={v.id}>
+              <tr key={v.id} className={props.ideas?.targets?.has(v.id) ? 'ipplan__row--ai' : undefined}>
                 <td>
                   <button {...pick(v.id)}>
                     <span>{text(v.fields, 'name')}</span>
@@ -628,7 +632,7 @@ export function IpPlanView(props: IpPlanViewProps) {
           </thead>
           <tbody>
             {targets.map((t) => (
-              <tr key={t.id}>
+              <tr key={t.id} className={props.ideas?.targets?.has(t.id) ? 'ipplan__row--ai' : undefined}>
                 <td>
                   <button {...pick(t.id)}>
                     <span className="org-mono">{text(t.fields, 'value')}</span>

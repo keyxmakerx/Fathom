@@ -11,7 +11,8 @@
 //! - `propose_change`: a change kept as an idea until a person accepts it, listed only for
 //!   a connection that both its organisation and its owner let propose changes (ADR-0077,
 //!   amended 2026-10-27: an AI never changes a design itself);
-//! - `suggest_ip_plan_entry`: one IP plan record kept as an idea until a person accepts it,
+//! - `suggest_ip_plan_entry`: one IP plan change (add, change or release a record) kept as an
+//!   idea until a person accepts it,
 //!   listed only where `propose_change` is (MOD-3, sign-off r-model-gaps-build).
 //!
 //! What the transport needs (MCP "Transports", 2025-11-25, read 2026-10-25):
@@ -70,8 +71,8 @@ const INSTRUCTIONS: &str = "Fathom holds network designs. This connection reads 
     from AI apps on purpose at every level), needsLevel (a level this connection was not \
     given), or notOfferedYet. Report each as what it is, never as something Fathom cannot \
     hold. With the addresses level, read_ip_plan reads the organisation's IP plan, and where whoami \
-    says mayChange, suggest_ip_plan_entry offers a record for it that a person accepts or \
-    dismisses. When a \
+    says mayChange, suggest_ip_plan_entry offers a change to it (add, change or release a record) that a \
+    person accepts or dismisses. When a \
     note or label says what a real field could hold, such as \"PVID 50\" on a port or \
     \"10.0.20.5/24\" on an interface, and this connection sees addresses, you may offer it \
     back as a recommendation (with a change, if whoami says mayChange) that adds the VLAN \
@@ -229,16 +230,20 @@ const TOOLS: &str = r#"[
   },
   {
     "name": "suggest_ip_plan_entry",
-    "title": "Suggest an IP plan entry",
-    "description": "Suggest one record for the organisation's IP plan: a prefix, range, address, reservation, VLAN or ASN. Nothing is added now: Fathom checks it as the IP plan would (an overlap where duplicates are refused, a name already used, a VRF or VLAN group that is not there, a folder the person may not plan in) and refuses it now if it would be refused; otherwise it waits as an AI idea, and a person accepts it, which adds it in their name, or dismisses it. Needs the addresses access level and leave to propose changes. Give fields in the shape read_ip_plan shows them, naming a VRF, VLAN group or folder by its id; a reservation's holder is the person who accepts it, so never send one, and a note or a reservation's reason needs the notes level. VRFs, VLAN groups and ASN ranges are a Steward's to make. Do not put passwords, keys or secrets in any value; an idea that carries one is refused whole. The answer is the idea, with its state.",
+    "title": "Suggest an IP plan change",
+    "description": "Suggest one change to the organisation's IP plan: add a record (a prefix, range, address, reservation, VLAN or ASN), change one, or release one. Nothing changes now: Fathom checks it as the IP plan would (an overlap where duplicates are refused, a name already used, a VRF or VLAN group that is not there, a folder the person may not plan in) and refuses it now if it would be refused; otherwise it waits as an AI idea. A person sees it before and after, and accepts it, which makes the change in their name, or dismisses it. action is add (the default), change or release. An add gives kind and fields. A change or release gives record (its id from read_ip_plan) and version (the version read_ip_plan showed); a change gives only the fields it sets (null clears one), a release gives none. version is required on a change or release: an idea is about the record as you read it, and if it has moved on by the time a person accepts, the idea is stale and is not applied, so read again. To resize or split a range, send a change, or a release and adds, with the same group label so they are accepted together. A person can accept several ideas at once, all or nothing. What is checked, exactly: the plan's own rules (an identical network where duplicates are refused, names, references, folders), and that a range or reservation does not share addresses with another range or reservation in a VRF that keeps its space unique; in a batch, also that two ideas are not about one record and that the ideas together leave no such overlap. Prefixes may nest and a range may cross prefixes, so those are not refused. A release of a record another still names waits for a change that clears the reference. Needs the addresses access level and leave to propose changes. Give fields in the shape read_ip_plan shows them, naming a VRF, VLAN group or folder by its id; a reservation's holder is the person who accepts it, so never send one, and a note or a reservation's reason needs the notes level. A record is never moved to another folder by an AI. VRFs and ASN ranges are a Steward's to make. A VLAN group (IpamVlanGroup, fields name and vid_ranges) can be suggested to add, never to change or release, and only a Steward can accept it. To add VLANs to a group that does not exist yet, send the group and the VLANs in one call (ideas: [..]) and give each VLAN group \"idea:<the group's name>\"; accepting them together makes the group first. Name an existing group by its id as usual. Do not put passwords, keys or secrets in any value; an idea that carries one is refused whole. The answer is the idea, with its state.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "kind": {"type": "string", "enum": ["IpamPrefix", "IpamRange", "IpamAddress", "IpamReservation", "IpamVlan", "IpamAsn"]},
-        "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}."},
-        "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."}
+        "action": {"type": "string", "enum": ["add", "change", "release"], "description": "What accepting does. Default add."},
+        "kind": {"type": "string", "enum": ["IpamPrefix", "IpamRange", "IpamAddress", "IpamReservation", "IpamVlan", "IpamAsn", "IpamVlanGroup"], "description": "Required for an add; leave out for a change or release. IpamVlanGroup is add only."},
+        "record": {"type": "string", "description": "A change or release: the id of the record, from read_ip_plan."},
+        "version": {"type": "integer", "description": "Required on a change or release: the version of that record read_ip_plan showed."},
+        "fields": {"type": "object", "description": "Field name to value, as read_ip_plan shows them, for example {\"prefix\": \"10.0.30.0/24\", \"name\": \"IoT\", \"status\": \"active\", \"is_pool\": false, \"mark_utilised\": false}. For a change, only the fields to set; null clears one. Not for a release."},
+        "why": {"type": "string", "description": "Why, in plain words, up to 1000 characters."},
+        "group": {"type": "string", "description": "A short label for ideas sent together, such as a split or a renumbering, up to 80 characters."},
+        "ideas": {"type": "array", "maxItems": 50, "items": {"type": "object"}, "description": "To fill a plan quickly, send up to 50 ideas in this one call instead of the fields above: each item is an idea as described above (action, kind, record, version, fields, why, group). The call counts once against the per-minute limit. Each is checked as if sent alone against the plan as it stands; if any is refused none is kept and the answer says which (by its place in the list). What they do to each other is checked when a person accepts them together. The answer is the list of ideas."}
       },
-      "required": ["kind", "fields"],
       "additionalProperties": false
     },
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
@@ -531,6 +536,7 @@ async fn call(
     if name == PLAN_TOOL {
         // The arguments are the idea, in the shape `/ai/v1/ip-plan/ideas` takes, and
         // `ai_ipam_ideas::read_asked` refuses anything else in them.
+        let args_sent_together = args.contains_key("ideas");
         let body = Json::Obj(args).to_canonical_bytes();
         let mut client = state.pool.get().await?;
         let tx = client.transaction().await?;
@@ -541,6 +547,12 @@ async fn call(
             tenant_key: &session.tenant_key,
             watch: &state.watch,
         };
+        // `ideas` sends up to 50 together, for a first fill: one call, one tick of the limit.
+        if args_sent_together {
+            let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &body).await?;
+            tx.commit().await?;
+            return Ok(Json::Arr(made.iter().map(|i| i.to_json()).collect()));
+        }
         let made = crate::ai_ipam_ideas::suggest(&tx, &auth, &session, &body).await?;
         tx.commit().await?;
         return Ok(made.to_json());

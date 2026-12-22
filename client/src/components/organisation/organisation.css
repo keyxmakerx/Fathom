@@ -930,3 +930,12 @@
   gap: var(--s2);
   flex-wrap: wrap;
 }
+
+/* A record a waiting AI change or release is about (sign-off ai-ip-plan, look A). */
+.ipplan__row--ai > :first-child {
+  box-shadow: inset var(--rule-accent) 0 0 var(--sheath-purple);
+}
+
+.ipplan__row--ai {
+  background: color-mix(in srgb, var(--sheath-purple) 7%, var(--page));
+}

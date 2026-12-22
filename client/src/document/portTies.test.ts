@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { addSketchPort, createSketchDevice } from './commands';
 import { addEdge, addNode, begin, finish, setNodeField } from './freeform';
 import { edgesIn, edgesOut, emptyDocument, interfaceName, parseNodeId, token, type Document } from './model';
-import { TieRefusal, addPortsFromConfig, allPortNameRules, citedPortNameRules, isCited, positionOf, tiePlan, tiePorts, tiedPairs, untie, type PortNameRule } from './portTies';
+import { TieRefusal, addPortsFromConfig, allPortNameRules, citedPortNameRules, isCited, jackName, positionOf, tiePlan, tiePorts, tiedPairs, untie, type PortNameRule } from './portTies';
 import { undo } from './undo';
 
 const NOW = 1_700_000_000_000;
@@ -185,6 +185,13 @@ describe('untying', () => {
     const v = addNode(b, 'Interface', { 'Interface.name': interfaceName('vlan') });
     addEdge(b, 'HasInterface', f.deviceId, v);
     expect(tiePlan(finish(b, 'paste'), f.deviceId, [JUNOS])!.rows.map((r) => r.name)).toEqual(['ge-0/0/0']);
+  });
+  it('reads a BIG-IP slot.port name and mgmt as jacks, and a dot as a unit everywhere else (#518)', () => {
+    for (const name of ['1.1', '1.2', '1.16', '2.4', 'mgmt', '1/1.2', '2/2.1', '1/mgmt']) expect(jackName(name, 'bigip')).toBe(true);
+    for (const name of ['uplinks', 'self_internal', '10.1.20.2', '1.1.1', 'ge-0/0/0', '/1.1', '1/', 'mgmt0', '1/uplinks']) expect(jackName(name, 'bigip')).toBe(false);
+    expect(jackName('ge-0/0/2', 'junos-srx')).toBe(true);
+    for (const name of ['ge-0/0/2.5', '1.1', 'mgmt']) expect(jackName(name, 'junos-srx')).toBe(false);
+    expect(jackName('1.1', null)).toBe(false);
   });
 });
 

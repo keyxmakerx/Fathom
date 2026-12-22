@@ -18,8 +18,15 @@
 //! - `POST /organisations/{organisation}/ipam/ideas`, body `{}`: the AI ideas for the plan the
 //!   caller may see (in a folder they may read), waiting ones first (`ai_ipam_ideas`).
 //! - `POST /organisations/{organisation}/ipam/ideas/accept`, body `{"id", "version"}`: make the
-//!   record the idea holds, in the caller's name, with every store check run again.
+//!   change the idea holds (add, change or release a record), in the caller's name, with every
+//!   store check run again.
 //! - `POST /organisations/{organisation}/ipam/ideas/dismiss`, body `{"id", "version"}`.
+//! - `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"id"}`: the devices drawn in
+//!   designs the caller may open that hold an address inside what a waiting release would remove.
+//! - `POST /organisations/{organisation}/ipam/ideas/batch`, body
+//!   `{"items": [{"id", "version"}], "confirm"}`: accept several at once, all or nothing; without
+//!   `confirm` it is the preview (`ai_ipam_ideas::decide_many`). With `"dismiss": true` it
+//!   dismisses them instead, all or nothing (`ai_ipam_ideas::dismiss_many`).
 //!
 //! Every answer is JSON; a refusal says why in a sentence (`{"error": text}`), so the browser
 //! can show it as it is.
@@ -72,6 +79,14 @@ pub(super) fn routes() -> Router<DesignApiState> {
         .route(
             "/organisations/{organisation}/ipam/ideas/dismiss",
             post(dismiss_idea_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas/batch",
+            post(batch_ideas_handler),
+        )
+        .route(
+            "/organisations/{organisation}/ipam/ideas/devices",
+            post(idea_devices_handler),
         )
 }
 
@@ -468,4 +483,148 @@ async fn dismiss_idea_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     decide_idea(&state, &organisation, &signed, false).await
+}
+
+/// `POST /organisations/{organisation}/ipam/ideas/batch`, body
+/// `{"items": [{"id", "version"}], "confirm": bool}`: accept several ideas at once, all or
+/// nothing. `confirm: false` (the default) applies all of it and rolls it back, and answers what
+/// each idea would do; `confirm: true` applies it for real when every idea is ok. A refusal of
+/// the batch is a 200 with `ok: false`, naming each idea's trouble; nothing is applied then.
+async fn batch_ideas_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut body = object_body(&signed.body, &["items", "confirm", "dismiss"])?;
+    let dismiss = match body.remove("dismiss") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => b,
+        Some(_) => return Err(SessionError::Malformed("dismiss").into()),
+    };
+    let confirm = match body.remove("confirm") {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(b)) => b,
+        Some(_) => return Err(SessionError::Malformed("confirm").into()),
+    };
+    let items = match body.remove("items") {
+        Some(Json::Arr(list)) => list
+            .into_iter()
+            .map(|item| {
+                let Json::Obj(mut o) = item else {
+                    return Err(SessionError::Malformed("items"));
+                };
+                let id = id_field(&mut o, "id").map_err(|_| SessionError::Malformed("items"))?;
+                match o.remove("version") {
+                    Some(Json::Int(v)) if v >= 1 => Ok((id, v)),
+                    _ => Err(SessionError::Malformed("items")),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err(SessionError::Malformed("items").into()),
+    };
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let report = {
+        let auth = Authority {
+            ring: &state.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &state.watch,
+        };
+        if dismiss {
+            crate::ai_ipam_ideas::dismiss_many(&tx, &auth, &items, confirm).await?
+        } else {
+            crate::ai_ipam_ideas::decide_many(&tx, &auth, &items, confirm).await?
+        }
+    };
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(report.to_json()))
+}
+
+/// `POST /organisations/{organisation}/ipam/ideas/devices`, body `{"ids": [..]}` (at most 50):
+/// for each waiting release idea, what it would leave behind among devices drawn in designs the
+/// caller may open, as `{"devices": {id: [..]}}`. The panel asks once for all the release ideas it
+/// shows, because finding them reads every device in the organisation; an id the caller may not
+/// read, or that is not a waiting release, is left out of the answer.
+async fn idea_devices_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut body = object_body(&signed.body, &["ids"])?;
+    let ids: Vec<String> = match body.remove("ids") {
+        Some(Json::Arr(items)) if items.len() <= 50 => items
+            .into_iter()
+            .map(|j| {
+                let mut one = BTreeMap::new();
+                one.insert("id".to_string(), j);
+                id_field(&mut one, "id")
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(SessionError::Malformed("ids").into()),
+    };
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let mut releases = Vec::new();
+    for id in &ids {
+        match crate::ai_ipam_ideas::readable_idea(&tx, &auth, id).await {
+            Ok(idea)
+                if idea.action == crate::ai_ipam_ideas::Action::Release && idea.state == "open" =>
+            {
+                releases.push(idea)
+            }
+            Ok(_) | Err(crate::ai::AiError::NotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let mut out = BTreeMap::new();
+    if !releases.is_empty() {
+        let readable = super::estate_routes::readable(&tx, &auth).await?;
+        let keys = crate::estate::IndexKeys::derive(&tenant_key, &organisation);
+        let drawn = crate::estate::drawn_devices(&tx, &keys, &organisation)
+            .await
+            .map_err(|_| SessionError::Corrupt("the estate index"))?;
+        let readable_ids: std::collections::BTreeSet<String> =
+            readable.ids.iter().cloned().collect();
+        for idea in &releases {
+            let devices =
+                crate::ai_ipam_ideas::devices_inside(idea, &drawn, &readable_ids, &readable.names);
+            out.insert(
+                idea.id.clone(),
+                Json::Arr(
+                    devices
+                        .iter()
+                        .map(|u| {
+                            let mut o = BTreeMap::new();
+                            o.insert("what".into(), Json::Str(u.what.into()));
+                            o.insert("label".into(), Json::Str(u.label.clone()));
+                            o.insert("how".into(), Json::Str(u.how.clone()));
+                            o.insert("detail".into(), Json::Str(u.detail.clone()));
+                            Json::Obj(o)
+                        })
+                        .collect(),
+                ),
+            );
+        }
+    }
+    tx.commit().await.map_err(SessionError::Db)?;
+    let mut m = BTreeMap::new();
+    m.insert("devices".into(), Json::Obj(out));
+    Ok(json_response(Json::Obj(m)))
 }

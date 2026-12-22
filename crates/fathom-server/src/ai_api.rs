@@ -19,8 +19,9 @@
 //! - `POST /ai/v1/designs/{design}/recommendations`: recommend; canonical JSON body.
 //! - `GET  /ai/v1/ip-plan[/{kind}]`: the organisation's IP plan, at the addresses level.
 //! - `GET  /ai/v1/ip-plan/ideas`: what this key suggested for the IP plan.
-//! - `POST /ai/v1/ip-plan/ideas`: suggest one IP plan record, which a person accepts or
-//!   dismisses (`ai_ipam_ideas`).
+//! - `POST /ai/v1/ip-plan/ideas/batch`: up to 50 ideas in one call (one tick of the per-minute limit).
+//! - `POST /ai/v1/ip-plan/ideas`: suggest adding, changing or releasing one IP plan record,
+//!   which a person accepts or dismisses (`ai_ipam_ideas`).
 //!
 //! With `FATHOM_AI_PUBLIC_URL` set, the connector's routes too (ADR-0072 decisions 13 to
 //! 20; `crate::oauth`, `crate::mcp`). None of them takes a session either:
@@ -75,6 +76,10 @@ pub fn router(state: AiApiState) -> Router {
         .route(
             "/ai/v1/ip-plan/ideas",
             get(own_plan_ideas_handler).post(suggest_plan_handler),
+        )
+        .route(
+            "/ai/v1/ip-plan/ideas/batch",
+            post(suggest_plan_many_handler),
         )
         .route("/ai/v1/ip-plan/{kind}", get(ip_plan_kind_handler))
         .route("/ai/v1/designs/{design}", get(reading_handler))
@@ -312,6 +317,25 @@ async fn suggest_plan_handler(
     let made = crate::ai_ipam_ideas::suggest(&tx, &auth, &session, &signed.body).await?;
     tx.commit().await?;
     Ok(json(made.to_json()))
+}
+
+/// Up to 50 ideas for the IP plan in one call, for a first fill: one tick of the per-minute limit.
+async fn suggest_plan_many_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let made = crate::ai_ipam_ideas::suggest_many(&tx, &auth, &session, &signed.body).await?;
+    tx.commit().await?;
+    Ok(json(Json::Arr(made.iter().map(|i| i.to_json()).collect())))
 }
 
 async fn reading_handler(
