@@ -404,7 +404,9 @@ pub fn redirect_host(uri: &str) -> String {
 /// `host[:port]` where the host is plain ASCII: letters, digits and hyphens between dots, or an IP
 /// address. The sign-in page shows a person this host to judge the app by, so it is one a browser
 /// cannot read differently: no look-alike letters (an international name is registered, and so
-/// shown, as `xn--`), no text-direction marks, no `%` escape, no `\`, no user.
+/// shown, as `xn--`), no text-direction marks, no `%` escape, no `\`, no user. An IPv4 address is
+/// written as four plain numbers: a browser also takes `2130706433`, `0x7f000001`, `127.1` and
+/// `0177.0.0.1`, and goes to 127.0.0.1 for each (run in Chromium, 2026-12-22).
 fn plain_authority(authority: &str) -> bool {
     let (host, port) = match authority.strip_prefix('[') {
         Some(rest) => {
@@ -436,7 +438,18 @@ fn plain_authority(authority: &str) -> bool {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 })
+                && (!ends_in_a_number(h) || h.parse::<std::net::Ipv4Addr>().is_ok())
         })
+}
+
+/// Whether a browser reads `host` as an IPv4 address: its last part is digits, or `0x` and hex.
+fn ends_in_a_number(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or("");
+    let hex = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"));
+    match hex {
+        Some(h) => h.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 /// A redirect an app may register: `https` to a plain host ([`plain_authority`]), or loopback
@@ -1354,6 +1367,10 @@ mod tests {
             "https://192.0.2.7/cb",
             "https://[2001:db8::1]:8443/cb",
             "http://localhost:3118/callback",
+            // Names, not numbers, to a browser.
+            "https://1.example/cb",
+            "https://0x7f.example/cb",
+            "https://app.0xg/cb",
         ] {
             assert!(registrable_redirect(good), "{good}");
         }
@@ -1376,6 +1393,20 @@ mod tests {
             "https://[::1/cb",
             "https://[claude.ai]/cb",
             "https://app.example/\u{202E}cb",
+            // Numbers a browser turns into another address: decimal, hex, octal, short, mixed.
+            "https://2130706433/cb",
+            "https://0x7f000001/cb",
+            "https://0X7F000001/cb",
+            "https://017700000001/cb",
+            "https://0177.0.0.1/cb",
+            "https://0x7f.0.0.1/cb",
+            "https://127.0.0.0x1/cb",
+            "https://127.1/cb",
+            "https://192.0.2.007/cb",
+            "https://256.1.1.1/cb",
+            "https://app.example.1/cb",
+            "https://app.example.0x/cb",
+            "https://2130706433:8443/cb",
         ] {
             assert!(!registrable_redirect(bad), "{bad}");
         }

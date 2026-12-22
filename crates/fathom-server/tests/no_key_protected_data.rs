@@ -1258,6 +1258,15 @@ const TABLES: &[TableClaim] = &[
               was built from.",
     },
     TableClaim {
+        name: "estate_addresses",
+        protection: Protection::NoKeyProtectedMaterial,
+        why:
+            "one row per design (migration 0308): keyed hashes (HMAC under a key derived from the \
+              tenant key) of the IP addresses drawn in it, beside the design id and the version it \
+              was built from. A hash cannot be read back; what the database learns is which \
+              designs share an address.",
+    },
+    TableClaim {
         name: "estate_built",
         protection: Protection::NoKeyProtectedMaterial,
         why: "the design version each design's index rows were last built from. Ids and a \

@@ -1,5 +1,7 @@
--- 0308 -- a log server shipping no longer goes to still gets what waited for it, for a bounded
--- time (security audit of 21 Dec 2026, finding 5).
+-- 0308 -- two fixes from the security audit of 21 Dec 2026.
+--
+-- A. LOG SHIPPING (finding 5). A log server shipping no longer goes to still gets what waited for
+-- it, for a bounded time.
 --
 -- Until now, turning shipping off or pointing it at another host deleted every entry still
 -- waiting, the `log_shipping_set` entry among them, so the log server that was left saw only
@@ -42,3 +44,30 @@ CREATE POLICY log_ship_leaving_tenant ON log_ship_leaving
            OR current_setting('app.log_ship_custody', true) = 'yes')
     WITH CHECK (organisation_id = current_setting('app.tenant_id', true)
            OR current_setting('app.log_ship_custody', true) = 'yes');
+
+-- B. DRAWN ADDRESSES (finding 3). One row per design: a keyed hash of every IP address anything in
+-- it carries, whatever kind of thing that is, rebuilt with the design's index rows. A read with a
+-- range's login asks it whether an address is drawn in a design the reader cannot open. A design
+-- indexed before this has no row and counts as never indexed, so it is rebuilt. Replaced whole, so
+-- the app role inserts and deletes and never updates.
+CREATE TABLE IF NOT EXISTS estate_addresses (
+    organisation_id text    NOT NULL,
+    design_id       text    NOT NULL,
+    design_version  bigint  NOT NULL CHECK (design_version >= 1),
+    addresses       bytea[] NOT NULL,
+    PRIMARY KEY (organisation_id, design_id),
+    FOREIGN KEY (design_id, organisation_id) REFERENCES designs (id, organisation_id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS estate_addresses_idx ON estate_addresses USING gin (addresses);
+
+ALTER TABLE estate_addresses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE estate_addresses FORCE  ROW LEVEL SECURITY;
+REVOKE UPDATE, TRUNCATE ON estate_addresses FROM fathom_app;
+
+CREATE POLICY estate_addresses_select ON estate_addresses FOR SELECT
+    USING (organisation_id = current_setting('app.tenant_id', true));
+CREATE POLICY estate_addresses_insert ON estate_addresses FOR INSERT
+    WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
+CREATE POLICY estate_addresses_delete ON estate_addresses FOR DELETE
+    USING (organisation_id = current_setting('app.tenant_id', true));

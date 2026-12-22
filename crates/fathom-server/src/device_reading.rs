@@ -239,10 +239,7 @@ pub(crate) fn aad(table: &str, parts: &[&str]) -> Vec<u8> {
 
 /// An address as one spelling: an IPv4-mapped IPv6 address is the IPv4 one.
 fn canonical_ip(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4).to_string(),
-        v4 => v4.to_string(),
-    }
+    estate::canonical_ip(ip).to_string()
 }
 
 fn s(v: &str) -> Json {
@@ -974,19 +971,23 @@ const READ_BEHIND_MOST: usize = 64;
 /// with Draw on one design could draw a device at another team's address and read theirs with the
 /// Steward's login. Every later step then answers as it does for a range with no login, so the
 /// refusal never says the address is drawn elsewhere. A login marked on the device is untouched.
+///
+/// "Drawn" is any address the design carries ([`estate::addresses_of`]), not only a device's own.
+/// Call it for every read that names a login, whether or not the range has one: the check runs in
+/// full either way, so the time an answer takes does not tell the two apart either.
 pub async fn withhold_range_login(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     heads: Option<&HeadStore>,
     target: &mut Target,
 ) -> Result<(), VaultError> {
-    if target.range.login.is_some() && drawn_out_of_sight(tx, auth, heads, target.address).await? {
+    if drawn_out_of_sight(tx, auth, heads, target.address).await? {
         target.range.login = None;
     }
     Ok(())
 }
 
-/// Whether `address` belongs to a device in a design the person cannot read. The estate index
+/// Whether `address` is drawn on anything in a design the person cannot read. The estate index
 /// answers for every design it is up to date with; the rest are read as they stand, so an
 /// address drawn a moment ago counts too.
 async fn drawn_out_of_sight(
@@ -1029,28 +1030,18 @@ async fn drawn_out_of_sight(
         return Ok(false);
     }
 
-    let wanted = canonical_ip(address);
-    let is_it = |text: &String| {
-        text.split('/')
-            .next()
-            .and_then(|bare| bare.trim().parse::<IpAddr>().ok())
-            .is_some_and(|ip| canonical_ip(ip) == wanted)
-    };
     let index = estate::IndexKeys::derive(auth.tenant_key, &organisation);
     let unread = |why: String| {
         tracing::warn!(%why, "the estate index could not be read for a range login");
         VaultError::Corrupt("the estate index")
     };
-    let drawn = estate::drawn_devices(tx, &index, &organisation)
+    let mut drawn = estate::drawing(tx, &index, &organisation, address)
         .await
-        .map_err(unread)?;
-    if drawn
+        .map_err(unread)?
         .iter()
-        .any(|d| hidden.contains_key(&d.design) && d.addresses.iter().any(is_it))
-    {
-        return Ok(true);
-    }
+        .any(|d| hidden.contains_key(d));
 
+    // Read even when the index has already answered, so how long this takes does not say so.
     let ids: Vec<String> = hidden.keys().cloned().collect();
     let built = estate::built_versions(tx, &organisation, &ids)
         .await
@@ -1073,15 +1064,13 @@ async fn drawn_out_of_sight(
             .await
             .map_err(|_| VaultError::Corrupt("a design's head"))?;
         let payload = head.payload;
-        let (rows, _) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
+        let (_, _, addresses) = tokio::task::spawn_blocking(move || estate::rows_of(&payload))
             .await
             .map_err(|_| VaultError::Corrupt("a design's head"))?
             .map_err(VaultError::Corrupt)?;
-        if rows.iter().any(|r| r.addresses.iter().any(is_it)) {
-            return Ok(true);
-        }
+        drawn |= addresses.contains(&estate::canonical_ip(address));
     }
-    Ok(false)
+    Ok(drawn)
 }
 
 /// The login for this read: the one asked for, which the vault then checks; `by_range` when it

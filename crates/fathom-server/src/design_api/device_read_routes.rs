@@ -190,7 +190,7 @@ async fn read_handler(
         };
         let tenant = auth.ctx.tenant().to_string();
         let mut known = reading::identity_at(&tx, &keys, &tenant, protocol, target.address).await?;
-        if login.is_some() && target.range.login == login {
+        if login.is_some() {
             reading::withhold_range_login(&tx, &auth, Some(&state.live.heads), &mut target).await?;
         }
         // A range's login goes over SSH only to a host key a Steward confirmed.

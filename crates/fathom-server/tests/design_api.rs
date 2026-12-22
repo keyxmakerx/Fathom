@@ -12265,9 +12265,18 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
     tagged
         .by_element
         .insert("e3".into(), vec!["PCI scope".into()]);
-    estate::replace_design(&tx, &index, &org, &d, 2, &version_two, &tagged)
-        .await
-        .expect("indexed at version 2");
+    estate::replace_design(
+        &tx,
+        &index,
+        &org,
+        &d,
+        2,
+        &version_two,
+        &tagged,
+        &Default::default(),
+    )
+    .await
+    .expect("indexed at version 2");
     let ids = vec![d.clone()];
     let search = |q: &'static str, kind: Option<&'static str>| {
         let (tx, index, org, ids) = (&tx, &index, org.clone(), ids.clone());
@@ -12335,6 +12344,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         1,
         &version_one,
         &estate::DesignTags::default(),
+        &Default::default(),
     )
     .await
     .expect("an older rebuild is not an error");
@@ -12359,6 +12369,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         3,
         &version_three,
         &estate::DesignTags::default(),
+        &Default::default(),
     )
     .await
     .expect("indexed at version 3");
@@ -15972,6 +15983,69 @@ async fn a_rename_reaches_a_design_indexed_before_the_tag_list_existed() {
     assert_eq!(label, fathom_workspace::tags::RENAME_LABEL);
 }
 
+/// A design whose only address is a guest's NIC.
+fn a_payload_with_a_guest_nic_at(seed: u128, address: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{GuestField, GuestGuestType, GuestNicField};
+    let prov = || ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(seed * 10)), "guest nic")
+        .unwrap();
+    let mut node = |kind, n| g.insert_node(kind, Ulid(seed * 10 + n), prov()).unwrap();
+    let host = node(NodeKind::Device, 1);
+    let guest = node(NodeKind::Guest, 4);
+    let nic = node(NodeKind::GuestNic, 5);
+    g.insert_edge(EdgeKind::HasGuest, Ulid(seed * 10 + 6), host, guest, prov())
+        .unwrap();
+    g.insert_edge(
+        EdgeKind::HasGuestNic,
+        Ulid(seed * 10 + 7),
+        guest,
+        nic,
+        prov(),
+    )
+    .unwrap();
+    g.set_field(
+        guest.into(),
+        GuestField::Name.key(),
+        scalar::Text("vm".into()),
+        prov(),
+    )
+    .unwrap();
+    g.set_field(guest.into(), GuestField::Vmid.key(), 100u32, prov())
+        .unwrap();
+    g.set_field(
+        guest.into(),
+        GuestField::GuestType.key(),
+        GuestGuestType::Vm,
+        prov(),
+    )
+    .unwrap();
+    g.set_field(
+        nic.into(),
+        GuestNicField::Name.key(),
+        scalar::Identifier("net0".into()),
+        prov(),
+    )
+    .unwrap();
+    let address = <scalar::InterfaceAddress as scalar::Scalar>::parse(address).unwrap();
+    g.set_field(
+        nic.into(),
+        GuestNicField::Address.key(),
+        vec![address],
+        prov(),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    fathom_workspace::write_plain(&g).unwrap()
+}
+
 /// A design with one device at `address`.
 fn a_payload_with_a_device_at(seed: u128, address: &str) -> (Vec<u8>, String) {
     use fathom_ir::generated::ir_types::DeviceField;
@@ -16008,6 +16082,25 @@ fn a_payload_with_a_device_at(seed: u128, address: &str) -> (Vec<u8>, String) {
         fathom_workspace::write_plain(&g).expect("writes"),
         device.to_string(),
     )
+}
+
+/// Wait until the estate index has `design` at `version`.
+async fn indexed_at(design: &DesignId, version: i64) {
+    let su = support::superuser_client_on_test_database().await;
+    for _ in 0..40 {
+        let built = su
+            .query_opt(
+                "SELECT 1 FROM estate_addresses WHERE design_id = $1 AND design_version = $2",
+                &[&design.to_string(), &version],
+            )
+            .await
+            .unwrap();
+        if built.is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("the index never had version {version}");
 }
 
 /// **A range's login is not offered to someone who draws a device at an address already drawn in
@@ -16095,23 +16188,17 @@ async fn a_range_login_is_refused_where_the_address_is_drawn_out_of_the_persons_
     assert_eq!(refused, as_none, "the same words as a range with no login");
 
     // And once the index has it.
-    let mut built = false;
-    for _ in 0..40 {
-        let su = support::superuser_client_on_test_database().await;
-        built = su
-            .query_opt(
-                "SELECT 1 FROM estate_built WHERE design_id = $1",
-                &[&theirs.to_string()],
-            )
-            .await
-            .unwrap()
-            .is_some();
-        if built {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    assert!(built, "the index was built");
+    indexed_at(&theirs, 1).await;
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none);
+
+    // The hidden address moves to a guest's NIC: still refused, before and after the rebuild.
+    let nic = a_payload_with_a_guest_nic_at(9_303, "10.20.0.9/24");
+    let (status, body) = call(addr, steward, "POST", &save(theirs, 1), &wire(&nic)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
+    assert_eq!(refused, as_none, "a guest's NIC counts as drawn");
+    indexed_at(&theirs, 2).await;
     let refused = text(post(addr, &drawer, &read, ask.as_bytes()).await);
     assert_eq!(refused, as_none);
 

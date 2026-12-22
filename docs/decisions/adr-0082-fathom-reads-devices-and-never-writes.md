@@ -173,7 +173,7 @@ checks after the work.
   until it is approved on its own. This is §4.4's host-key rule, applied to SNMP.
 - **Which login.** Read-only SNMP logins with their authentication said and a Fathom copy, marked on
   the device or set by a Steward for its range (r90). Logins by folder are not built yet.
-  A range's login is refused where the same address is drawn in a design the person cannot read, with
+  A range's login is refused where the same address is drawn, on anything, in a design the person cannot read, with
   the answer a range with no login gives (2026-12-21, Key Maker's choice after the security audit).
 - **What is kept.** The reading, sealed under the organisation's key (HKDF label
   `fathom/device-reading/v1|org`), the last 10 per device and kind; every read, refusal, approval and
