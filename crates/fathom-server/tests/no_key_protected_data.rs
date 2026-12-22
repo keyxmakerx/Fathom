@@ -1201,6 +1201,13 @@ const TABLES: &[TableClaim] = &[
               place. The design id, state, who decided and `step_count` are not secret.",
     },
     TableClaim {
+        name: "order_job_holds",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "which account holds which order job: the order id, the job's key from its \
+              definition and the account, of the same kind as `orders.status` and \
+              `order_events.by_account`. No answer, name or note.",
+    },
+    TableClaim {
         name: "ai_design_changes",
         protection: Protection::NoKeyProtectedMaterial,
         why: "that an AI connection made a change to a design (ADR-0077): the design, batch and \

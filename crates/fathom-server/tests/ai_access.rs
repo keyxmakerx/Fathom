@@ -41,6 +41,7 @@ use fathom_server::grants::{self, Authority, EpochWatch, GenesisGrant, GrantRequ
 use fathom_server::keys::{self, KeyRing};
 use fathom_server::repo::{self, AccountId, DesignId, OrganisationId, ScopeId, ScopeKind};
 use fathom_server::sessions::{self, SessionStore, SignInLimits};
+use fathom_server::teams::{self, NewTeam, TeamActRequest};
 
 const MASTER: [u8; 32] = [21; 32];
 
@@ -7567,6 +7568,400 @@ async fn an_ai_sends_a_vlan_group_with_its_vlans_and_a_steward_accepts_them_toge
     .await;
     assert_ne!(status, "200", "{}", text(&body));
     assert!(text(&body).contains("Steward"), "{}", text(&body));
+}
+
+// ---------------------------------------------------------------------------
+// Order jobs in my_work and read_work (ADR-0086 decision 5; sign-off ai-drafts-2, tier A)
+// ---------------------------------------------------------------------------
+
+/// A one-job order type, matched to a team called `order-desk`.
+const SMALL_ORDER: &str = "fathom: order-definition/1
+id: small
+name: Small job
+number: SMJ
+
+fields:
+  - { key: bandwidth, label: Bandwidth, kind: choice, choices: [1G, 10G], required: true }
+
+stages:
+  - id: only
+    name: Only stage
+    jobs:
+      - id: check
+        name: Check the order
+        team: order-desk
+        steps: [One step]
+";
+
+/// An open order whose one job `holder` has picked up, made the way the Orders pages make it:
+/// a team of `holder`'s, the type saved by the steward, the order opened, the job picked up.
+/// Returns the order's id.
+async fn an_order_held_by(pool: &Pool, ring: &KeyRing, estate: &Estate, holder: &Person) -> String {
+    use std::collections::BTreeMap;
+    macro_rules! as_person {
+        ($who:expr, |$tx:ident, $auth:ident| $body:expr) => {{
+            let mut client = pool.get().await.expect("connection");
+            let $tx = client.transaction().await.expect("begin");
+            let ctx = repo::open_tenant_context(&$tx, estate.organisation, $who.account)
+                .await
+                .expect("tenant context");
+            let tenant_key = keys::tenant_key(&$tx, ring, &ctx)
+                .await
+                .expect("tenant key");
+            let watch = EpochWatch::new();
+            let $auth = Authority {
+                ring,
+                ctx: &ctx,
+                tenant_key: &tenant_key,
+                watch: &watch,
+            };
+            let out = $body;
+            $tx.commit().await.expect("commit");
+            out
+        }};
+    }
+    let steward = &estate.steward;
+    let fpr = authority::key_fingerprint(&steward.key.public_key());
+    let team = as_person!(steward, |tx, auth| {
+        let req = TeamActRequest {
+            team: None,
+            act: teams::ACT_CREATE.to_string(),
+            subject: None,
+            role: None,
+            scope: None,
+            capability: None,
+            undoes: None,
+            signer_authority: teams::BY_STEWARD.to_string(),
+        };
+        let new = NewTeam {
+            slug: "order-desk".to_string(),
+            name: "order desk".to_string(),
+        };
+        let proposal = teams::propose_act(&tx, &auth, &req, Some(&new), &fpr)
+            .await
+            .expect("proposes");
+        let signature = steward.key.sign(&proposal.bytes);
+        teams::commit_act(&tx, &auth, &proposal, Some(&new), &signature)
+            .await
+            .expect("commits");
+        proposal.team
+    });
+    as_person!(steward, |tx, auth| {
+        let req = TeamActRequest {
+            team: Some(team.clone()),
+            act: teams::ACT_MEMBER_ADD.to_string(),
+            subject: Some(holder.account.to_string()),
+            role: None,
+            scope: None,
+            capability: None,
+            undoes: None,
+            signer_authority: teams::BY_STEWARD.to_string(),
+        };
+        let proposal = teams::propose_act(&tx, &auth, &req, None, &fpr)
+            .await
+            .expect("proposes");
+        let signature = steward.key.sign(&proposal.bytes);
+        teams::commit_act(&tx, &auth, &proposal, None, &signature)
+            .await
+            .expect("commits");
+    });
+    let ty = as_person!(steward, |tx, auth| fathom_server::orders::save_type(
+        &tx,
+        &auth,
+        fathom_server::orders::TypeRequest {
+            id: None,
+            source: SMALL_ORDER.to_string(),
+            field_sets: Vec::new(),
+            teams: BTreeMap::new(),
+        }
+    )
+    .await
+    .expect("saves the type"));
+    let answers: BTreeMap<String, Json> =
+        [("bandwidth".to_string(), Json::Str("10G".to_string()))].into();
+    let order = as_person!(steward, |tx, auth| fathom_server::orders::open_order(
+        &tx, &auth, &ty.id, answers
+    )
+    .await
+    .expect("opens"));
+    let pick: BTreeMap<String, Json> = [("job".to_string(), s("check"))].into();
+    as_person!(holder, |tx, auth| fathom_server::orders::act(
+        &tx, &auth, &order.id, "pick_up", pick
+    )
+    .await
+    .expect("picks up"));
+    order.id
+}
+
+/// Press Allow with the folders and levels given.
+async fn connect_as(
+    addr: SocketAddr,
+    person: &LiveSession,
+    organisation: OrganisationId,
+    scopes: &[&str],
+    sees: &[&str],
+) -> String {
+    let (verifier, challenge) = pkce();
+    let request = sign_in_request(CLAUDE, CLAUDE_BACK, &challenge, "st-1");
+    let (status, body) = browser(
+        addr,
+        person,
+        "POST",
+        &format!("/organisations/{organisation}/ai/connect"),
+        &canon(vec![
+            ("request", s(&request)),
+            ("allow", Json::Bool(true)),
+            ("aiAccount", s("dana@example.org")),
+            ("scopes", strs(scopes)),
+            ("sees", strs(sees)),
+            ("mayRecommend", Json::Bool(true)),
+            ("days", Json::Int(30)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let q = query_of(&str_of(&obj(&body), "redirect"));
+    let code = q["code"].clone();
+    let (status, body) = token(
+        addr,
+        FROM_CLAUDE,
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("code_verifier", &verifier),
+            ("redirect_uri", CLAUDE_BACK),
+            ("client_id", CLAUDE),
+        ],
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    str_of(&obj(&body), "access_token")
+}
+
+#[tokio::test]
+async fn my_work_and_read_work_show_the_order_jobs_a_person_holds_only_to_a_notes_every_folder_connection(
+) {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let order = an_order_held_by(&pool, &ring, &estate, &reader).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let (reader_id, steward_id) = (
+        reader.account.to_string(),
+        estate.steward.account.to_string(),
+    );
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&reader_id, &steward_id])),
+            ("ceiling", strs(&["layout", "addresses", "notes"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("ifVersion", Json::Int(0)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let reader_session = sign_in(addr, &reader).await;
+    let call = |access: String, id: i64, name: &'static str, args: Vec<(&'static str, Json)>| async move {
+        let (_, body) = mcp(
+            addr,
+            &access,
+            FROM_CLAUDE,
+            rpc(
+                id,
+                "tools/call",
+                vec![("name", s(name)), ("arguments", canon_obj(args))],
+            ),
+        )
+        .await;
+        body
+    };
+    let kinds = |items: &Json| -> Vec<String> {
+        let Json::Obj(m) = items else {
+            panic!("an object")
+        };
+        let Some(Json::Arr(list)) = m.get("items") else {
+            panic!("items")
+        };
+        list.iter()
+            .map(|i| {
+                let Json::Obj(i) = i else { panic!("item") };
+                match i.get("kind") {
+                    Some(Json::Str(k)) => k.clone(),
+                    _ => String::new(),
+                }
+            })
+            .collect()
+    };
+    let job_id = format!("order:{order}:check");
+
+    // Notes and every folder: the held job is listed and reads on its own, with no design.
+    let notes = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    let mine = tool_ok(&call(notes.clone(), 1, "my_work", vec![]).await);
+    assert_eq!(kinds(&mine), vec!["OrderJob".to_string()], "{mine:?}");
+    let Json::Obj(m) = &mine else { panic!() };
+    let Some(Json::Arr(list)) = m.get("items") else {
+        panic!()
+    };
+    let Json::Obj(item) = &list[0] else { panic!() };
+    assert_eq!(str_of(item, "id"), job_id);
+    let one = tool_ok(&call(notes.clone(), 2, "read_work", vec![("work", s(&job_id))]).await);
+    let Json::Obj(one) = one else { panic!() };
+    assert_eq!(str_of(&one, "id"), job_id);
+    // Asked by the order's id alone, never by a design, and not found for one that is not theirs.
+    let missing = String::from_utf8_lossy(
+        &call(
+            notes.clone(),
+            3,
+            "read_work",
+            vec![("work", s(&format!("order:{order}:nothing")))],
+        )
+        .await,
+    )
+    .to_string();
+    assert!(missing.contains("isError"), "{missing}");
+
+    // Below the notes level, and limited to a folder: neither is shown the job, nor told of it.
+    let layout = connect_as(addr, &reader_session, o, &[], &["layout"]).await;
+    let none = tool_ok(&call(layout.clone(), 4, "my_work", vec![]).await);
+    assert!(kinds(&none).is_empty(), "{none:?}");
+    let refused =
+        String::from_utf8_lossy(&call(layout, 5, "read_work", vec![("work", s(&job_id))]).await)
+            .to_string();
+    assert!(refused.contains("isError"), "{refused}");
+    let folder = connect_as(
+        addr,
+        &reader_session,
+        o,
+        &[&place.building_a.to_string()],
+        &["layout", "notes"],
+    )
+    .await;
+    let none = tool_ok(&call(folder, 6, "my_work", vec![]).await);
+    assert!(kinds(&none).is_empty(), "{none:?}");
+
+    // The steward holds nothing: they see none of it.
+    let steward_session = sign_in(addr, &estate.steward).await;
+    let theirs = connect_as(addr, &steward_session, o, &[], &["layout", "notes"]).await;
+    let nothing = tool_ok(&call(theirs, 7, "my_work", vec![]).await);
+    assert!(kinds(&nothing).is_empty(), "{nothing:?}");
+
+    // A damaged order is named in the connection's own answer, not silently dropped.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE order_events SET ciphertext = decode(repeat('00', 40), 'hex') \
+         WHERE organisation_id = $1 AND order_id = $2",
+        &[&o.to_string(), &order],
+    )
+    .await
+    .expect("damages the order");
+    let again = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    let raw = call(again, 8, "my_work", vec![]).await;
+    let damaged = tool_ok(&raw);
+    assert_eq!(kinds(&damaged), vec!["Notice".to_string()], "{damaged:?}");
+    assert!(format!("{damaged:?}").contains("unreadable_order"));
+}
+
+#[tokio::test]
+async fn a_no_ai_folder_in_the_policy_hides_every_order_job_from_my_work_and_read_work() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let order = an_order_held_by(&pool, &ring, &estate, &reader).await;
+    let addr = serve(app_with(&pool, Arc::clone(&ring), Some(the_connector())).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let o = estate.organisation;
+    let (reader_id, steward_id) = (
+        reader.account.to_string(),
+        estate.steward.account.to_string(),
+    );
+    let set_policy = |version: i64, no_ai: Vec<String>| {
+        let (steward, reader_id, steward_id) = (&steward, reader_id.clone(), steward_id.clone());
+        async move {
+            let refs: Vec<&str> = no_ai.iter().map(String::as_str).collect();
+            let (status, body) = browser(
+                addr,
+                steward,
+                "POST",
+                &format!("/organisations/{o}/ai/policy"),
+                &canon(vec![
+                    ("allowed", Json::Bool(true)),
+                    ("makers", strs(&[&reader_id, &steward_id])),
+                    ("ceiling", strs(&["layout", "addresses", "notes"])),
+                    ("maxDays", Json::Int(90)),
+                    ("secondPersonScopes", strs(&[])),
+                    ("apps", strs(&["claude"])),
+                    ("noAiScopes", strs(&refs)),
+                    ("ifVersion", Json::Int(version)),
+                ]),
+            )
+            .await;
+            assert_eq!(status, "200", "{}", text(&body));
+        }
+    };
+    set_policy(0, vec![]).await;
+    let reader_session = sign_in(addr, &reader).await;
+    let notes = connect_as(addr, &reader_session, o, &[], &["layout", "notes"]).await;
+    let call = |name: &'static str, id: i64, args: Vec<(&'static str, Json)>| {
+        let access = notes.clone();
+        async move {
+            let (_, body) = mcp(
+                addr,
+                &access,
+                FROM_CLAUDE,
+                rpc(
+                    id,
+                    "tools/call",
+                    vec![("name", s(name)), ("arguments", canon_obj(args))],
+                ),
+            )
+            .await;
+            body
+        }
+    };
+    let job_id = format!("order:{order}:check");
+    let before = String::from_utf8_lossy(&call("my_work", 1, vec![]).await).to_string();
+    assert!(before.contains("OrderJob"), "{before}");
+    // A folder marked no-AI, even one the job has nothing to do with: nothing is shown or read.
+    set_policy(1, vec![place.network.to_string()]).await;
+    let after = String::from_utf8_lossy(&call("my_work", 2, vec![]).await).to_string();
+    assert!(!after.contains("OrderJob"), "{after}");
+    let one = String::from_utf8_lossy(&call("read_work", 3, vec![("work", s(&job_id))]).await)
+        .to_string();
+    assert!(one.contains("isError"), "{one}");
 }
 
 /// Security audit 2026-12-21, items 1, 4 and 7: the rules a Steward sets for designs bind the IP
