@@ -1890,7 +1890,15 @@ function DrawingInner({
     const sides: [PortPoint | null, PortPoint | null] = [side(bundle.chassisA), side(bundle.chassisB)];
     const rackOf = (chassisId: string) => realEndsOf(bundle.members[0]!).find((e) => e.chassisId === chassisId)?.rackId;
     const stubbedHere = stubForBundle(bundle, sides[0], sides[1]);
+    // Neither end boxed (rear ports): each line starts at its device's bundle handle, the left centre of the plate.
+    // Worked out here, once, so the band can hang on its racks' reaches and its dip count towards what is on screen.
+    const anchorOf = (chassisId: string) => {
+      const plate = plates.get(chassisId);
+      return plate == null ? null : { x: plate.x, y: plate.y + (plate.node.height ?? 0) / 2 };
+    };
+    const [anchorA, anchorB] = large && sides[0] == null && sides[1] == null && stubbedHere == null ? [anchorOf(bundle.chassisA), anchorOf(bundle.chassisB)] : [null, null];
     const bundleData: BundleEdgeData = {
+      ...(anchorA != null && anchorB != null ? { anchors: [anchorA, anchorB] as [{ x: number; y: number }, { x: number; y: number }] } : {}),
       bundle,
       fanned,
       onFan: setFannedBundleKey,

@@ -26,6 +26,9 @@ export interface BundleEdgeData extends Record<string, unknown> {
   onFan: (key: string | null) => void;
   /** Where the band meets each device: the mean of its members' ports there. */
   ends?: [PortPoint | null, PortPoint | null];
+  /** Where the line starts and ends when neither end has a port box (rear ports): each device's own anchor, worked out
+   * at layout, so the band can hang on its racks' reaches (`rackReach.ts`) and still start where it always did. */
+  anchors?: [{ x: number; y: number }, { x: number; y: number }];
   /** Far apart: stubs with tags naming each far end, as a lone cable's. */
   stub?: StubPair;
   /** One of a stubbed cable's two edges, the one that draws only its stub, even while lit (`stubEdges.ts`). */
@@ -48,7 +51,9 @@ export type BundleEdgeType = Edge<BundleEdgeData, 'bundle'>;
  * different UI-SPEC line, about `single-fed`) generalised the same way: a
  * badge's box is always ink-on-page, never a sheath, never a risk colour.
  */
-export function BundleEdge({ sourceX, sourceY, targetX, targetY, data }: EdgeProps<BundleEdgeType>) {
+export function BundleEdge({ sourceX: handleSourceX, sourceY: handleSourceY, targetX: handleTargetX, targetY: handleTargetY, data }: EdgeProps<BundleEdgeType>) {
+  const [sourceX, sourceY] = data?.anchors != null ? [data.anchors[0].x, data.anchors[0].y] : [handleSourceX, handleSourceY];
+  const [targetX, targetY] = data?.anchors != null ? [data.anchors[1].x, data.anchors[1].y] : [handleTargetX, handleTargetY];
   // Read live rather than through `data`, so a hover elsewhere never
   // rebuilds this bundle's edge — ahead of the `!data` guard so the hook always runs.
   const dimmed = useLive((s) =>
