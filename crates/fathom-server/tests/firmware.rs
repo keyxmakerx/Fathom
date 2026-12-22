@@ -20,7 +20,7 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use deadpool_postgres::Pool;
@@ -4329,7 +4329,6 @@ async fn a_link_needs_a_list_no_range_is_everyone_and_a_refused_fetch_is_logged_
     );
 }
 
-
 // ---- the opt-in SCP/SFTP add-on, Fathom's side (migration 0311) ----
 
 fn a_spool() -> (PathBuf, PathBuf) {
@@ -4337,19 +4336,31 @@ fn a_spool() -> (PathBuf, PathBuf) {
     let (spool, info) = (base.join("spool"), base.join("info"));
     std::fs::create_dir_all(&spool).expect("spool");
     std::fs::create_dir_all(&info).expect("info");
-    std::fs::write(info.join("host-key.sha256"), "SHA256:abcDEF0123456789abcDEF0123456789abcDEF01234\n")
-        .expect("fingerprint");
+    std::fs::write(
+        info.join("host-key.sha256"),
+        "SHA256:abcDEF0123456789abcDEF0123456789abcDEF01234\n",
+    )
+    .expect("fingerprint");
     (spool, info)
 }
 
-async fn ssh_app(pool: &Pool, ring: Arc<KeyRing>, directory: PathBuf, spool: &PathBuf, info: &PathBuf) -> axum::Router {
+async fn ssh_app(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    directory: PathBuf,
+    spool: &Path,
+    info: &Path,
+) -> axum::Router {
     let config = fathom_server::firmware::SshFetchConfig {
-        spool: spool.clone(),
-        info: info.clone(),
+        spool: spool.to_path_buf(),
+        info: info.to_path_buf(),
         host: "fathom.test.invalid".to_string(),
         port: 2222,
     };
-    app_with(pool, ring, directory, |store| store.with_ssh_fetch(Some(config))).await
+    app_with(pool, ring, directory, |store| {
+        store.with_ssh_fetch(Some(config))
+    })
+    .await
 }
 
 fn grant_path(org: OrganisationId, image: &impl std::fmt::Display) -> String {
@@ -4366,16 +4377,36 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     let scope = a_scope(&pool, &estate).await;
     let directory = a_staging_directory();
     let (spool, info) = a_spool();
-    let addr = serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
-    let image = stage(addr, &estate.steward, org, scope, "junos-23.4R2.tgz", &an_image(20_000)).await;
+    let addr =
+        serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        org,
+        scope,
+        "junos-23.4R2.tgz",
+        &an_image(20_000),
+    )
+    .await;
     let window = a_window(addr, &estate.steward, org).await;
 
-    let body = format!("{{\"allowed_sources\":[\"10.0.0.5\",\"10.1.0.0/24\"],\"window\":\"{window}\"}}\n");
-    let (status, answer) = call(addr, &estate.steward, "POST", &grant_path(org, &image), body.as_bytes()).await;
+    let body =
+        format!("{{\"allowed_sources\":[\"10.0.0.5\",\"10.1.0.0/24\"],\"window\":\"{window}\"}}\n");
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
     let password = json_str(&answer, "password");
     let grant = json_str(&answer, "grant");
-    let (sftp, scp) = (json_str(&answer, "sftp_user"), json_str(&answer, "scp_user"));
+    let (sftp, scp) = (
+        json_str(&answer, "sftp_user"),
+        json_str(&answer, "scp_user"),
+    );
     assert_eq!(password.len(), 20);
     assert_ne!(sftp, scp);
     assert_eq!(
@@ -4392,23 +4423,42 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     let file = spool.join(format!("{grant}.grant"));
     let text = std::fs::read_to_string(&file).expect("spool file");
     assert_eq!(text.lines().count(), 8, "{text}");
-    assert!(!text.contains(&password), "the password is not in the spool file");
-    let hash = text.lines().find_map(|l| l.strip_prefix("hash=")).expect("hash line");
+    assert!(
+        !text.contains(&password),
+        "the password is not in the spool file"
+    );
+    let hash = text
+        .lines()
+        .find_map(|l| l.strip_prefix("hash="))
+        .expect("hash line");
     let salt = hash.split('$').nth(2).expect("salt");
-    assert_eq!(hash, fathom_server::firmware::sha512_crypt(password.as_bytes(), salt));
+    assert_eq!(
+        hash,
+        fathom_server::firmware::sha512_crypt(password.as_bytes(), salt)
+    );
     assert!(text.contains("sources=10.0.0.5/32,10.1.0.0/24\n"), "{text}");
     assert!(text.contains(&format!("image={image}.img\n")), "{text}");
     assert!(text.contains("file=junos-23.4R2.tgz\n"), "{text}");
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(
-        std::fs::read_dir(&spool).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".tmp")),
+        std::fs::read_dir(&spool).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".tmp")),
         "no half-written file is left"
     );
 
     // No log line holds the password or its hash.
     let logged = logs().text();
-    assert!(!logged.contains(&password) && !logged.contains(hash), "logs");
+    assert!(
+        !logged.contains(&password) && !logged.contains(hash),
+        "logs"
+    );
 
     // No table holds either, and the sealed entry (read through the Steward's activity list) does not.
     let su = support::superuser_client_on_test_database().await;
@@ -4419,33 +4469,62 @@ async fn an_ssh_grant_shows_its_password_once_and_keeps_it_nowhere() {
     for t in tables {
         let name: String = t.get(0);
         let found: i64 = su
-            .query_one(&format!("SELECT count(*) FROM \"{name}\" t WHERE t::text LIKE $1 OR t::text LIKE $2"), &[&format!("%{password}%"), &format!("%{hash}%")])
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM \"{name}\" t WHERE t::text LIKE $1 OR t::text LIKE $2"
+                ),
+                &[&format!("%{password}%"), &format!("%{hash}%")],
+            )
             .await
             .expect("scan")
             .get(0);
         assert_eq!(found, 0, "table {name} holds the password or its hash");
     }
     let row: String = su
-        .query_one("SELECT t::text FROM firmware_ssh_grants t WHERE id = $1", &[&grant])
+        .query_one(
+            "SELECT t::text FROM firmware_ssh_grants t WHERE id = $1",
+            &[&grant],
+        )
         .await
         .expect("grant row")
         .get(0);
     assert!(row.contains(&sftp) && row.contains(&scp), "{row}");
-    let (_, activity) = call(addr, &estate.steward, "GET", &format!("/organisations/{org}/firmware/activity"), b"").await;
+    let (_, activity) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("/organisations/{org}/firmware/activity"),
+        b"",
+    )
+    .await;
     let activity = String::from_utf8_lossy(&activity).into_owned();
-    assert!(activity.contains("firmware_ssh_grant_issued") && activity.contains(&grant), "{activity}");
-    assert!(!activity.contains(&password) && !activity.contains(hash), "the chain entry");
+    assert!(
+        activity.contains("firmware_ssh_grant_issued") && activity.contains(&grant),
+        "{activity}"
+    );
+    assert!(
+        !activity.contains(&password) && !activity.contains(hash),
+        "the chain entry"
+    );
 
     // Access answers with the host, port and the fingerprint, to a reader.
     let reader = a_member_with(&pool, &ring, &estate, "readera", Some(Capability::Read)).await;
-    let (status, access) = call(addr, &reader, "GET", &format!("/organisations/{org}/firmware/ssh-access"), b"").await;
+    let (status, access) = call(
+        addr,
+        &reader,
+        "GET",
+        &format!("/organisations/{org}/firmware/ssh-access"),
+        b"",
+    )
+    .await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&access).contains("\"enabled\":true"));
     assert!(json_str(&access, "host_key_sha256").starts_with("SHA256:"));
 }
 
 #[tokio::test]
-async fn an_ssh_grant_is_refused_without_sources_without_a_window_and_without_firmware_on_the_folder() {
+async fn an_ssh_grant_is_refused_without_sources_without_a_window_and_without_firmware_on_the_folder(
+) {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
@@ -4453,12 +4532,17 @@ async fn an_ssh_grant_is_refused_without_sources_without_a_window_and_without_fi
     let org = estate.organisation;
     let a = a_scope(&pool, &estate).await;
     let b = a_scope(&pool, &estate).await;
-    let design_b = fathom_server::designs::create_design(&pool, org, estate.steward.account, b).await.expect("design b").to_string();
-    let holder_a = scoped_member(&pool, &ring, &estate, "sshholdera", a, Capability::Firmware).await;
+    let design_b = fathom_server::designs::create_design(&pool, org, estate.steward.account, b)
+        .await
+        .expect("design b")
+        .to_string();
+    let holder_a =
+        scoped_member(&pool, &ring, &estate, "sshholdera", a, Capability::Firmware).await;
     let reader = a_member_with(&pool, &ring, &estate, "sshreader", Some(Capability::Read)).await;
     let directory = a_staging_directory();
     let (spool, info) = a_spool();
-    let addr = serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
+    let addr =
+        serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
     let image_a = stage(addr, &estate.steward, org, a, "a.tgz", &an_image(20_000)).await;
     let window = a_window(addr, &estate.steward, org).await;
     let path = grant_path(org, &image_a);
@@ -4466,18 +4550,43 @@ async fn an_ssh_grant_is_refused_without_sources_without_a_window_and_without_fi
 
     for (what, body) in [
         ("no sources", format!("{{\"window\":\"{window}\"}}\n")),
-        ("an empty list", format!("{{\"allowed_sources\":[],\"window\":\"{window}\"}}\n")),
-        ("everything", format!("{{\"allowed_sources\":[\"0.0.0.0/0\"],\"window\":\"{window}\"}}\n")),
-        ("everything in v6", format!("{{\"allowed_sources\":[\"::/0\"],\"window\":\"{window}\"}}\n")),
-        ("a dead mapped range", format!("{{\"allowed_sources\":[\"::ffff:0:0/96\"],\"window\":\"{window}\"}}\n")),
-        ("a name", format!("{{\"allowed_sources\":[\"example.com\"],\"window\":\"{window}\"}}\n")),
-        ("a newline", format!("{{\"allowed_sources\":[\"10.0.0.5\\nMatch all\"],\"window\":\"{window}\"}}\n")),
+        (
+            "an empty list",
+            format!("{{\"allowed_sources\":[],\"window\":\"{window}\"}}\n"),
+        ),
+        (
+            "everything",
+            format!("{{\"allowed_sources\":[\"0.0.0.0/0\"],\"window\":\"{window}\"}}\n"),
+        ),
+        (
+            "everything in v6",
+            format!("{{\"allowed_sources\":[\"::/0\"],\"window\":\"{window}\"}}\n"),
+        ),
+        (
+            "a dead mapped range",
+            format!("{{\"allowed_sources\":[\"::ffff:0:0/96\"],\"window\":\"{window}\"}}\n"),
+        ),
+        (
+            "a name",
+            format!("{{\"allowed_sources\":[\"example.com\"],\"window\":\"{window}\"}}\n"),
+        ),
+        (
+            "a newline",
+            format!("{{\"allowed_sources\":[\"10.0.0.5\\nMatch all\"],\"window\":\"{window}\"}}\n"),
+        ),
     ] {
         let (status, _) = call(addr, &estate.steward, "POST", &path, body.as_bytes()).await;
         assert_eq!(status, "400", "{what}");
     }
     let ok = format!("{{\"allowed_sources\":[\"10.0.0.5\"],\"window\":\"{window}\"}}\n");
-    let (status, _) = call(addr, &estate.steward, "POST", &path, format!("{{\"allowed_sources\":[\"10.0.0.5\"]}}\n").as_bytes()).await;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &path,
+        "{\"allowed_sources\":[\"10.0.0.5\"]}\n".as_bytes(),
+    )
+    .await;
     assert_eq!(status, "409", "no window named");
     let (status, _) = call(addr, &reader, "POST", &path, ok.as_bytes()).await;
     assert_eq!(status, "403", "a reader");
@@ -4500,7 +4609,14 @@ async fn an_ssh_grant_is_refused_without_sources_without_a_window_and_without_fi
     let plain = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
     let (status, _) = call(plain, &estate.steward, "POST", &path, ok.as_bytes()).await;
     assert_eq!(status, "404");
-    let (status, access) = call(plain, &estate.steward, "GET", &format!("/organisations/{org}/firmware/ssh-access"), b"").await;
+    let (status, access) = call(
+        plain,
+        &estate.steward,
+        "GET",
+        &format!("/organisations/{org}/firmware/ssh-access"),
+        b"",
+    )
+    .await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&access).contains("\"enabled\":false"));
 }
@@ -4515,8 +4631,17 @@ async fn closing_the_window_takes_its_ssh_grants_away_and_a_window_holds_only_so
     let scope = a_scope(&pool, &estate).await;
     let directory = a_staging_directory();
     let (spool, info) = a_spool();
-    let addr = serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
-    let image = stage(addr, &estate.steward, org, scope, "a.tgz", &an_image(20_000)).await;
+    let addr =
+        serve(ssh_app(&pool, Arc::clone(&ring), directory.clone(), &spool, &info).await).await;
+    let image = stage(
+        addr,
+        &estate.steward,
+        org,
+        scope,
+        "a.tgz",
+        &an_image(20_000),
+    )
+    .await;
     let plan = "01P00000000000000000000311";
     let windows = format!("/organisations/{org}/firmware/windows");
     let open = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
@@ -4525,25 +4650,63 @@ async fn closing_the_window_takes_its_ssh_grants_away_and_a_window_holds_only_so
     let body = format!("{{\"allowed_sources\":[\"10.0.0.5\"],\"window\":\"{window}\"}}\n");
     let mut grants = Vec::new();
     for _ in 0..10 {
-        let (status, answer) = call(addr, &estate.steward, "POST", &grant_path(org, &image), body.as_bytes()).await;
+        let (status, answer) = call(
+            addr,
+            &estate.steward,
+            "POST",
+            &grant_path(org, &image),
+            body.as_bytes(),
+        )
+        .await;
         assert_eq!(status, "200");
         grants.push(json_str(&answer, "grant"));
     }
-    let (status, _) = call(addr, &estate.steward, "POST", &grant_path(org, &image), body.as_bytes()).await;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
     assert_eq!(status, "409", "the eleventh");
-    assert!(grants.iter().all(|g| spool.join(format!("{g}.grant")).exists()));
+    assert!(grants
+        .iter()
+        .all(|g| spool.join(format!("{g}.grant")).exists()));
 
     // Done: every spool file goes and every row says it ended.
-    let (status, _) = call(addr, &estate.steward, "POST", &format!("{windows}/close"), open.as_bytes()).await;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{windows}/close"),
+        open.as_bytes(),
+    )
+    .await;
     assert_eq!(status, "200");
-    assert!(grants.iter().all(|g| !spool.join(format!("{g}.grant")).exists()), "spool files removed");
+    assert!(
+        grants
+            .iter()
+            .all(|g| !spool.join(format!("{g}.grant")).exists()),
+        "spool files removed"
+    );
     let su = support::superuser_client_on_test_database().await;
     let live: i64 = su
-        .query_one("SELECT count(*) FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL", &[&window])
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL",
+            &[&window],
+        )
         .await
         .expect("count")
         .get(0);
     assert_eq!(live, 0);
-    let (status, _) = call(addr, &estate.steward, "POST", &grant_path(org, &image), body.as_bytes()).await;
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
     assert_eq!(status, "409", "a closed window grants nothing");
 }

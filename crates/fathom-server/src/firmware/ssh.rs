@@ -22,8 +22,8 @@ use sha2::{Digest, Sha512};
 
 use super::windows;
 use super::{
-    authorise_in, image_scope, json_response, parse_image, parse_issue_body, parse_organisation,
-    strings, FirmwareError, FirmwareState, Json, Signed,
+    authorise_image, authorise_in, json_response, parse_image, parse_issue_body,
+    parse_organisation, strings, FirmwareError, FirmwareState, Json, Signed,
 };
 use crate::authority::Capability;
 use crate::chain::EntryType;
@@ -96,7 +96,9 @@ impl SshFetchConfig {
         let line = text.trim();
         let ok = line.len() <= 100
             && line.starts_with("SHA256:")
-            && line.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=:".contains(&b));
+            && line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=:".contains(&b));
         ok.then(|| line.to_string())
     }
 }
@@ -254,7 +256,10 @@ pub fn sha512_crypt(password: &[u8], salt: &str) -> String {
         }
     };
     for (x, y, z) in ORDER {
-        push(((a[x] as u32) << 16) | ((a[y] as u32) << 8) | a[z] as u32, 4);
+        push(
+            ((a[x] as u32) << 16) | ((a[y] as u32) << 8) | a[z] as u32,
+            4,
+        );
     }
     push(a[63] as u32, 2);
     out
@@ -384,13 +389,18 @@ pub(super) async fn grant_handler(
             "an SCP/SFTP grant takes allowed_sources and window only",
         ));
     }
-    let cfg = state.store.ssh_fetch().ok_or(FirmwareError::SshOff)?.clone();
+    let cfg = state
+        .store
+        .ssh_fetch()
+        .ok_or(FirmwareError::SshOff)?
+        .clone();
 
     let mut client = state.sessions.pool().get().await?;
     let tx = client.transaction().await?;
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
-    let scope = image_scope(&tx, tenant, image).await?;
-    let ctx = authorise_in(&tx, &state, &session, tenant, scope, Capability::Firmware).await?;
+    // The tenant context first, then the image's scope: read the other way round, row-level security hides
+    // the image and the check falls back to the whole organisation (audit of #532, finding 3).
+    let ctx = authorise_image(&tx, &state, &session, tenant, image, Capability::Firmware).await?;
 
     let row = tx
         .query_opt(
@@ -559,10 +569,7 @@ fn grant_metadata(
 ) -> Vec<u8> {
     let mut map = BTreeMap::new();
     map.insert("actor".to_string(), Json::Str(actor.to_string()));
-    map.insert(
-        "allowed_sources".to_string(),
-        strings(allowed_sources),
-    );
+    map.insert("allowed_sources".to_string(), strings(allowed_sources));
     map.insert(
         "entry_type".to_string(),
         Json::Str(EntryType::FirmwareSshGrantIssued.as_str().to_string()),
@@ -613,7 +620,9 @@ mod tests {
         let u = random_account().unwrap();
         assert_eq!(u.len(), 13);
         assert!(u.starts_with('w'));
-        assert!(u[1..].bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(u[1..]
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
     }
 
     #[test]
@@ -638,7 +647,14 @@ mod tests {
     #[test]
     fn an_offered_name_the_helper_would_refuse_is_replaced() {
         assert_eq!(offered_name("junos-23.4R2.tgz"), "junos-23.4R2.tgz");
-        for bad in ["", ".hidden", "a b", "a/b", "a\nMatch all", &"x".repeat(129)] {
+        for bad in [
+            "",
+            ".hidden",
+            "a b",
+            "a/b",
+            "a\nMatch all",
+            &"x".repeat(129),
+        ] {
             assert_eq!(offered_name(bad), "firmware.img", "{bad:?}");
         }
     }
@@ -646,7 +662,12 @@ mod tests {
     #[test]
     fn the_configuration_needs_its_parts_and_a_plain_host() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
         };
         assert!(SshFetchConfig::from_env(env(&[])).unwrap().is_none());
         assert!(SshFetchConfig::from_env(env(&[("FATHOM_SSH_FETCH_SPOOL", "/s")])).is_err());
@@ -673,7 +694,10 @@ mod openssl_check {
     /// (the repeat in digest B changes at 64 bytes). Skipped, loudly, where it is not.
     #[test]
     fn sha512_crypt_agrees_with_openssl_for_many_lengths() {
-        let Ok(probe) = std::process::Command::new("openssl").arg("version").output() else {
+        let Ok(probe) = std::process::Command::new("openssl")
+            .arg("version")
+            .output()
+        else {
             eprintln!("openssl is not installed: cross-check skipped");
             return;
         };
@@ -693,7 +717,11 @@ mod openssl_check {
                     c.wait_with_output()
                 })
                 .expect("openssl");
-            assert_eq!(ours, String::from_utf8_lossy(&theirs.stdout).trim(), "length {len}");
+            assert_eq!(
+                ours,
+                String::from_utf8_lossy(&theirs.stdout).trim(),
+                "length {len}"
+            );
         }
     }
 }

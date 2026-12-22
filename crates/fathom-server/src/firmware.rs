@@ -603,7 +603,9 @@ impl core::fmt::Display for FirmwareError {
                 "no open firmware window: start the maintenance first, then issue the URL",
             ),
             Self::SshOff => f.write_str("the SCP/SFTP add-on is not set up on this server"),
-            Self::TooManyGrants => f.write_str("this window already holds as many SCP/SFTP grants as it may"),
+            Self::TooManyGrants => {
+                f.write_str("this window already holds as many SCP/SFTP grants as it may")
+            }
             Self::NotStaged => f.write_str(
                 "that image has no complete, hash-checked copy held by this server, so there is \
                  nothing to serve",
