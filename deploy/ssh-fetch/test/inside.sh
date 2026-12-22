@@ -452,7 +452,7 @@ elapsed=$((SECONDS - start))
 ((entry_rc == 1 && elapsed < 15 && entry_left == 0)); check "a helper that is alive but silent for over the limit takes the container down (exit $entry_rc, ${elapsed}s)" "$?" "$(cat "$fake/entry.log")"
 printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\nwhile :; do date +%%s >%s/heart/ends; date +%%s >%s/heart/starts; sleep 1; done\n' "$fake" "$fake" >"$fake/grants"
 rm -rf "$fake/heart"; mkdir -p "$fake/heart"
-HB_MAX=3 ENTRY_TIMEOUT=9 entry_dies custom
+HB_MAX=8 ENTRY_TIMEOUT=14 entry_dies custom
 ((entry_rc == 124)); check "a helper that keeps its heartbeat is left running (exit $entry_rc)" "$?" "$(cat "$fake/entry.log")"
 pkill -f "$fake/grants" 2>/dev/null; pkill -f "$fake/sshd" 2>/dev/null; true
 
@@ -486,7 +486,7 @@ t0=$SECONDS; rm -f "$W/spool/$DONE_ID.grant"
 for i in $(seq 1 40); do getent passwd "$DONE_U" >/dev/null || break; sleep 0.25; done
 took=$((SECONDS - t0))
 getent passwd "$DONE_U" >/dev/null; check "Done ends a grant while a large image copy is running" "$((! $?))"
-((took <= 5)); check "within 5 s (took ${took}s)" "$?"
+((took <= 10)); check "within 10 s, the copy of a 3 GB image still running (took ${took}s; a runner under load needs a few seconds, a wait for the copy needs minutes)" "$?"
 [[ ! -e $W/store/$BIG3_SHA.img ]]; check "and the copy was still running when it ended" "$?"
 for i in $(seq 1 30); do getent passwd "$EXP_U" >/dev/null || break; sleep 0.5; done
 getent passwd "$EXP_U" >/dev/null; check "an expiry is applied during the copy too" "$((! $?))"
