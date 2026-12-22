@@ -20,7 +20,8 @@ else
   LIB=/usr/local/lib/fathom-ssh-lib.sh
   ENTRY=/usr/local/bin/entrypoint.sh
 fi
-rm -rf "$W"; mkdir -p "$W"/{spool,images,confd,sftp,scp,proto,keys}; chmod 0755 "$W" "$W"/{sftp,scp,images,confd}
+rm -rf "$W"; mkdir -p "$W"/{spool,images,confd,sftp,scp,proto,keys,info}
+mkdir -p "$W/confd/seen"; chmod 0755 "$W" "$W"/{sftp,scp,images,confd}
 getent group fathomfetch >/dev/null || groupadd --system fathomfetch
 PORT=2222
 SSHD_CONFIG=$W/sshd_config
@@ -33,7 +34,8 @@ mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f "$W/keys/host_ed25519"
 
 export FATHOM_SPOOL=$W/spool FATHOM_IMAGES=$W/images FATHOM_CONFD=$W/confd FATHOM_SFTP_ROOT=$W/sftp \
-       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto FATHOM_STORE=$W/store FATHOM_HEARTBEAT_DIR=$W/heart FATHOM_COPY_WAIT=1
+       FATHOM_SCP_ROOT=$W/scp FATHOM_PROTO_DIR=$W/proto FATHOM_STORE=$W/store FATHOM_HEARTBEAT_DIR=$W/heart FATHOM_COPY_WAIT=1 \
+       FATHOM_INFO=$W/info FATHOM_FLOOR_BYTES=67108864
 # The helper reloads sshd by pid file; here the pid file is ours.
 sed "s#/run/sshd.pid#$W/sshd.pid#" "$GRANTS" >"$W/grants.sh"; chmod +x "$W/grants.sh"
 # And checks the config the shipped way, which is `-f /etc/ssh/sshd_config`: ours instead.
@@ -436,7 +438,7 @@ refused "a size that is not a number" $G "$(sized 12x)\n"
 NEWI=01ARZ3NDEKTSV4RRFFQ69G5FU1.img; head -c 100000 /dev/urandom >"$W/images/$NEWI"; chmod 0444 "$W/images/$NEWI"
 printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=a.bin\nsources=127.0.0.1/32\nexpires=%s\n' \
   "$G" "$(rand_user)" "$(rand_user)" "$HASH" "$NEWI" "$(shaof "$NEWI")" "$(sizeof "$NEWI")" "$((NOW + 600))" >"$W/spool/$G.grant"
-FATHOM_RESERVE_BYTES=999999999999999 "$W/grants.sh" once 2>"$W/helper.log"
+FATHOM_FLOOR_BYTES=999999999999999 "$W/grants.sh" once 2>"$W/helper.log"
 grep -q 'not enough free space' "$W/helper.log" && [[ ! -e $W/confd/$G.conf ]]; check "an image that would not fit in the free space is refused before it is copied" "$?" "$(tail -2 "$W/helper.log")"
 rm -f "$W/spool/$G.grant"; "$W/grants.sh" once 2>/dev/null
 
@@ -472,8 +474,12 @@ grant_nowait $DONE_ID $IMG "$(shaof "$IMG")" "$(sizeof "$IMG")" $(($(date +%s) +
 grant_nowait $EXP_ID $IMG "$(shaof "$IMG")" "$(sizeof "$IMG")" $(($(date +%s) + 12)); EXP_U=$SCP_U
 for i in $(seq 1 30); do [[ -e $W/confd/$DONE_ID.users && -e $W/confd/$EXP_ID.users ]] && break; sleep 0.5; done
 [[ -e $W/confd/$DONE_ID.users && -e $W/confd/$EXP_ID.users ]]; check "the loop admits two small grants" "$?" "$(tail -3 "$W/loop.log")"
+FM1_EXP=$(($(date +%s) + 900))
 for i in 1 2 3 4 5 6 7 8; do grant_nowait 01ARZ3NDEKTSV4RRFFQ69G5FM$i $BIG3 "$BIG3_SHA" "$BIG3_SIZE" $(($(date +%s) + 900)); done
+sed -i "s/^expires=.*/expires=$FM1_EXP/" "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FM1.grant"
 sleep 3
+# While the copy runs, the spool file for grant 1 is rewritten with a much later expiry: it must not take.
+sed -i "s/^expires=.*/expires=$((FM1_EXP + 9000))/" "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FM1.grant"
 [[ -z $(ls "$W"/confd/01ARZ3NDEKTSV4RRFFQ69G5FM*.users 2>/dev/null) ]]; check "the copy is under way and none of the big grants is admitted yet" "$?"
 [[ -e $W/store/.copy-$BIG3_SHA-${BIG3%.img} && ! -e $W/store/$BIG3_SHA.img ]]; check "one copy runs (not eight)" "$?"
 t0=$SECONDS; rm -f "$W/spool/$DONE_ID.grant"
@@ -487,10 +493,122 @@ getent passwd "$EXP_U" >/dev/null; check "an expiry is applied during the copy t
 [[ -e $W/heart/ends && -e $W/heart/starts ]]; check "the two loops write their heartbeats" "$?"
 for i in $(seq 1 120); do ((n = $(ls "$W"/confd/01ARZ3NDEKTSV4RRFFQ69G5FM*.users 2>/dev/null | wc -l))) ; ((n == 8)) && break; sleep 1; done
 ((n == 8)); check "when the copy finishes all eight grants are admitted from the one copy ($n of 8)" "$?" "$(tail -3 "$W/loop.log")"
+fm1=$(sed -n 's/^expires=//p' "$W/confd/01ARZ3NDEKTSV4RRFFQ69G5FM1.state"); ((fm1 > 0 && fm1 <= FM1_EXP + 3)); check "an expiry raised in the spool while the copy ran is not taken: the first one seen stands" "$?"
 kill "$LOOP" 2>/dev/null; sleep 1; pkill -P "$LOOP" 2>/dev/null
 for i in 1 2 3 4 5 6 7 8; do rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FM$i.grant"; done
 "$W/grants.sh" once 2>/dev/null
 rm -f "$W/images/$BIG3"; rm -f -- "${W:?}/store/$BIG3_SHA.img"; true
+
+# ---- 6g. round 4: the loop under 200 grants, the lock, the space ledger, a copy nobody wants ----------------
+echo "# round 4"
+start_loop() { : >"$W/loop.log"; env -u FATHOM_COPY_WAIT "$@" "$W/grants.sh" loop 2>>"$W/loop.log" & LOOP=$!; }
+stop_loop() { kill "$LOOP" 2>/dev/null; sleep 1; pkill -P "$LOOP" 2>/dev/null; true; }
+live_count() { ls "$W"/confd/*.users 2>/dev/null | wc -l; }
+hb_age() { local v; v=$(cat "$W/heart/$1" 2>/dev/null || echo 0); echo $(($(date +%s) - v)); }
+mkgrant() { # id image sha size expires file
+  printf 'grant=%s\nsftp_user=%s\nscp_user=%s\nhash=%s\nimage=%s\nsha256=%s\nsize=%s\nfile=%s\nsources=127.0.0.1/32\nexpires=%s\n' \
+    "$1" "$(rand_user)" "$(rand_user)" "$HASH" "$2" "$3" "$4" "${6:-big.bin}" "$5" >"$W/spool/$1.grant"
+}
+ID_PREFIX=01ARZ3NDEKTSV4RRFFQ69G
+# 200 grants, one image: the helper admits 64 and stays healthy (its heartbeats never go stale) the whole time.
+IMG_SHA=$(shaof "$IMG"); IMG_SIZE=$(sizeof "$IMG")
+mkdir -p "$W/heart"; rm -f "$W/heart/ends" "$W/heart/starts"
+start_loop
+for i in $(seq 1 200); do mkgrant "${ID_PREFIX}$(printf 'N%03d' "$i")" "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 3000)); done
+maxage=0; t0=$SECONDS
+while ((SECONDS - t0 < 90)); do
+  for h in ends starts; do a=$(hb_age $h); ((a > maxage)) && maxage=$a; done
+  (($(live_count) >= 64)) && ((SECONDS - t0 > 20)) && break
+  sleep 0.5
+done
+sleep 5; for h in ends starts; do a=$(hb_age $h); ((a > maxage)) && maxage=$a; done
+n=$(live_count)
+((n == 64)); check "200 grants: exactly 64 are live ($n) and no more (the cap)" "$?" "$(tail -3 "$W/loop.log")"
+((maxage <= 8)); check "200 grants: no heartbeat was ever more than 8 s old (max ${maxage}s), so the watchdog would not have fired" "$?"
+stop_loop
+for i in $(seq 1 200); do rm -f "$W/spool/${ID_PREFIX}$(printf 'N%03d' "$i").grant"; done
+"$W/grants.sh" once 2>/dev/null; rm -f "$W/proto"/.refused-* "$W"/info/grant-*.status
+
+# The lock: the sweep waits while another process holds it (an admission is under way), then sweeps.
+FAKE=$(printf '%064d' 5); printf 'x' >"$W/store/$FAKE.img"
+grant 01ARZ3NDEKTSV4RRFFQ69G5FQ1 firmware.tgz 127.0.0.1/32 $(($(date +%s) + 600)); LK=$SCP_U
+rm -f "$W/spool/01ARZ3NDEKTSV4RRFFQ69G5FQ1.grant"
+flock -x "$W/confd/.lock" sleep 5 & HOLD=$!
+sleep 0.5
+"$W/grants.sh" ends 2>/dev/null &
+ENDS=$!
+sleep 2
+[[ -e $W/store/$FAKE.img ]]; check "while the lock is held the sweep waits: the store is not swept under an admission" "$?"
+wait "$HOLD" "$ENDS" 2>/dev/null
+[[ ! -e $W/store/$FAKE.img ]] && ! getent passwd "$LK" >/dev/null; check "and when it is released the end goes through and the sweep follows" "$?"
+# Stress: Done on one grant while another for the same image is being admitted, again and again.
+start_loop
+prev=01ARZ3NDEKTSV4RRFFQ69G5FR0; mkgrant $prev "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600))
+for i in $(seq 1 100); do [[ -e $W/confd/$prev.users ]] && break; sleep 0.2; done
+okrounds=0
+for k in $(seq 1 25); do
+  cur=${ID_PREFIX}$(printf 'R%03d' "$k")
+  mkgrant $cur "$IMG" "$IMG_SHA" "$IMG_SIZE" $(($(date +%s) + 600))
+  rm -f "$W/spool/$prev.grant"
+  for i in $(seq 1 60); do [[ -e $W/confd/$cur.conf ]] && break; sleep 0.25; done
+  [[ -e $W/confd/$cur.conf ]] && okrounds=$((okrounds + 1))
+  prev=$cur
+done
+rm -f "$W/spool/$prev.grant"; sleep 3; stop_loop
+((okrounds == 25)) && ! grep -q 'link failed' "$W/loop.log"; check "25 rounds of Done-on-A while B is admitted: every B is admitted, no link failed ($okrounds of 25)" "$?" "$(grep -c 'refused' "$W/loop.log") refusals"
+"$W/grants.sh" once 2>/dev/null; rm -f "$W/proto"/.refused-* "$W"/info/grant-*.status
+
+# What the helper tells Fathom about a grant it could not make; and it goes when the grant does.
+ST=01ARZ3NDEKTSV4RRFFQ69G5FS9
+mkgrant $ST "$IMG" "$IMG_SHA" "$((IMG_SIZE + 1))" $(($(date +%s) + 600)) a.bin
+"$W/grants.sh" once 2>/dev/null
+grep -qx 'failed: image is not the size Fathom recorded' "$W/info/grant-$ST.status"; check "a refused grant leaves a one-line failed status for Fathom's list" "$?" "$(cat "$W/info/grant-$ST.status" 2>/dev/null)"
+rm -f "$W/spool/$ST.grant"; "$W/grants.sh" once 2>/dev/null
+[[ ! -e $W/info/grant-$ST.status ]]; check "and the status goes when the spool file does" "$?"
+
+# The store cap, and a floor of free space with ONE ledger: two images that fit alone but not together.
+CAPG=01ARZ3NDEKTSV4RRFFQ69G5FS8
+CAPI=01ARZ3NDEKTSV4RRFFQ69G5CAP.img; head -c 3000000 /dev/urandom >"$W/images/$CAPI"; chmod 0444 "$W/images/$CAPI"
+mkgrant $CAPG "$CAPI" "$(shaof "$CAPI")" "$(sizeof "$CAPI")" $(($(date +%s) + 600)) a.bin
+FATHOM_STORE_MAX_BYTES=1000000 "$W/grants.sh" once 2>"$W/helper.log"
+grep -q 'the image store is full' "$W/helper.log" && [[ ! -e $W/confd/$CAPG.conf ]]; check "an image bigger than the store's cap is refused" "$?" "$(tail -2 "$W/helper.log")"
+rm -f "$W/spool/$CAPG.grant"; "$W/grants.sh" once 2>/dev/null; rm -f "$W/proto"/.refused-*
+LA=01ARZ3NDEKTSV4RRFFQ69G5LAA.img; LB=01ARZ3NDEKTSV4RRFFQ69G5LBB.img
+truncate -s 200M "$W/images/$LA"; truncate -s 200M "$W/images/$LB"; printf 'A' | dd of="$W/images/$LA" conv=notrunc status=none; printf 'B' | dd of="$W/images/$LB" conv=notrunc status=none
+chmod 0444 "$W/images/$LA" "$W/images/$LB"
+avail0=$(df --output=avail -B1 "$W" | tail -n 1 | tr -d ' ')
+floor=$((avail0 - 300 * 1048576))
+start_loop FATHOM_FLOOR_BYTES=$floor
+GA=01ARZ3NDEKTSV4RRFFQ69G5LC1; GB=01ARZ3NDEKTSV4RRFFQ69G5LC2
+mkgrant $GA "$LA" "$(shaof "$LA")" "$(sizeof "$LA")" $(($(date +%s) + 600)) a.bin
+mkgrant $GB "$LB" "$(shaof "$LB")" "$(sizeof "$LB")" $(($(date +%s) + 600)) a.bin
+minavail=$avail0; t0=$SECONDS
+while ((SECONDS - t0 < 60)); do
+  a=$(df --output=avail -B1 "$W" | tail -n 1 | tr -d ' '); ((a < minavail)) && minavail=$a
+  [[ -e $W/info/grant-$GA.status || -e $W/info/grant-$GB.status ]] && [[ -e $W/confd/$GA.users || -e $W/confd/$GB.users ]] && break
+  sleep 0.1
+done
+sleep 1; stop_loop
+admitted=0; [[ -e $W/confd/$GA.users ]] && admitted=$((admitted + 1)); [[ -e $W/confd/$GB.users ]] && admitted=$((admitted + 1))
+((admitted == 1)); check "two 200 MB images that fit alone but not together: exactly one is admitted ($admitted)" "$?" "$(tail -3 "$W/loop.log")"
+grep -qh 'failed: not enough free space for the image' "$W"/info/grant-$GA.status "$W"/info/grant-$GB.status 2>/dev/null; check "and the other is refused, as failed, for lack of space" "$?"
+((minavail >= floor - 20 * 1048576)); check "and the disk never went below the floor (low point $(((minavail - floor) / 1048576)) MB over it)" "$?"
+rm -f "$W/spool/$GA.grant" "$W/spool/$GB.grant" "$W/images/$LA" "$W/images/$LB"; "$W/grants.sh" once 2>/dev/null; rm -f "$W/proto"/.refused-*
+
+# Done in the middle of a copy: the copy is stopped and its partial file removed (not left to run to the end).
+KB=01ARZ3NDEKTSV4RRFFQ69G5LDD.img; truncate -s 6G "$W/images/$KB"; chmod 0444 "$W/images/$KB"
+KG=01ARZ3NDEKTSV4RRFFQ69G5LE1
+start_loop
+mkgrant $KG "$KB" "$(shaof "$KB")" "$(sizeof "$KB")" $(($(date +%s) + 600))
+sleep 3
+ls "$W"/store/.copy-* >/dev/null 2>&1; check "the copy of a big image is running" "$?"
+rm -f "$W/spool/$KG.grant"
+gone=1; for i in $(seq 1 10); do
+  if ! ls "$W"/store/.copy-* "$W"/store/.pid-* >/dev/null 2>&1 && ! pgrep -f "dd if=$W/images/$KB" >/dev/null; then gone=0; break; fi
+  sleep 0.5
+done
+check "Done mid-copy: the copy is stopped and its partial file removed within 5 s (a 6 GB copy takes much longer)" "$gone" "$(ls -la "$W"/store 2>&1 | tail -3)"
+stop_loop; rm -f "$W/images/$KB" "$W/proto"/.refused-*
 
 # ---- 7. other grants are untouched, and the config stays valid ----------------------------------------------
 rm -f "$W/out"; sftp_run 127.0.0.1 "$S1" "get firmware.tgz $W/out\n" >/dev/null 2>&1

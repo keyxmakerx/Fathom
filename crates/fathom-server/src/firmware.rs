@@ -537,6 +537,8 @@ pub enum FirmwareError {
     SshOff,
     /// This window already holds as many live SCP/SFTP grants as it may.
     TooManyGrants,
+    /// The server already holds as many live SCP/SFTP grants, across every organisation, as the add-on takes.
+    SshFull,
     /// The image exists but is not staged, so there is nothing whole to serve or
     /// issue a URL for.
     NotStaged,
@@ -611,6 +613,9 @@ impl core::fmt::Display for FirmwareError {
                 "no open firmware window: start the maintenance first, then issue the URL",
             ),
             Self::SshOff => f.write_str("the SCP/SFTP add-on is not set up on this server"),
+            Self::SshFull => {
+                f.write_str("this server's SCP/SFTP add-on is at its limit of live grants")
+            }
             Self::TooManyGrants => {
                 f.write_str("this window already holds as many SCP/SFTP grants as it may")
             }
@@ -769,6 +774,11 @@ impl IntoResponse for FirmwareError {
             Self::SshOff => (
                 StatusCode::NOT_FOUND,
                 "the SCP/SFTP add-on is not set up on this server\n",
+            )
+                .into_response(),
+            Self::SshFull => (
+                StatusCode::CONFLICT,
+                "SCP/SFTP access is at its limit of 64 live grants on this server: end one, or wait for one to expire\n",
             )
                 .into_response(),
             Self::TooManyGrants => (
@@ -3033,23 +3043,34 @@ async fn retire_handler(
     if updated != 1 {
         return Err(FirmwareError::NotStaged);
     }
-    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it, rows and spool
-    // files in this transaction (the sidecar holds its own copy of the bytes until then).
-    let ended_grants: Vec<String> = tx
+    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it. As for Done, each spool file
+    // is renamed away here and only the grants that went are marked ended; one that will not go stays live and
+    // listed ("still ending") and the retire goes ahead (the https door is shut by the state above).
+    let live: Vec<String> = tx
         .query(
-            "UPDATE firmware_ssh_grants SET ended_at = now() \
-             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL RETURNING id",
+            "SELECT id FROM firmware_ssh_grants \
+             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL FOR UPDATE",
             &[&ctx.tenant().to_string(), &image.to_string()],
         )
         .await?
         .iter()
         .map(|r| r.get(0))
         .collect();
-    // Before the commit: a spool file that will not go rolls the retire back, so it can be tried again.
-    if let Some(cfg) = state.store.ssh_fetch() {
-        ssh::remove_spool_strict(&cfg.spool, &ended_grants)?;
+    let ending = match state.store.ssh_fetch() {
+        Some(cfg) => ssh::Ending::begin(&cfg.spool, &live),
+        None => ssh::Ending {
+            renamed: live,
+            stuck: Vec::new(),
+        },
+    };
+    if !ending.renamed.is_empty() {
+        tx.execute(
+            "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = ANY($1)",
+            &[&ending.renamed],
+        )
+        .await?;
     }
-    tx.commit().await?;
+    windows::commit_ending(tx, &state, &ending).await?;
 
     // After the commit, on purpose (above). A file that will not go is logged
     // and counted against the space totals until someone removes it.

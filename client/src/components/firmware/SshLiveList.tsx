@@ -47,6 +47,15 @@ export function SshLiveList({ planId, refreshKey }: { planId: string; refreshKey
               {' '}
               from {g.allowedSources.join(', ')} until {closesWords(g.expiresAtUnix)}{' '}
             </span>
+            {g.failed ? (
+              <span className="fw-ssh__state fw-ssh__state--failed" role="status">
+                Failed, not live: {g.failed}{' '}
+              </span>
+            ) : g.ending ? (
+              <span className="fw-ssh__state" role="status">
+                SCP access still ending{' '}
+              </span>
+            ) : null}
             <button
               type="button"
               className="btn"

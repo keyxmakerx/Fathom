@@ -5025,11 +5025,10 @@ async fn a_failed_spool_removal_leaves_the_grant_live_and_listed_so_end_can_be_p
     )
     .await;
     let grant = json_str(&answer, "grant");
-    // A file that cannot be removed: a directory with something in it where the spool file was.
-    let file = spool.join(format!("{grant}.grant"));
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    std::fs::write(file.join("stuck"), b"x").unwrap();
+    // A file that cannot be taken away: a non-empty directory where its `.ending` name has to go.
+    let stuck = spool.join(format!("{grant}.ending"));
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("stuck"), b"x").unwrap();
     let end = format!("/organisations/{org}/firmware/ssh-grants/{grant}/end");
     let list = format!("/organisations/{org}/firmware/ssh-grants/{window}");
     let (status, _) = call(addr, &estate.steward, "POST", &end, b"").await;
@@ -5042,8 +5041,12 @@ async fn a_failed_spool_removal_leaves_the_grant_live_and_listed_so_end_can_be_p
         String::from_utf8_lossy(&listed).contains(&grant),
         "and the grant is still listed, because it is still live"
     );
-    // The file is cleared away by hand; End now works the second time.
-    std::fs::remove_dir_all(&file).unwrap();
+    assert!(
+        spool.join(format!("{grant}.grant")).exists(),
+        "and the grant's file is exactly where it was"
+    );
+    // The obstacle is cleared away by hand; End now works the second time.
+    std::fs::remove_dir_all(&stuck).unwrap();
     let (status, ended) = call(addr, &estate.steward, "POST", &end, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&ended).contains("\"ended\":true"));
@@ -5052,7 +5055,8 @@ async fn a_failed_spool_removal_leaves_the_grant_live_and_listed_so_end_can_be_p
 }
 
 #[tokio::test]
-async fn done_replace_and_retire_fail_and_can_be_retried_when_a_spool_file_will_not_go() {
+async fn done_replace_and_retire_are_never_held_up_by_a_stuck_spool_file_and_the_grant_is_retried()
+{
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
@@ -5067,12 +5071,116 @@ async fn done_replace_and_retire_fail_and_can_be_retried_when_a_spool_file_will_
     )
     .await;
     let grant = json_str(&answer, "grant");
-    let file = spool.join(format!("{grant}.grant"));
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    std::fs::write(file.join("stuck"), b"x").unwrap();
+    let (_, other) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let fine = json_str(&other, "grant");
+    // One grant's file cannot be taken away: a non-empty directory sits where its `.ending` name must go.
+    let stuck = spool.join(format!("{grant}.ending"));
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("stuck"), b"x").unwrap();
+    let su = support::superuser_client_on_test_database().await;
+    let plan: String = su
+        .query_one(
+            "SELECT design_id FROM firmware_windows WHERE id = $1",
+            &[&window],
+        )
+        .await
+        .expect("the window")
+        .get(0);
     let windows = format!("/organisations/{org}/firmware/windows");
-    // The window `a_window` opened: same plan, so opening again replaces it.
+    let close = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &format!("{windows}/close"),
+        close.as_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, "200",
+        "Done is not held up by a file that will not go"
+    );
+    let answer = String::from_utf8_lossy(&answer).to_string();
+    assert!(answer.contains("\"closed\":true"), "{answer}");
+    assert!(answer.contains("\"ssh_still_ending\":1"), "{answer}");
+    assert!(
+        !spool.join(format!("{fine}.grant")).exists(),
+        "the other grant's file went"
+    );
+    assert!(
+        !spool.join(format!("{fine}.ending")).exists(),
+        "and its .ending was unlinked after the commit"
+    );
+    let live = |id: String| {
+        let su = &su;
+        async move {
+            su.query_one(
+                "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
+                &[&id],
+            )
+            .await
+            .expect("count")
+            .get::<_, i64>(0)
+        }
+    };
+    assert_eq!(
+        live(grant.clone()).await,
+        1,
+        "the stuck grant is still live"
+    );
+    assert_eq!(live(fine.clone()).await, 0, "the other is over");
+    assert!(
+        spool.join(format!("{grant}.grant")).exists(),
+        "and its file is intact: nothing half-done"
+    );
+    let list = format!("/organisations/{org}/firmware/ssh-grants/{window}");
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    let listed = String::from_utf8_lossy(&listed).to_string();
+    assert!(
+        listed.contains(&grant) && listed.contains("\"ending\":true"),
+        "shown as still ending: {listed}"
+    );
+    assert!(!listed.contains(&fine), "{listed}");
+    // The obstacle goes; reading the list retries the grant and it is over.
+    std::fs::remove_dir_all(&stuck).unwrap();
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    assert!(
+        !String::from_utf8_lossy(&listed).contains(&grant),
+        "retried and ended"
+    );
+    assert_eq!(live(grant.clone()).await, 0);
+    assert!(
+        !spool.join(format!("{grant}.grant")).exists()
+            && !spool.join(format!("{grant}.ending")).exists()
+    );
+}
+
+#[tokio::test]
+async fn a_retire_and_a_replacement_are_not_held_up_by_a_stuck_file_either() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    let stuck = spool.join(format!("{grant}.ending"));
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("stuck"), b"x").unwrap();
     let su = support::superuser_client_on_test_database().await;
     let plan: String = su
         .query_one(
@@ -5083,20 +5191,24 @@ async fn done_replace_and_retire_fail_and_can_be_retried_when_a_spool_file_will_
         .expect("the window")
         .get(0);
     let open = format!("{{\"design\":\"{plan}\",\"plan\":\"maintenance-plan:{plan}\"}}\n");
-    let (status, _) = call(addr, &estate.steward, "POST", &windows, open.as_bytes()).await;
-    assert_eq!(
-        status, "500",
-        "a replacement that could not take the file away says so"
-    );
     let (status, _) = call(
         addr,
         &estate.steward,
         "POST",
-        &format!("{windows}/close"),
+        &format!("/organisations/{org}/firmware/windows"),
         open.as_bytes(),
     )
     .await;
-    assert_eq!(status, "500", "so does Done");
+    assert_eq!(status, "200", "a replacement goes ahead");
+    let still: i64 = su
+        .query_one(
+            "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
+            &[&grant],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(still, 1, "and the stuck grant stays live");
     let (status, _) = call(
         addr,
         &estate.steward,
@@ -5105,37 +5217,76 @@ async fn done_replace_and_retire_fail_and_can_be_retried_when_a_spool_file_will_
         b"",
     )
     .await;
-    assert_eq!(status, "500", "and a retire");
-    let su = support::superuser_client_on_test_database().await;
-    let live: i64 = su
-        .query_one(
-            "SELECT count(*) FROM firmware_ssh_grants WHERE id = $1 AND ended_at IS NULL",
-            &[&grant],
+    assert_eq!(status, "200", "a retire goes ahead too");
+    assert!(spool.join(format!("{grant}.grant")).exists());
+}
+
+#[tokio::test]
+async fn the_server_takes_no_more_than_sixty_four_live_grants_and_says_so() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, _window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    // Sixty-four grants already held for other windows and organisations: their files are in the spool.
+    for i in 0..64 {
+        std::fs::write(
+            spool.join(format!("01ARZ3NDEKTSV4RRFFQ69G{i:04}.grant")),
+            b"x",
         )
-        .await
-        .expect("count")
-        .get(0);
-    assert_eq!(
-        live, 1,
-        "nothing was ended: the grant is live and the window still open"
-    );
-    let open_windows: i64 = su
-        .query_one(
-            "SELECT count(*) FROM firmware_windows WHERE id = $1 AND closed_at IS NULL",
-            &[&window],
-        )
-        .await
-        .expect("count")
-        .get(0);
-    assert_eq!(open_windows, 1);
-    std::fs::remove_dir_all(&file).unwrap();
+        .unwrap();
+    }
+    let (status, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&answer));
+    assert!(String::from_utf8_lossy(&answer).contains("limit of 64 live grants"));
+    std::fs::remove_file(spool.join("01ARZ3NDEKTSV4RRFFQ69G0000.grant")).unwrap();
     let (status, _) = call(
         addr,
         &estate.steward,
         "POST",
-        &format!("{windows}/close"),
-        open.as_bytes(),
+        &grant_path(org, &image),
+        body.as_bytes(),
     )
     .await;
-    assert_eq!(status, "200", "tried again, Done works");
+    assert_eq!(status, "200", "one place freed, one grant made");
+}
+
+#[tokio::test]
+async fn a_grant_the_helper_could_not_make_is_listed_as_failed_not_live() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let (addr, estate, image, window, spool, body) = an_open_grant_setup(&pool, &ring).await;
+    let org = estate.organisation;
+    let (_, answer) = call(
+        addr,
+        &estate.steward,
+        "POST",
+        &grant_path(org, &image),
+        body.as_bytes(),
+    )
+    .await;
+    let grant = json_str(&answer, "grant");
+    let info = spool.parent().unwrap().join("info");
+    let list = format!("/organisations/{org}/firmware/ssh-grants/{window}");
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    assert!(!String::from_utf8_lossy(&listed).contains("failed"));
+    std::fs::write(
+        info.join(format!("grant-{grant}.status")),
+        "failed: image could not be copied\n",
+    )
+    .unwrap();
+    let (_, listed) = call(addr, &estate.steward, "GET", &list, b"").await;
+    assert!(
+        String::from_utf8_lossy(&listed).contains("\"failed\":\"image could not be copied\""),
+        "{}",
+        String::from_utf8_lossy(&listed)
+    );
 }

@@ -624,6 +624,8 @@ services:
     mem_limit: 256m
     environment:
       FATHOM_SSH_FETCH_PORT: ${FATHOM_SSH_FETCH_PORT:-2222}
+      # The most the helper keeps of image copies at once, in GiB (and it always leaves a floor of free disk).
+      FATHOM_SSH_FETCH_STORE_MAX_GIB: ${FATHOM_SSH_FETCH_STORE_MAX_GIB:-8}
     volumes:
       - ssh-spool:/spool:ro
       - ssh-info:/run/fathom-info

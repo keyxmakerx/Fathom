@@ -23,6 +23,12 @@ export interface PlanLoaders {
   loadElsewhere?: (planId: string) => Promise<ClashesAnswer>;
 }
 
+/** What Done says when some SCP/SFTP access would not end at once (its file will not go): nothing else is held up. */
+export function stillEndingWords(count: number): string | null {
+  if (count <= 0) return null;
+  return `Done, and every link is void. SCP/SFTP access for ${count} ${count === 1 ? 'grant is' : 'grants are'} still ending: it is retried, and a Steward can press End now.`;
+}
+
 export function usePlanLoaders(organisationId: string | null | undefined, designId: string | null | undefined): PlanLoaders {
   return useMemo(
     () =>
@@ -57,7 +63,10 @@ function refusalWords(e: unknown, what: 'open' | 'close'): string | null {
 export function firmwareWindowCalls(organisationId: string, designId: string): FirmwareWindowCalls {
   return {
     open: (planId) => openFirmwareWindow(organisationId, designId, planId).then(() => null, (e: unknown) => refusalWords(e, 'open')),
-    close: (planId) => closeFirmwareWindow(organisationId, designId, planId).then(() => null, (e: unknown) => refusalWords(e, 'close')),
+    close: (planId) => closeFirmwareWindow(organisationId, designId, planId).then(
+      (done) => stillEndingWords(done.sshStillEnding),
+      (e: unknown) => refusalWords(e, 'close'),
+    ),
     closesAt: (planId) =>
       listFirmwareWindows(organisationId, designId).then(
         (all) => all.find((w) => w.plan === planId)?.expiresAtUnix ?? null,

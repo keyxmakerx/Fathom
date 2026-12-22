@@ -20,6 +20,11 @@ fi
 # accounts and let the loop rebuild every live grant from the spool.
 /usr/local/bin/fathom-grants.sh reset
 
+# How much the helper may keep in its store of image copies: a number of GiB, default 8 (compose: FATHOM_SSH_FETCH_STORE_MAX_GIB).
+gib=${FATHOM_SSH_FETCH_STORE_MAX_GIB:-8}
+[[ $gib =~ ^[1-9][0-9]{0,3}$ ]] || { echo 'FATHOM_SSH_FETCH_STORE_MAX_GIB must be a whole number of GiB, 1 to 9999' >&2; exit 1; }
+export FATHOM_STORE_MAX_BYTES=$((gib * 1073741824))
+
 # The helper writes a heartbeat from each of its two loops; this container leaves if either goes quiet, so a
 # helper that is hung or starved is noticed as surely as one that died (review round 3, item 4).
 HEART=${FATHOM_HEARTBEAT_DIR:-/run/fathom-heartbeat}

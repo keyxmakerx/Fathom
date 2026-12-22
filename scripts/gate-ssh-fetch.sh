@@ -70,7 +70,63 @@ if [ -f compose.yaml ]; then
   secopt=$(printf '%s\n' "$block" | awk '/^    security_opt:$/ {on=1; next} on && /^      - / {print; next} on {exit}' | tr -d ' ' | tr '\n' ' ')
   [ "$secopt" = "-no-new-privileges:true " ] || bad "ssh-fetch security_opt is not exactly no-new-privileges:true: $secopt"
   envkeys=$(printf '%s\n' "$block" | awk '/^    environment:$/ {on=1; next} on && /^      [A-Z_]+:/ {sub(/:.*/, ""); print; next} on {exit}' | tr -d ' ' | tr '\n' ' ')
-  [ "$envkeys" = "FATHOM_SSH_FETCH_PORT " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT: $envkeys"
+  [ "$envkeys" = "FATHOM_SSH_FETCH_PORT FATHOM_SSH_FETCH_STORE_MAX_GIB " ] || bad "ssh-fetch environment is not exactly FATHOM_SSH_FETCH_PORT and FATHOM_SSH_FETCH_STORE_MAX_GIB: $envkeys"
+fi
+
+# THE check (review round 4): ask Compose what it would actually run, as JSON, and hold that to an allowlist.
+# Quoting, spacing, anchors, blank lines and merge keys cannot hide anything from Compose's own parse, and what is
+# not on the list fails. The text checks above stay as a second, cruder line. Needs `docker compose` and
+# python3; without them it is skipped with a note, except in CI (CI set), where that is a failure.
+if [ -f compose.yaml ]; then
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    json=$(FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid docker compose -f compose.yaml --profile ssh-fetch config --format json 2>/dev/null) \
+      || bad "docker compose could not read compose.yaml"
+    if [ -n "$json" ]; then
+      printf '%s' "$json" | python3 -I -c '
+import json, sys
+svc = json.load(sys.stdin).get("services", {}).get("ssh-fetch")
+if svc is None:
+    print("FAIL: Compose has no ssh-fetch service", file=sys.stderr); sys.exit(1)
+bad = []
+ALLOWED = {"build", "image", "profiles", "pull_policy", "restart", "network_mode", "cap_drop", "group_add",
+           "cap_add", "security_opt", "pids_limit", "mem_limit", "environment", "volumes", "logging",
+           "command", "entrypoint"}
+for k in svc:
+    if k not in ALLOWED:
+        bad.append("a key that is not on the allowlist: %s" % k)
+def want(key, value):
+    if svc.get(key) != value:
+        bad.append("%s is %r, not %r" % (key, svc.get(key), value))
+want("network_mode", "host")
+want("cap_drop", ["ALL"])
+want("cap_add", ["SETUID", "SETGID", "SYS_CHROOT", "KILL"])
+want("group_add", ["42", "65532"])
+want("security_opt", ["no-new-privileges:true"])
+want("profiles", ["ssh-fetch"])
+want("command", None)
+want("entrypoint", None)
+if sorted(svc.get("environment", {})) != ["FATHOM_SSH_FETCH_PORT", "FATHOM_SSH_FETCH_STORE_MAX_GIB"]:
+    bad.append("environment is %r" % sorted(svc.get("environment", {})))
+vols = sorted((v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")), tuple(sorted(k for k in v if k not in ("type", "source", "target", "read_only", "volume"))))
+              for v in svc.get("volumes", []))
+good = sorted([("volume", "firmware", "/srv/images", True, ()), ("volume", "ssh-hostkey", "/etc/ssh/hostkeys", False, ()),
+               ("volume", "ssh-info", "/run/fathom-info", False, ()), ("volume", "ssh-spool", "/spool", True, ())])
+if vols != good:
+    bad.append("volumes are %r, not the four it is cleared for" % (vols,))
+if any(set(v.get("volume", {})) for v in svc.get("volumes", [])):
+    bad.append("a volume has options")
+if set(svc.get("build", {})) - {"context", "dockerfile"}:
+    bad.append("build has keys beyond context and dockerfile")
+for m in bad:
+    print("FAIL: ssh-fetch (from `docker compose config`): " + m, file=sys.stderr)
+sys.exit(1 if bad else 0)
+' || fail=1
+    fi
+  elif [ -n "${CI:-}" ]; then
+    bad "CI needs docker compose and python3 for the ssh-fetch allowlist check"
+  else
+    echo "note: docker compose or python3 not found; the compose allowlist check was skipped (CI runs it)" >&2
+  fi
 fi
 
 # One FROM, and it is the Debian base: a second stage (an Alpine one, say) is not what is pinned above.

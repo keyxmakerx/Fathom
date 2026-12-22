@@ -36,6 +36,9 @@ use crate::keys;
 pub const GRANT_MAX_SECONDS: i64 = 4 * 3600;
 /// Live grants one window may hold at once: each is two accounts on a root helper.
 pub const MAX_LIVE_GRANTS_PER_WINDOW: i64 = 10;
+/// Live grants on the whole server, counted from the spool (the add-on's own list, for every organisation). The
+/// sidecar admits no more than this either, so a crowd can neither starve it nor have its helper fall behind.
+pub const MAX_LIVE_GRANTS: usize = 64;
 /// Password length, from [`PASSWORD_ALPHABET`]: about 116 bits.
 const PASSWORD_LENGTH: usize = 20;
 /// No 0 O 1 l I o: read aloud or typed from a screen at a switch's console.
@@ -334,21 +337,66 @@ pub fn remove_spool(dir: &Path, grant: &str) -> std::io::Result<()> {
     }
 }
 
-/// [`remove_spool`] for every grant in `ids`, failing on the first file that will not go. Called INSIDE the
-/// transaction that ends the grants, before its commit: a failure rolls the whole thing back, so the grant is
-/// still live and listed and Done, a replacement or a retire can be tried again (review round 3, item 6).
-pub fn remove_spool_strict(dir: &Path, ids: &[String]) -> Result<(), super::FirmwareError> {
-    for id in ids {
-        remove_spool(dir, id).map_err(|e| {
-            tracing::error!(
-                grant = %id,
-                error = %e,
-                "an SCP/SFTP grant's spool file could not be removed, so nothing was ended; try again"
-            );
-            super::FirmwareError::Storage(e)
-        })?;
+/// What ending some grants did to their spool files (review round 4, item 7). Ending is two-phase: INSIDE the
+/// transaction each `<id>.grant` is renamed to `<id>.ending` (the sidecar sees the grant go and ends it); after
+/// the commit the `.ending` files are unlinked; if the commit fails they are renamed back. A grant whose
+/// rename fails is `stuck`: it stays live and listed, nothing else is held up (Done still voids the https
+/// links), and it is retried whenever the list is read or End is pressed.
+#[derive(Default)]
+pub struct Ending {
+    pub renamed: Vec<String>,
+    pub stuck: Vec<String>,
+}
+
+impl Ending {
+    /// Phase one for `ids`.
+    pub fn begin(dir: &Path, ids: &[String]) -> Ending {
+        let mut out = Ending::default();
+        for id in ids {
+            let from = dir.join(format!("{id}.grant"));
+            let to = dir.join(format!("{id}.ending"));
+            let done = id.len() == 26
+                && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                && match std::fs::rename(&from, &to) {
+                    Ok(()) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(e) => {
+                        tracing::error!(grant = %id, error = %e,
+                            "an SCP/SFTP grant's spool file could not be taken away: it stays live and is retried");
+                        false
+                    }
+                };
+            if done {
+                out.renamed.push(id.clone());
+            } else {
+                out.stuck.push(id.clone());
+            }
+        }
+        out
     }
-    Ok(())
+
+    /// Phase two, after the commit: the files are already invisible to the sidecar, so a failure here only
+    /// leaves a stray `.ending` file, logged.
+    pub fn finish(&self, dir: &Path) {
+        for id in &self.renamed {
+            match std::fs::remove_file(dir.join(format!("{id}.ending"))) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tracing::warn!(grant = %id, error = %e, "a spool `.ending` file could not be removed");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The commit failed: put the files back, so the grants are live as the database says.
+    pub fn undo(&self, dir: &Path) {
+        for id in &self.renamed {
+            let _ = std::fs::rename(
+                dir.join(format!("{id}.ending")),
+                dir.join(format!("{id}.grant")),
+            );
+        }
+    }
 }
 
 /// [`remove_spool`] for every grant in `ids`, logging each failure at error level: a grant whose
@@ -521,6 +569,20 @@ pub(super) async fn grant_handler(
     if live >= MAX_LIVE_GRANTS_PER_WINDOW {
         return Err(FirmwareError::TooManyGrants);
     }
+    // And one at a time across the server, for the same reason, against the server-wide limit.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('firmware-ssh-grants:all', 0))",
+        &[],
+    )
+    .await?;
+    let held = std::fs::read_dir(&cfg.spool)
+        .map_err(FirmwareError::Storage)?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".grant"))
+        .count();
+    if held >= MAX_LIVE_GRANTS {
+        return Err(FirmwareError::SshFull);
+    }
 
     let grant_id = super::FirmwareImageId::new().to_string();
     let sftp_user = random_account()?;
@@ -630,6 +692,18 @@ pub(super) async fn grant_handler(
     Ok(json_response(Json::Obj(map)))
 }
 
+/// What the sidecar's helper wrote about a grant it could not make (`grant-<id>.status` in the info volume): a
+/// line `failed: <reason>` of printable ASCII, at most 200 characters. Anything else is ignored.
+fn helper_status(info: &Path, id: &str) -> Option<String> {
+    if id.len() != 26 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(info.join(format!("grant-{id}.status"))).ok()?;
+    let line = text.lines().next()?;
+    let why = line.strip_prefix("failed: ")?;
+    (why.len() <= 200 && why.bytes().all(|b| (0x20..0x7f).contains(&b))).then(|| why.to_string())
+}
+
 /// `GET /organisations/{organisation}/firmware/ssh-grants/{window}`: the grants still live in one
 /// window: who made each, for which image, from where, until when. Never a password or a hash.
 /// **Requires `steward`**, because it names accounts and addresses.
@@ -648,20 +722,46 @@ pub(super) async fn list_handler(
     let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
     let rows = tx
         .query(
-            "SELECT id, image_id, sftp_user, scp_user, allowed_sources::text[], \
-                    extract(epoch FROM expires_at)::bigint, extract(epoch FROM issued_at)::bigint \
-             FROM firmware_ssh_grants \
-             WHERE organisation_id = $1 AND window_id = $2 AND ended_at IS NULL AND expires_at > now() \
-             ORDER BY issued_at",
+            "SELECT g.id, g.image_id, g.sftp_user, g.scp_user, g.allowed_sources::text[], \
+                    extract(epoch FROM g.expires_at)::bigint, extract(epoch FROM g.issued_at)::bigint, \
+                    (w.closed_at IS NOT NULL) \
+             FROM firmware_ssh_grants g JOIN firmware_windows w ON w.id = g.window_id \
+             WHERE g.organisation_id = $1 AND g.window_id = $2 AND g.ended_at IS NULL AND g.expires_at > now() \
+             ORDER BY g.issued_at",
             &[&ctx.tenant().to_string(), &window],
         )
         .await?;
-    tx.commit().await?;
-    let grants = rows
+    // A grant of a window that has closed is only still live because its spool file would not go. Try again
+    // now; the ones that go are over, the ones that do not are shown as still ending.
+    let mut ending = Ending::default();
+    if let Some(cfg) = state.store.ssh_fetch() {
+        let closed: Vec<String> = rows
+            .iter()
+            .filter(|row| row.get::<_, bool>(7))
+            .map(|row| row.get(0))
+            .collect();
+        if !closed.is_empty() {
+            ending = Ending::begin(&cfg.spool, &closed);
+            if !ending.renamed.is_empty() {
+                tx.execute(
+                    "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = ANY($1)",
+                    &[&ending.renamed],
+                )
+                .await?;
+            }
+        }
+    }
+    let failed_by_helper = |id: &str| -> Option<String> {
+        let cfg = state.store.ssh_fetch()?;
+        helper_status(&cfg.info, id)
+    };
+    let grants: Vec<Json> = rows
         .iter()
+        .filter(|row| !ending.renamed.contains(&row.get::<_, String>(0)))
         .map(|row| {
+            let id: String = row.get(0);
             let mut map = BTreeMap::new();
-            map.insert("grant".to_string(), Json::Str(row.get(0)));
+            map.insert("grant".to_string(), Json::Str(id.clone()));
             map.insert("image".to_string(), Json::Str(row.get(1)));
             map.insert("sftp_user".to_string(), Json::Str(row.get(2)));
             map.insert("scp_user".to_string(), Json::Str(row.get(3)));
@@ -669,17 +769,26 @@ pub(super) async fn list_handler(
             map.insert("allowed_sources".to_string(), strings(&sources));
             map.insert("expires_at_unix".to_string(), Json::Int(row.get(5)));
             map.insert("issued_at_unix".to_string(), Json::Int(row.get(6)));
+            if row.get::<_, bool>(7) {
+                map.insert("ending".to_string(), Json::Bool(true));
+            }
+            if let Some(why) = failed_by_helper(&id) {
+                map.insert("failed".to_string(), Json::Str(why));
+            }
             Json::Obj(map)
         })
         .collect();
+    super::windows::commit_ending(tx, &state, &ending).await?;
     let mut map = BTreeMap::new();
     map.insert("grants".to_string(), Json::Arr(grants));
     Ok(json_response(Json::Obj(map)))
 }
 
 /// `POST /organisations/{organisation}/firmware/ssh-grants/{grant}/end`: end one grant now. **Requires
-/// `steward`.** The row says so, the act is sealed (`firmware_ssh_grant_ended`), and the spool file goes
-/// after the commit, which is what makes the sidecar close the accounts and their sessions.
+/// `steward`.** The row says so, the act is sealed (`firmware_ssh_grant_ended`), and the spool file is renamed
+/// away inside the transaction (a file that will not go fails the call and changes nothing, so End can be pressed
+/// again); it is unlinked after the commit. What makes the sidecar close the accounts and their sessions is the
+/// file going from `<id>.grant`.
 pub(super) async fn end_handler(
     State(state): State<FirmwareState>,
     PathExtractor((organisation, grant)): PathExtractor<(String, String)>,
@@ -705,6 +814,7 @@ pub(super) async fn end_handler(
             &[&grant, &ctx.tenant().to_string()],
         )
         .await?;
+    let mut ending = Ending::default();
     let ended = match row {
         None => false,
         Some(row) => {
@@ -739,16 +849,18 @@ pub(super) async fn end_handler(
             )
             .await?;
             // Inside the transaction, on purpose: a file that will not go makes this call fail and roll
-            // back, so the grant stays live AND listed and End can be pressed again (review round 2, G).
-            // If the commit then fails the file is already gone, which is the safe way round.
-            remove_spool(&cfg.spool, &grant).map_err(|e| {
-                tracing::error!(grant = %grant, error = %e, "an SCP/SFTP grant's spool file could not be removed; it is still live");
-                FirmwareError::Storage(e)
-            })?;
+            // back, so the grant stays live AND listed and End can be pressed again.
+            let part = Ending::begin(&cfg.spool, std::slice::from_ref(&grant));
+            if !part.stuck.is_empty() {
+                return Err(FirmwareError::Storage(std::io::Error::other(
+                    "the grant's spool file could not be taken away",
+                )));
+            }
+            ending = part;
             true
         }
     };
-    tx.commit().await?;
+    super::windows::commit_ending(tx, &state, &ending).await?;
     if ended {
         tracing::info!(grant = %grant, "firmware SCP/SFTP grant ended by a steward");
     }

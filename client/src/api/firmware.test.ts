@@ -300,9 +300,20 @@ describe('SCP/SFTP access (the opt-in add-on)', () => {
 });
 
 describe('SCP/SFTP grants in use (Steward)', () => {
+  it('reads a grant that is still ending and one the helper could not make, and Done\'s count', async () => {
+    const base = { image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 };
+    signed.mockResolvedValue(bytes({ grants: [{ ...base, grant: 'G1', ending: true }, { ...base, grant: 'G2', failed: 'image could not be copied' }, { ...base, grant: 'G3', failed: 42 }] }));
+    const got = await listSshGrants('org', 'W1');
+    expect(got.map((g) => [g.grant, g.ending, g.failed])).toEqual([['G1', true, null], ['G2', false, 'image could not be copied'], ['G3', false, null]]);
+    signed.mockResolvedValue(bytes({ closed: true, urls_voided: 2, ssh_still_ending: 1 }));
+    expect(await closeFirmwareWindow('org', 'D1', 'P1')).toEqual({ closed: true, urlsVoided: 2, sshStillEnding: 1 });
+    signed.mockResolvedValue(bytes({ closed: true, urls_voided: 0 }));
+    expect((await closeFirmwareWindow('org', 'D1', 'P1')).sshStillEnding).toBe(0);
+  });
+
   it('reads the live ones without any secret, and ends one', async () => {
     signed.mockResolvedValue(bytes({ grants: [{ grant: 'G1', image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 }] }));
-    expect(await listSshGrants('org', 'W1')).toEqual([{ grant: 'G1', image: 'I1', sftpUser: 'wa', scpUser: 'wb', allowedSources: ['10.0.0.5/32'], expiresAtUnix: 9, issuedAtUnix: 3 }]);
+    expect(await listSshGrants('org', 'W1')).toEqual([{ grant: 'G1', image: 'I1', sftpUser: 'wa', scpUser: 'wb', allowedSources: ['10.0.0.5/32'], expiresAtUnix: 9, issuedAtUnix: 3, ending: false, failed: null }]);
     expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-grants/W1');
     signed.mockResolvedValue(bytes({ ended: true }));
     expect(await endSshGrant('org', 'G1')).toEqual({ ended: true });
@@ -321,7 +332,7 @@ describe('firmware windows', () => {
   });
   it('closes it and counts the links that stopped working', async () => {
     signed.mockResolvedValue(bytes({ closed: true, urls_voided: 2 }));
-    expect(await closeFirmwareWindow('org', 'D1', 'p')).toEqual({ closed: true, urlsVoided: 2 });
+    expect(await closeFirmwareWindow('org', 'D1', 'p')).toEqual({ closed: true, urlsVoided: 2, sshStillEnding: 0 });
     expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/windows/close', expect.anything());
   });
   it('lists the windows open in a design', async () => {

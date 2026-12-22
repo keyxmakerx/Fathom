@@ -55,5 +55,13 @@ run_case "the firmware volume made writable" fail compose.yaml 's#^      - firmw
 run_case "security_opt unconfined added" fail compose.yaml 's#^      - no-new-privileges:true\n    pids_limit: 256#&#;/^  ssh-fetch:$/,/^    pids_limit/ s#^      - no-new-privileges:true#      - no-new-privileges:true\n      - seccomp:unconfined#'
 run_case "no-new-privileges dropped" fail compose.yaml '/^  ssh-fetch:$/,/^    pids_limit/ s#no-new-privileges:true#label=disable#'
 run_case "an extra environment variable" fail compose.yaml 's#^      FATHOM_SSH_FETCH_PORT: \(.*\)#      FATHOM_SSH_FETCH_PORT: \1\n      FATHOM_X: 1#'
+# The reviewer's bypasses of a text check (round 4): the Compose parse sees through every one of them.
+run_case "privileged quoted as JSON" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    "privileged": true/'
+run_case "privileged with a space before the colon" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    privileged : true/'
+run_case "privileged through a merge key" fail compose.yaml '/^  ssh-fetch:$/,/^    cap_drop/ s/^    cap_drop: \[ALL\]/    cap_drop: [ALL]\n    <<: {privileged: true}/'
+run_case "a host mount after a blank line" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - firmware:/srv/images:ro\n\n      - /:/host#'
+run_case "seccomp unconfined after a blank line" fail compose.yaml '/^  ssh-fetch:$/,/^    pids_limit/ s#^      - no-new-privileges:true#      - no-new-privileges:true\n\n      - seccomp:unconfined#'
+run_case "an extra environment variable after a comment" fail compose.yaml 's#^      FATHOM_SSH_FETCH_STORE_MAX_GIB: \(.*\)#      FATHOM_SSH_FETCH_STORE_MAX_GIB: \1\n      \# x\n      X1: 1#'
+run_case "a long-form volume bind of the host" fail compose.yaml 's#^      - firmware:/srv/images:ro#      - firmware:/srv/images:ro\n      - {type: bind, source: /, target: /host}#'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"

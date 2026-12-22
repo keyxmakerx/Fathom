@@ -187,7 +187,7 @@ async fn close_window(
     plan: &str,
     window: &str,
     reason: &str,
-    ended_grants: &mut Vec<String>,
+    ending: &mut super::ssh::Ending,
 ) -> Result<Option<i64>, FirmwareError> {
     // Acted on what the row holds now, under the lock: a window someone else just closed is
     // not closed twice, and its closer is not overwritten.
@@ -236,18 +236,60 @@ async fn close_window(
         &[&window, &ctx.actor().to_string(), &appended.seq],
     )
     .await?;
-    // The window's SCP/SFTP grants end with it: the rows say so and, after this transaction, the spool
-    // files go (the sidecar ends the accounts and kills their sessions). A file that cannot be removed
-    // is logged at error level, and the grant's own `expires` still ends it.
-    let ended = tx
+    // The window's SCP/SFTP grants end with it: each one's spool file is renamed away here (the sidecar then ends
+    // the accounts and kills their sessions) and only the grants that went are marked ended. A file that will
+    // not go leaves that grant live and listed ("still ending") and holds nothing else up: the https links are
+    // voided above whatever happens here.
+    let live: Vec<String> = tx
         .query(
-            "UPDATE firmware_ssh_grants SET ended_at = now() \
-             WHERE window_id = $1 AND ended_at IS NULL RETURNING id",
+            "SELECT id FROM firmware_ssh_grants WHERE window_id = $1 AND ended_at IS NULL FOR UPDATE",
             &[&window],
         )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let part = match state.store.ssh_fetch() {
+        Some(cfg) => super::ssh::Ending::begin(&cfg.spool, &live),
+        None => super::ssh::Ending {
+            renamed: live,
+            stuck: Vec::new(),
+        },
+    };
+    if !part.renamed.is_empty() {
+        tx.execute(
+            "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = ANY($1)",
+            &[&part.renamed],
+        )
         .await?;
-    ended_grants.extend(ended.iter().map(|row| row.get::<_, String>(0)));
+    }
+    ending.renamed.extend(part.renamed);
+    ending.stuck.extend(part.stuck);
     Ok(Some(voided))
+}
+
+/// Commit, and keep the spool files in step with the outcome: the renamed `.ending` files are unlinked after a
+/// commit and put back after a failed one.
+pub(super) async fn commit_ending(
+    tx: deadpool_postgres::Transaction<'_>,
+    state: &FirmwareState,
+    ending: &super::ssh::Ending,
+) -> Result<(), FirmwareError> {
+    let spool = state.store.ssh_fetch().map(|c| c.spool.clone());
+    match tx.commit().await {
+        Ok(()) => {
+            if let Some(dir) = spool {
+                ending.finish(&dir);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(dir) = spool {
+                ending.undo(&dir);
+            }
+            Err(e.into())
+        }
+    }
 }
 
 /// `POST /organisations/{organisation}/firmware/windows`: open the window for a plan.
@@ -272,7 +314,7 @@ pub(super) async fn open_handler(
     };
     let ctx = authorise_on_plan(&tx, &state, &session, tenant, &design, needed).await?;
     lock_plan(&tx, &ctx.tenant().to_string(), &design, &plan).await?;
-    let mut ended: Vec<String> = Vec::new();
+    let mut ending = super::ssh::Ending::default();
 
     let earlier: Option<String> = tx
         .query_opt(
@@ -285,7 +327,14 @@ pub(super) async fn open_handler(
         .map(|r| r.get(0));
     if let Some(earlier) = earlier {
         close_window(
-            &tx, &state, &ctx, &design, &plan, &earlier, "replaced", &mut ended,
+            &tx,
+            &state,
+            &ctx,
+            &design,
+            &plan,
+            &earlier,
+            "replaced",
+            &mut ending,
         )
         .await?;
     }
@@ -326,10 +375,7 @@ pub(super) async fn open_handler(
         ],
     )
     .await?;
-    if let Some(cfg) = state.store.ssh_fetch() {
-        super::ssh::remove_spool_strict(&cfg.spool, &ended)?;
-    }
-    tx.commit().await?;
+    commit_ending(tx, &state, &ending).await?;
     tracing::info!(plan = %plan, window = %window, "firmware window opened");
 
     let mut map = BTreeMap::new();
@@ -367,12 +413,19 @@ pub(super) async fn close_handler(
         )
         .await?
         .map(|r| r.get(0));
-    let mut ended: Vec<String> = Vec::new();
+    let mut ending = super::ssh::Ending::default();
     let mut map = BTreeMap::new();
     match open {
         Some(window) => {
             match close_window(
-                &tx, &state, &ctx, &design, &plan, &window, "done", &mut ended,
+                &tx,
+                &state,
+                &ctx,
+                &design,
+                &plan,
+                &window,
+                "done",
+                &mut ending,
             )
             .await?
             {
@@ -392,10 +445,11 @@ pub(super) async fn close_handler(
             map.insert("urls_voided".to_string(), Json::Int(0));
         }
     }
-    if let Some(cfg) = state.store.ssh_fetch() {
-        super::ssh::remove_spool_strict(&cfg.spool, &ended)?;
-    }
-    tx.commit().await?;
+    map.insert(
+        "ssh_still_ending".to_string(),
+        Json::Int(ending.stuck.len() as i64),
+    );
+    commit_ending(tx, &state, &ending).await?;
     Ok(json_response(Json::Obj(map)))
 }
 

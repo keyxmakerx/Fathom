@@ -411,9 +411,13 @@ export async function openFirmwareWindow(organisationId: string, designId: strin
 }
 
 /** Closes the plan's window, which spends the links it gave out that were not used: what Done does. */
-export async function closeFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<{ closed: boolean; urlsVoided: number }> {
+export async function closeFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<{ closed: boolean; urlsVoided: number; sshStillEnding: number }> {
   const o = obj(json(await signedFetch('POST', `${windowsPath(organisationId)}/close`, canonicalBody({ design: designId, plan: planId })), 'the window'), 'the window');
-  return { closed: o.closed === true, urlsVoided: typeof o.urls_voided === 'number' ? o.urls_voided : 0 };
+  return {
+    closed: o.closed === true,
+    urlsVoided: typeof o.urls_voided === 'number' ? o.urls_voided : 0,
+    sshStillEnding: typeof o.ssh_still_ending === 'number' ? o.ssh_still_ending : 0,
+  };
 }
 
 /** The windows open now in a design. */
@@ -512,6 +516,10 @@ export interface SshLiveGrant {
   allowedSources: string[];
   expiresAtUnix: number;
   issuedAtUnix: number;
+  /** The window is over and the grant is still live only because its file would not go: it is being retried. */
+  ending: boolean;
+  /** Why the sidecar could not make this grant (a short fixed reason), when it could not: it is not live. */
+  failed: string | null;
 }
 
 /** The grants still live in one firmware window (Steward). */
@@ -529,6 +537,8 @@ export async function listSshGrants(organisationId: string, window: string): Pro
       allowedSources: strings(g.allowed_sources),
       expiresAtUnix: numField(g, 'expires_at_unix', 'an SCP/SFTP grant'),
       issuedAtUnix: numField(g, 'issued_at_unix', 'an SCP/SFTP grant'),
+      ending: g.ending === true,
+      failed: typeof g.failed === 'string' && g.failed.length > 0 ? g.failed.slice(0, 200) : null,
     };
   });
 }

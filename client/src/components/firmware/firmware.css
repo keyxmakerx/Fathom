@@ -950,3 +950,12 @@ select.fw-input {
 .fw-spare-table {
   margin-top: var(--s5);
 }
+
+/* A grant that is still ending (its file would not go) or that the sidecar could not make. */
+.fw-ssh__state {
+  font-size: 0.85em;
+  color: var(--text-muted, inherit);
+}
+.fw-ssh__state--failed {
+  color: var(--danger, inherit);
+}
