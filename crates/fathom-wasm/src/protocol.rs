@@ -280,6 +280,10 @@ pub const FACE_GUARD: u8 = 48;
 /// `OP_BARCODE`'s one row: the format, in the Barcode Detection API's words (`code_128`,
 /// `code_39`, `ean_13`, `upc_a`) · the text read, printable ASCII.
 pub const FACE_BARCODE: u8 = 49;
+/// `OP_PASTE_INTO` into an HA pair that already holds a unit (#444 P2), one per object the
+/// paste's root holds: `<agrees | differs | own | only> <kind> <name> <the pair's node id, empty
+/// for only>`. Names as the gated text gave them; never a value.
+pub const FACE_JOIN: u8 = 50;
 
 // --- the shape reply (`49` §19 phase 0, item 3) ---
 
@@ -1204,6 +1208,8 @@ pub struct PasteReply<'a> {
     pub lines: &'a [[String; 7]],
     /// [`FACE_DROP`] rows, one per destroyed value.
     pub drops: &'a [[String; 5]],
+    /// [`FACE_JOIN`] rows, only for a unit joining its HA pair (#444 P2).
+    pub join: &'a [[String; 4]],
 }
 
 /// The diagram, as face rows. Numbers travel as decimal strings, as in every face
@@ -1690,6 +1696,11 @@ pub fn encode_paste_reply(reply: &PasteReply<'_>) -> Vec<u8> {
         let rec = face_slots(&mut blob, FACE_DROP, 5, &slots);
         write_face_record(&mut records, &rec);
     }
+    for row in reply.join {
+        let slots: [&str; 4] = std::array::from_fn(|i| row[i].as_str());
+        let rec = face_slots(&mut blob, FACE_JOIN, 4, &slots);
+        write_face_record(&mut records, &rec);
+    }
 
     face_reply(
         records,
@@ -1697,7 +1708,8 @@ pub fn encode_paste_reply(reply: &PasteReply<'_>) -> Vec<u8> {
             + reply.unresolved.len()
             + extra
             + reply.lines.len()
-            + reply.drops.len(),
+            + reply.drops.len()
+            + reply.join.len(),
         blob,
     )
 }

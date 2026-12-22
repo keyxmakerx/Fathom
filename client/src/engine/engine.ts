@@ -98,6 +98,15 @@ export interface DropRow {
   detectors: string;
 }
 
+/** `FACE_JOIN` (#444): how one object of a second unit's paste stands against its HA pair. Names
+ * only, as the gated text gave them; never a value. `node` is the pair's node, empty for `only`. */
+export interface JoinRow {
+  outcome: 'agrees' | 'differs' | 'own' | 'only';
+  kind: string;
+  name: string;
+  node: string;
+}
+
 export interface PasteResult {
   summary: PasteSummary;
   residue: ResidueRow[];
@@ -114,6 +123,8 @@ export interface PasteResult {
   lines: PasteLineRow[];
   /** `FACE_DROP` rows, one per destroyed value. */
   drops: DropRow[];
+  /** `FACE_JOIN` rows: present only when the paste joined an HA pair as its next unit. */
+  join: JoinRow[];
 }
 
 // --- OP_TRACE (opcode 35), ADR-0061 item 9 ---------------------------------
@@ -516,6 +527,7 @@ function readPasteReply(rows: FaceRow[]): PasteResult {
   const unresolved: UnresolvedRow[] = [];
   const lines: PasteLineRow[] = [];
   const drops: DropRow[] = [];
+  const join: JoinRow[] = [];
   let capture = '';
   let shape = '';
 
@@ -561,12 +573,20 @@ function readPasteReply(rows: FaceRow[]): PasteResult {
           detectors: row.strings[4],
         });
         break;
+      case FACES.FACE_JOIN: {
+        const outcome = row.strings[0];
+        if (outcome !== 'agrees' && outcome !== 'differs' && outcome !== 'own' && outcome !== 'only') {
+          throw new Error(`OP_PASTE reply: a join row's outcome is ${JSON.stringify(outcome)}`);
+        }
+        join.push({ outcome, kind: row.strings[1], name: row.strings[2], node: row.strings[3] });
+        break;
+      }
       default:
         throw new Error(`OP_PASTE reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
     }
   }
 
-  return { summary, residue, unresolved, capture, shape, lines, drops };
+  return { summary, residue, unresolved, capture, shape, lines, drops, join };
 }
 
 // --- OP_CHECKS (32) and OP_CHECK_GESTURE (33), ADR-0061 §5 -----------------

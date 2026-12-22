@@ -16396,3 +16396,94 @@ async fn a_range_login_is_refused_where_the_address_is_drawn_out_of_the_persons_
     let allowed = text(post(addr, &both, &read, ask.as_bytes()).await);
     assert_eq!(allowed, as_range);
 }
+
+// ---------------------------------------------------------------------------
+// #444 P2: a BIG-IP HA pair's second unit, joined in the browser, reaches the server as any
+// change does: only someone with Draw on the design may save it.
+// ---------------------------------------------------------------------------
+
+/// Two BIG-IP units of one sync-failover group, pasted into one device as the browser does
+/// (`OP_PASTE_INTO`, then the unit join), written as the `fathom-plain` payload a save carries.
+fn a_joined_pair_payload() -> Vec<u8> {
+    let dict = fathom_ingest::dict::Dictionary::load_platform(&repo_root(), "bigip")
+        .expect("the bigip dictionary loads");
+    let unit = |host: &str, own: &str| {
+        format!(
+            "sys global-settings {{\n    hostname {host}\n}}\ncm device-group /Common/lb-pair1 {{\n    type sync-failover\n}}\nnet vlan /Common/internal {{\n    tag 20\n}}\nnet self /Common/self_{own} {{\n    address 10.20.0.{own}/24\n    vlan internal\n}}\n"
+        )
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(9_000)), "placed")
+        .expect("open batch");
+    let device = g
+        .insert_node(
+            NodeKind::Device,
+            Ulid(9_001),
+            ProvenanceRecord {
+                id: ProvenanceId(Ulid(9_002)),
+                origin: Origin::Hand,
+                asserted_at: Timestamp(0),
+                asserted_by: Actor::User(UserId(Ulid(9_003))),
+                confidence: Confidence::Asserted,
+                supersedes: None,
+            },
+        )
+        .expect("a placed device");
+    g.end_batch().expect("close batch");
+    for (i, (host, own)) in [("bigip-a.example.net", "11"), ("bigip-b.example.net", "12")]
+        .into_iter()
+        .enumerate()
+    {
+        let ingest = fathom_ingest::bigip::ingest_bigip(unit(host, own).as_bytes(), &dict)
+            .expect("within the caps");
+        let n = 10_000 * (i as u128 + 1);
+        let manifest = fathom_weld::Manifest {
+            at: Timestamp(1_786_147_200_000 + i as u64),
+            entropy: n,
+            actor: Actor::User(UserId::LOCAL),
+            batch: BatchId(Ulid((1_786_147_200_000u128 + i as u128) << 80 | n)),
+            label: "paste into",
+            platform: scalar::PlatformId("bigip".to_owned()),
+        };
+        if i == 0 {
+            fathom_weld::apply_into_device(&mut g, &ingest, &manifest, device)
+                .expect("the first unit");
+        } else {
+            fathom_weld::apply_as_unit(&mut g, &ingest, &manifest, device)
+                .expect("the second unit joins");
+        }
+    }
+    assert_eq!(
+        g.nodes_of_kind(NodeKind::Chassis).count(),
+        2,
+        "a chassis per unit"
+    );
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+#[tokio::test]
+async fn a_joined_ha_pair_is_saved_only_by_someone_with_draw() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_joined_pair_payload());
+    let path = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let (status, refused) = call(addr, &reader, "POST", &path, &body).await;
+    assert_eq!(
+        status,
+        "403",
+        "Read may not save a join: {}",
+        String::from_utf8_lossy(&refused)
+    );
+    let (status, saved) = call(addr, &drawer, "POST", &path, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&saved));
+}

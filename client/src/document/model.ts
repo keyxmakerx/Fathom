@@ -891,12 +891,15 @@ export function readDeviceFields(node: GraphNode): DeviceFields {
 export interface ChassisFields {
   model?: string;
   serial?: string;
+  /** #444: a unit of an HA pair names its own chassis. */
+  hostname?: string;
 }
 
 export function readChassisFields(node: GraphNode): ChassisFields {
   return {
     model: asString(fieldValue(node.fields, 'Chassis.model')),
     serial: asString(fieldValue(node.fields, 'Chassis.serial')),
+    hostname: asString(fieldValue(node.fields, 'Chassis.hostname')),
   };
 }
 

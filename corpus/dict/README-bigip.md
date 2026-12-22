@@ -124,6 +124,9 @@ What the reader loses by this, against the seventh round:
   release builds, 2026-12-22): a pool member list of 249,000 words just under the statement cap
   takes about 18 s, and the same list nested in further blocks about 79 s and 679 MB, against
   about 6 s for a real-shaped paste of 240,000 lines. That cost predates #540; #551 tracks it.
+  One self IP of 240,000 `traffic-group` lines, each naming a group the paste never defines, took
+  435 s in #540's final check, because each line was compared with every earlier one; it is
+  compared with the same group alone now, and takes about 11 s (2026-12-22).
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still

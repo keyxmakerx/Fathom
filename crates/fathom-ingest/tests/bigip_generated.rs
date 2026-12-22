@@ -3,7 +3,8 @@
 //! credential key the BIG-IP reader knows, in the place tmsh prints it. Whatever surrounds it,
 //! no piece of the secret may survive the gate. Its seventh round widened the shapes (one-line
 //! objects whose quotes run over lines, terminal wraps, CRLF, tabs, `\"`, comments, typed
-//! `create`, deeper nesting) and the keys. 10,000 fixed cases run in CI, then 10,000 from a seed
+//! `create`, deeper nesting) and the keys. The seeds that once found a leak and 10,000 fixed
+//! cases run in CI, then 10,000 from a seed
 //! drawn per run and printed; set `FATHOM_BIGIP_CASES` to run more, and `FATHOM_BIGIP_SEED` to
 //! replay one.
 //!
@@ -531,6 +532,14 @@ fn kept(stored: &str, s: &str) -> bool {
         .any(|p| joined.contains(p))
 }
 
+/// Seeds that once kept a secret, run first on every run. A change to the generator changes what
+/// a seed draws, so each also has a written case in `tests/bigip.rs`.
+const REGRESSIONS: &[u64] = &[
+    // Main at b2b5e592: a repeated `net self` block's second `traffic-group` kept the password
+    // (`a_repeated_self_block_keeps_no_second_traffic_group` in tests/bigip.rs).
+    1_797_971_350_735_088_162,
+];
+
 /// Runs the cases from `seeds` and returns what any kept, at most five.
 fn run(dict: &Dictionary, seeds: impl Iterator<Item = u64>) -> Vec<String> {
     let mut leaks = Vec::new();
@@ -571,7 +580,7 @@ fn a_planted_secret_never_survives_a_generated_paste() {
     }
     // The fixed seeds, the same on every run, then as many again from a seed this run draws,
     // printed so that a failure can be replayed with FATHOM_BIGIP_SEED.
-    let mut leaks = run(&dict, 1..=cases);
+    let mut leaks = run(&dict, REGRESSIONS.iter().copied().chain(1..=cases));
     let base = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64)

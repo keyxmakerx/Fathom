@@ -399,7 +399,8 @@ function deviceInfo(doc: Document, chassisId: string): { deviceId: string; hostn
   const ch = chassisNode ? readChassisFields(chassisNode) : undefined;
   return {
     deviceId: has?.from ?? '',
-    hostname: dev?.hostname ?? '',
+    // A unit of an HA pair (#444) carries its own hostname; one chassis goes by its device's.
+    hostname: ch?.hostname || (dev?.hostname ?? ''),
     role: str('Device.role'),
     mgmt: str('Device.management_address'),
     serial: ch?.serial ?? '',

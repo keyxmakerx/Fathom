@@ -367,8 +367,10 @@ function unplacedDeviceRows(doc: Document): DeviceRow[] {
 
     const hasChassis = edgesIn(doc, node.id, 'HasChassis')[0];
     const deviceNode = hasChassis ? findNode(doc, hasChassis.from) : undefined;
-    const hostname = deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '';
-    const model = readChassisFields(node).model ?? '';
+    const chassisFields = readChassisFields(node);
+    // A unit of an HA pair (#444) carries its own hostname; one chassis goes by its device's.
+    const hostname = chassisFields.hostname || (deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '');
+    const model = chassisFields.model ?? '';
     const portIds = edgesOut(doc, node.id, 'HasPort').map((e) => e.to);
     const cabledCount = portIds.filter((portId) => edgesIn(doc, portId, 'Terminates').length > 0).length;
 
