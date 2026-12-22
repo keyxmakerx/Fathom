@@ -316,6 +316,31 @@ try {
     await all.page.mouse.move(all.pane.x + all.pane.width - 4, all.pane.y + all.pane.height - 4);
     return Math.abs(got.x - v.x) < 1 && Math.abs(got.y - v.y) < 1 && Math.abs(Math.log(got.zoom / v.zoom)) < 1e-3 ? null : { want: v, got };
   };
+  /** What `seen` reports once it has reported the same twice in a row, 500 ms apart (at most 20 s: then the last,
+   * and it says so). A page that is still drawing, or redrawing after its last move, is not yet a picture. */
+  const stableSeen = async (pg, everything) => {
+    let last = await seen(pg, everything);
+    for (let i = 0; i < 40; i += 1) {
+      await pg.waitForTimeout(500);
+      const now = await seen(pg, everything);
+      if (JSON.stringify([[...now.cables].sort(), [...now.tags].sort()]) === JSON.stringify([[...last.cables].sort(), [...last.tags].sort()])) return now;
+      last = now;
+    }
+    console.log('    a page was still changing after 20 s');
+    return last;
+  };
+  /** Resolves once the camera reads the same on three reads in a row, 250 ms apart (at most 20 s: then it says so). */
+  const cameraStill = async (c) => {
+    let last = '';
+    let same = 0;
+    for (let i = 0; i < 80 && same < 3; i += 1) {
+      const now = JSON.stringify(await c.viewport());
+      same = now === last ? same + 1 : 0;
+      last = now;
+      await c.page.waitForTimeout(250);
+    }
+    if (same < 3) console.log(`    the camera was still moving after 20 s: ${last}`);
+  };
   await goTo(cam, 'LON1-B18', 0.78);
   await all.fit();
   await all.bringToCentre(racks['LON1-B18']);
@@ -330,11 +355,17 @@ try {
         await c.page.mouse.move(c.pane.x + c.pane.width - 4, c.pane.y + c.pane.height - 4);
       }
     }
+    // A pan is mouse events the browser works through in its own time, and a loaded runner is slow at it: the
+    // camera can still be moving a second or two after the drive let go (seen under load, 2026-12-21: 80 px
+    // further on between two reads, and the stop 6 of the 20 December run compared two different pictures).
+    // So wait for both cameras to stop, bring them together, wait for that to stop too, and only then draw
+    // breath for the stubs and tags to follow. The comparison itself is unchanged.
+    await Promise.all([cameraStill(all), cameraStill(cam)]);
     const apart = await sameCamera();
     if (apart != null) console.log(`    stop ${n + 1}: the cameras stayed apart: ${JSON.stringify(apart)}`);
+    await Promise.all([cameraStill(all), cameraStill(cam)]);
     await Promise.all([all.page.waitForTimeout(1500), cam.page.waitForTimeout(1500)]);
-    const want = await seen(all.page, true);
-    const have = await seen(cam.page, false);
+    const [want, have] = await Promise.all([stableSeen(all.page, true), stableSeen(cam.page, false)]);
     const missing = want.cables.filter((c) => !have.cables.includes(c));
     const left = [...have.tags];
     const tagsMissing = want.tags.filter((t) => {
