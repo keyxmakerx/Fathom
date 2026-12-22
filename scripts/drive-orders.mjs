@@ -347,6 +347,17 @@ async function runProof(browser, ctxA, seed) {
   check('N1. the job Ann holds shows the AI note, marked as one and from its connection', /AI note · from Claude/i.test(aiNoteText) && /ship-to address/.test(aiNoteText), aiNoteText);
   check('N1. it says it changes nothing', /changes nothing on this order/.test(aiNoteText));
   await shot('n1-ai-note-on-a-job');
+  // The same note in the dark theme and at phone width, on the same page.
+  const wide = A.viewportSize();
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await A.waitForTimeout(300);
+  await shot('n1-ai-note-dark');
+  await A.setViewportSize({ width: 390, height: 844 });
+  await A.waitForTimeout(500);
+  check('N1. the AI note stays visible at phone width', await aiNote.isVisible());
+  await shot('n1-ai-note-phone');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.setViewportSize(wide);
   await aiNote.getByRole('button', { name: 'Dismiss' }).click();
   await A.waitForFunction(() => document.querySelectorAll('.order-job__ai').length === 0, null, { timeout: 15000 });
   await shot('n2-ai-note-dismissed');
