@@ -1887,12 +1887,30 @@ impl SessionStore {
         let claimed = claimed_address_key(&grants::site_chain_key(&tx, &self.ring).await?, address);
         let key = format!("reset:{}", hex(&claimed));
         let count = self.count_attempt(&tx, "account", &key).await?.unwrap_or(0);
+        // A third of a sign-in's budget (3 at the default 10): each one mails a real person.
+        let mut within = count <= (self.limits.max_per_account / 3).max(1);
+        if within {
+            // And the whole of that budget in a UTC day (10), or 3 every 15 minutes is 288 mails
+            // a day to one person. A stranger who spends it leaves the person with the newest of
+            // those links, which works for its 24 hours.
+            // The row is filed under the END of its day, so the sweep, which deletes rows older
+            // than the current window, leaves it until the day is over.
+            let day = Duration::from_secs(24 * 60 * 60);
+            let today = self
+                .count_in_window(
+                    &tx,
+                    "account",
+                    &format!("reset-day:{}", hex(&claimed)),
+                    window_start(day) + day,
+                )
+                .await?
+                .unwrap_or(0);
+            within = today <= self.limits.max_per_account.max(1);
+        }
 
         leave_session_custody(&tx).await?;
         tx.commit().await?;
 
-        // A third of a sign-in's budget (3 at the default 10): each one mails a real person.
-        let within = count <= (self.limits.max_per_account / 3).max(1);
         if !within {
             // The log line says a bucket closed and names no address: the keyed
             // hash is not a name to anybody holding the log either.
@@ -3177,6 +3195,23 @@ impl SessionStore {
         bucket_kind: &str,
         bucket_key: &str,
     ) -> Result<Option<i32>, SessionError> {
+        self.count_in_window(
+            tx,
+            bucket_kind,
+            bucket_key,
+            window_start(self.limits.window),
+        )
+        .await
+    }
+
+    /// As [`Self::count_attempt`], for the window filed under `window`.
+    async fn count_in_window(
+        &self,
+        tx: &Transaction<'_>,
+        bucket_kind: &str,
+        bucket_key: &str,
+        window: std::time::SystemTime,
+    ) -> Result<Option<i32>, SessionError> {
         let key = self::bucket_key(bucket_key);
         if key.is_empty() {
             return Ok(None);
@@ -3192,7 +3227,7 @@ impl SessionStore {
                  ON CONFLICT (bucket_kind, bucket_key, window_start) \
                  DO UPDATE SET attempts = sign_in_attempts.attempts + 1 \
                  RETURNING attempts",
-                &[&bucket_kind, &key, &window_start(self.limits.window)],
+                &[&bucket_kind, &key, &window],
             )
             .await?;
         Ok(Some(row.get(0)))

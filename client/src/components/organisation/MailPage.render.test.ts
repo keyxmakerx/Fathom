@@ -18,6 +18,7 @@ const mail = (over: Partial<SentMail>): SentMail => ({
   kind: 'invitation',
   state: 'sent',
   to: 'sam@example.org',
+  toName: null,
   what: 'Invitation for Sam Lee',
   attempts: 1,
   createdAtUnix: T,
@@ -62,6 +63,15 @@ describe('Steward › Mail', () => {
     expect(out).toContain('data-state="failed"');
   });
 
+  it('says only that a notice address is set when the mail went to one', () => {
+    const data = { ...ready, mail: [mail({ kind: 'notice', to: null, toName: 'Sam Lee', what: 'Assigned: W-12', lastReply: '250 2.0.0' })] };
+    const out = renderToStaticMarkup(createElement(MailView, { data, onRefresh: noop, busy: false }));
+    expect(out).toContain('Sam Lee, a notice address is set');
+    const gone = { ...ready, mail: [mail({ to: null })] };
+    expect(renderToStaticMarkup(createElement(MailView, { data: gone, onRefresh: noop, busy: false }))).toContain('A notice address is set');
+    expect(out).toContain('250 2.0.0');
+  });
+
   it('names the notices each person chooses, and the titles switch says what a notice reads like', () => {
     const on = renderToStaticMarkup(createElement(MailView, { data: ready, onRefresh: noop, busy: false, onTitles: noop }));
     expect(on).toContain('Work and order notices');
@@ -92,7 +102,7 @@ describe('Steward › Mail', () => {
           from_address: null,
           problem: 'x',
           titles: false,
-          mail: [{ id: 'mail_1', kind: 'reset', state: 'queued', to: 'a@b.c', what: 'Password reset', attempts: 0, created_at_unix: T, next_attempt_at_unix: T, finished_at_unix: null, last_reply: null }],
+          mail: [{ id: 'mail_1', kind: 'reset', state: 'queued', to: 'a@b.c', to_name: null, what: 'Password reset', attempts: 0, created_at_unix: T, next_attempt_at_unix: T, finished_at_unix: null, last_reply: null }],
         }),
       ),
     );

@@ -5,6 +5,7 @@
 //! next try fifteen minutes on before anything is sent, so two servers sharing a database do not
 //! both send it, and a server that dies mid-send tries again later rather than never.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use deadpool_postgres::{Pool, Transaction};
@@ -111,13 +112,17 @@ pub struct Due {
     pub unsubscribe: Option<String>,
 }
 
-/// One row as Admin › Mail shows it.
+/// One row as Steward › Mail shows it.
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub id: String,
     pub kind: Kind,
     pub state: &'static str,
-    pub to: String,
+    /// None when it went to an address the person added for their notices, which is theirs and
+    /// not a Steward's to read.
+    pub to: Option<String>,
+    /// The person's name, when `to` is None, so a Steward still knows who the mail was for.
+    pub to_name: Option<String>,
     pub what: String,
     pub attempts: i32,
     pub created_at_unix: i64,
@@ -399,7 +404,7 @@ pub async fn list_for_organisation(
             "SELECT id, kind, state, summary_ct, summary_nonce, attempts, \
                     EXTRACT(EPOCH FROM created_at)::bigint, \
                     CASE WHEN state = 'queued' THEN EXTRACT(EPOCH FROM next_attempt_at)::bigint END, \
-                    EXTRACT(EPOCH FROM finished_at)::bigint, last_reply \
+                    EXTRACT(EPOCH FROM finished_at)::bigint, last_reply, account_id \
                FROM mail_outbox WHERE organisation_id = $1 \
               ORDER BY created_at DESC, id DESC LIMIT $2",
             &[&organisation, &limit],
@@ -411,6 +416,7 @@ pub async fn list_for_organisation(
         Some(sealer(tx, ring).await?)
     };
     let mut out = Vec::with_capacity(rows.len());
+    let mut people: BTreeMap<String, super::people::Who> = BTreeMap::new();
     for row in rows {
         let id: String = row.get(0);
         let kind: String = row.get(1);
@@ -429,6 +435,30 @@ pub async fn list_for_organisation(
             }
             Err(_) => (String::new(), "A mail Fathom could not open".to_string()),
         };
+        // A mail to a person's account is shown with its address only when that is the address
+        // they sign in with, as it is now. A mail with no account went where a Steward typed.
+        let last_reply: Option<String> = row.get(9);
+        let account: Option<String> = row.get(10);
+        let (to, to_name, last_reply) = match &account {
+            Some(account) if !to.is_empty() => {
+                if !people.contains_key(account) {
+                    let who = super::people::who(tx, account).await?;
+                    people.insert(account.clone(), who);
+                }
+                let who = &people[account];
+                if who
+                    .sign_in
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(&to))
+                {
+                    (Some(to), None, last_reply)
+                } else {
+                    let reply = last_reply.map(|r| without_words(&r));
+                    (None, who.name.clone(), reply)
+                }
+            }
+            _ => (Some(to), None, last_reply),
+        };
         out.push(Listed {
             id,
             kind: Kind::parse(&kind).unwrap_or(Kind::Notice),
@@ -438,16 +468,32 @@ pub async fn list_for_organisation(
                 _ => "failed",
             },
             to,
+            to_name,
             what,
             attempts: row.get(5),
             created_at_unix: row.get(6),
             next_attempt_at_unix: row.get(7),
             finished_at_unix: row.get(8),
-            last_reply: row.get(9),
+            last_reply,
         });
     }
     custody(tx, false).await?;
     Ok(out)
+}
+
+/// What went wrong or right without a word that could name the address: a relay's reply cut to
+/// its codes ("550 5.1.1"), and a sentence of Fathom's own (`smtp.rs`; it starts with a letter)
+/// cut before the colon, where it starts to quote.
+fn without_words(reply: &str) -> String {
+    if !reply.starts_with(|c: char| c.is_ascii_digit()) {
+        return reply.split(':').next().unwrap_or_default().to_string();
+    }
+    let codes: Vec<&str> = reply
+        .split([' ', '-'])
+        .take_while(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .take(2)
+        .collect();
+    codes.join(" ")
 }
 
 fn truncate(s: &str) -> String {
@@ -457,6 +503,25 @@ fn truncate(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_without_its_words_keeps_the_codes_and_our_own_sentences() {
+        for (reply, kept) in [
+            ("550 5.1.1 <sam@home.example>: no such user", "550 5.1.1"),
+            ("550 sam@home.example unknown", "550"),
+            ("250-2.0.0 Ok: queued", "250 2.0.0"),
+            (
+                "The mail server did not answer in time.",
+                "The mail server did not answer in time.",
+            ),
+            (
+                "Fathom could not send this mail: sam@home.example",
+                "Fathom could not send this mail",
+            ),
+        ] {
+            assert_eq!(without_words(reply), kept);
+        }
+    }
 
     #[test]
     fn the_retry_schedule_is_the_decided_one() {

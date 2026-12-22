@@ -23,6 +23,7 @@ use crate::crypto::{self, hex, now_unix, Key32};
 use crate::grants::{self, AuthorityError};
 use crate::ids;
 use crate::keys::KeyRing;
+use crate::mail::notices::{self, CredentialChange};
 use crate::sessions::{PrincipalKind, VerifiedSession};
 use crate::webauthn::{self, RelyingParty, StoredCredential};
 
@@ -490,6 +491,13 @@ impl PasskeyStore {
                 )
                 .await
                 .map_err(|_| PasskeyError::Corrupt("ending other sessions"))?;
+                notices::credential_changed(
+                    &tx,
+                    &self.ring,
+                    &account,
+                    CredentialChange::PasskeyAdded,
+                )
+                .await;
                 leave_custody(&tx).await?;
                 tx.commit().await?;
                 Ok(summary)
@@ -691,6 +699,8 @@ impl PasskeyStore {
         )
         .await
         .map_err(|_| PasskeyError::Corrupt("ending other sessions"))?;
+        notices::credential_changed(&tx, &self.ring, &account, CredentialChange::PasskeyRemoved)
+            .await;
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())

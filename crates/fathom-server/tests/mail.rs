@@ -279,7 +279,7 @@ async fn a_list_shows_one_organisations_mail_only() {
     tx.commit().await.expect("commit");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].what, "Invitation for Sam");
-    assert_eq!(listed[0].to, "x@example.org");
+    assert_eq!(listed[0].to.as_deref(), Some("x@example.org"));
     assert_eq!(listed[0].state, "queued");
 }
 
@@ -297,4 +297,49 @@ async fn without_custody_the_outbox_shows_nothing() {
         n, 0,
         "the runtime role sees no mail without app.mail_custody"
     );
+}
+
+/// **One failed read of the settings does not throw mail away**: the mail stays queued for its
+/// next try, and goes out as usual once the settings can be read.
+#[tokio::test]
+async fn settings_that_cannot_be_checked_leave_the_mail_queued() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let operators = OperatorStore::new(pool.clone(), Arc::clone(&ring), deployment_id(&pool).await);
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let draft = mail::reset_draft(
+        "lee@example.org",
+        "https://f.example/#reset=00",
+        now_unix() + 3600,
+        24,
+    );
+    let id = outbox::enqueue(&tx, &ring, &draft).await.expect("enqueue");
+    tx.commit().await.expect("commit");
+
+    let su = support::superuser_on_isolated(TAG).await;
+    su.batch_execute("ALTER TABLE site_settings_versions RENAME TO site_settings_versions_away")
+        .await
+        .expect("take the settings away");
+    let ticked = mail::tick(&pool, &ring, &operators, &mail::tls()).await;
+    su.batch_execute("ALTER TABLE site_settings_versions_away RENAME TO site_settings_versions")
+        .await
+        .expect("put the settings back");
+    ticked.expect("a pass");
+    let row = su
+        .query_one(
+            "SELECT state, last_reply, body_ct IS NULL, next_attempt_at < now() + interval '2 minutes' \
+               FROM mail_outbox WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("row");
+    assert_eq!(row.get::<_, String>(0), "queued");
+    assert!(row.get::<_, String>(1).contains("could not be checked"));
+    assert!(!row.get::<_, bool>(2), "the mail keeps its body");
+    assert!(row.get::<_, bool>(3), "and is tried again in a minute");
+    su.execute("DELETE FROM mail_outbox WHERE id = $1", &[&id])
+        .await
+        .expect("tidy");
 }

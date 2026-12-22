@@ -72,6 +72,7 @@ use crate::crypto::{self, Key32};
 use crate::grants::{self, AuthorityError};
 use crate::ids;
 use crate::keys::KeyRing;
+use crate::mail::notices::{self, CredentialChange};
 use crate::operators::{self, OperatorError};
 use crate::sessions::{self, PrincipalKind, SessionError, VerifiedSession};
 
@@ -1827,6 +1828,12 @@ impl CredentialStore {
         )
         .await?;
 
+        // Not for a first password: that is part of setting the account up.
+        if row.password_hash.is_some() {
+            notices::credential_changed(&tx, &self.ring, &account, CredentialChange::Password)
+                .await;
+        }
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -2112,6 +2119,10 @@ impl CredentialStore {
             session.id(),
         )
         .await?;
+
+        let first = !row.totp_confirmed();
+        notices::credential_changed(&tx, &self.ring, &account, CredentialChange::App { first })
+            .await;
 
         leave_custody(&tx).await?;
         tx.commit().await?;
@@ -2664,6 +2675,14 @@ impl CredentialStore {
         }
 
         self.end_every_session_of(&tx, &account).await?;
+
+        notices::credential_changed(
+            &tx,
+            &self.ring,
+            &account,
+            CredentialChange::PasswordByResetLink,
+        )
+        .await;
 
         leave_custody(&tx).await?;
         tx.commit().await?;

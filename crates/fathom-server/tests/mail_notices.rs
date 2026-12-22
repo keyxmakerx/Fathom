@@ -12,7 +12,7 @@ use fathom_server::crypto::Key32;
 use fathom_server::grants::{Authority, EpochWatch};
 use fathom_server::keys;
 use fathom_server::keys::KeyRing;
-use fathom_server::mail::notices::{self, Notice, Security, WorkSeen};
+use fathom_server::mail::notices::{self, CredentialChange, Notice, Security, WorkSeen};
 use fathom_server::mail::outbox::{self, MailError};
 use fathom_server::mail::people::{self, Address, How, NoticeKind};
 use fathom_server::mail::{self, Mail};
@@ -570,4 +570,114 @@ async fn a_changed_address_tells_the_old_one() {
         ours[0].unsubscribe.is_none(),
         "a security mail cannot be turned off"
     );
+}
+
+#[tokio::test]
+async fn a_credential_change_tells_both_the_added_address_and_the_sign_in() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let (account, org, sign_in) = a_person(&pool).await;
+    let added = format!("{}@home.example", unique("sam"));
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let token = people::begin_address(&tx, &ring, &account, &added)
+        .await
+        .unwrap();
+    people::confirm_address(&tx, &ring, &account, &token)
+        .await
+        .unwrap();
+    notices::credential_changed(&tx, &ring, &account, CredentialChange::Password).await;
+    // Other security mails go to the added address alone, and so do notices.
+    let stopped = Security::AiKeyStopped {
+        organisation: &org,
+        organisation_name: "Acme",
+        by_operator: false,
+    };
+    notices::security(&tx, &ring, &account, stopped)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let due = outbox::claim_due(&pool, &ring, 200).await.unwrap();
+    let to = |subject: &str| {
+        let mut to: Vec<_> = due
+            .iter()
+            .filter(|m| m.subject == subject && (m.to == added || m.to == sign_in))
+            .map(|m| m.to.clone())
+            .collect();
+        to.sort();
+        to
+    };
+    let mut both = vec![added.clone(), sign_in.clone()];
+    both.sort();
+    assert_eq!(to("Your Fathom password was changed"), both);
+    assert_eq!(
+        to("One of your Fathom AI keys was stopped"),
+        std::slice::from_ref(&added)
+    );
+}
+
+async fn listed_for(pool: &Pool, ring: &KeyRing, org: &str) -> Vec<outbox::Listed> {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let listed = outbox::list_for_organisation(&tx, ring, org, 100)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    listed
+}
+
+#[tokio::test]
+async fn a_steward_is_not_shown_an_address_a_person_added() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let (account, org, sign_in) = a_person(&pool).await;
+    let added = format!("{}@home.example", unique("kit"));
+    let mut client = pool.get().await.unwrap();
+
+    let tx = client.transaction().await.unwrap();
+    notices::send(
+        &tx,
+        &ring,
+        &notice(&account, &org, NoticeKind::WorkAssigned),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let listed = listed_for(&pool, &ring, &org).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].to.as_deref(), Some(sign_in.as_str()));
+
+    let tx = client.transaction().await.unwrap();
+    let token = people::begin_address(&tx, &ring, &account, &added)
+        .await
+        .unwrap();
+    people::confirm_address(&tx, &ring, &account, &token)
+        .await
+        .unwrap();
+    notices::send(
+        &tx,
+        &ring,
+        &notice(&account, &org, NoticeKind::WorkAssigned),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // A relay's refusal often repeats the address.
+    support::superuser_on_isolated(TAG)
+        .await
+        .execute(
+            "UPDATE mail_outbox SET last_reply = $2 WHERE account_id = $1",
+            &[&account, &format!("550 5.1.1 <{added}>: no such user")],
+        )
+        .await
+        .unwrap();
+    let listed = listed_for(&pool, &ring, &org).await;
+    let private: Vec<_> = listed.iter().filter(|m| m.to.is_none()).collect();
+    assert_eq!(private.len(), 1);
+    assert_eq!(private[0].to_name.as_deref(), Some("Sam Lee"));
+    assert_eq!(private[0].last_reply.as_deref(), Some("550 5.1.1"));
+    assert!(!format!("{private:?}").contains("home.example"));
 }

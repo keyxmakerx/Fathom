@@ -287,9 +287,80 @@ pub enum Security<'a> {
     /// The address notices go to changed; this goes to the old one. `now` is the new one, or
     /// none when nothing is mailed any more.
     AddressChanged { old: &'a str, now: Option<&'a str> },
+    /// How this account signs in changed.
+    Credential(CredentialChange),
 }
 
-/// Write a security mail to `account`'s address (the old one, for a change of address).
+/// What changed about how an account signs in (NIST SP 800-63B-4 §4.1.2.1 and §4.6, read
+/// 2026-12-21: tell the person when an authenticator is added or an account is recovered).
+#[derive(Debug, Clone, Copy)]
+pub enum CredentialChange {
+    Password,
+    PasswordByResetLink,
+    /// `first`: the account had no authenticator app before.
+    App {
+        first: bool,
+    },
+    PasskeyAdded,
+    PasskeyRemoved,
+}
+
+impl CredentialChange {
+    /// The list line, the subject and the first sentence.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Password => (
+                "Password changed",
+                "Your Fathom password was changed",
+                "The password of your Fathom account was changed.",
+            ),
+            Self::PasswordByResetLink => (
+                "Password reset",
+                "Your Fathom password was reset",
+                "The password of your Fathom account was reset with a link sent by mail.",
+            ),
+            Self::App { first: true } => (
+                "Authenticator app added",
+                "An authenticator app was added to your Fathom account",
+                "An authenticator app was added to your Fathom account.",
+            ),
+            Self::App { first: false } => (
+                "Authenticator app changed",
+                "Your Fathom authenticator app was changed",
+                "The authenticator app of your Fathom account was changed. Codes from the old one \
+                 no longer work.",
+            ),
+            Self::PasskeyAdded => (
+                "Passkey added",
+                "A passkey was added to your Fathom account",
+                "A passkey was added to your Fathom account.",
+            ),
+            Self::PasskeyRemoved => (
+                "Passkey removed",
+                "A passkey was removed from your Fathom account",
+                "A passkey was removed from your Fathom account.",
+            ),
+        }
+    }
+}
+
+/// Mail `account` that `change` was made, in the transaction that makes it. A mail that cannot
+/// be written is logged and the change stands ([`guarded`]).
+pub async fn credential_changed(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    account: &str,
+    change: CredentialChange,
+) {
+    guarded(tx, "credential change", async {
+        security(tx, ring, account, Security::Credential(change)).await
+    })
+    .await;
+}
+
+/// Write a security mail to `account`'s address (the old one, for a change of address). A
+/// credential change goes to the added address **and** the sign-in address, so a person who took
+/// over one mailbox cannot keep it from the other.
 pub async fn security(
     tx: &Transaction<'_>,
     ring: &KeyRing,
@@ -297,11 +368,19 @@ pub async fn security(
     s: Security<'_>,
 ) -> Result<(), MailError> {
     let to = match &s {
-        Security::AddressChanged { old, .. } => old.to_string(),
-        _ => match people::address_of(tx, ring, account).await? {
-            Address::None => return Ok(()),
-            a => a.get().unwrap_or_default().to_string(),
-        },
+        Security::AddressChanged { old, .. } => vec![old.to_string()],
+        _ => {
+            let notices = people::address_of(tx, ring, account).await?;
+            let mut to: Vec<String> = notices.get().map(str::to_string).into_iter().collect();
+            if matches!((&s, &notices), (Security::Credential(_), Address::Added(_))) {
+                if let Some(sign_in) = people::sign_in_address(tx, account).await? {
+                    if !to.iter().any(|a| a.eq_ignore_ascii_case(&sign_in)) {
+                        to.push(sign_in);
+                    }
+                }
+            }
+            to
+        }
     };
     let account_page = public_url().map(|b| format!("{b}/#account"));
     let (what, subject, line, organisation) = match &s {
@@ -350,6 +429,20 @@ pub async fn security(
             ),
             None,
         ),
+        Security::Credential(change) => {
+            let (what, subject, line) = change.words();
+            (
+                what.to_string(),
+                subject.to_string(),
+                format!(
+                    "{line} If it was you, there is nothing to do. If it was not, use Forgot \
+                     password to set a new password, which ends every session, then check your \
+                     authenticator app and passkeys under Your account. If you cannot sign in, \
+                     tell the people who run your Fathom server."
+                ),
+                None,
+            )
+        }
     };
     let (text, html) = match &account_page {
         Some(link) => (
@@ -365,24 +458,26 @@ pub async fn security(
             format!("<p>{}</p>", html_escape(&line)),
         ),
     };
-    outbox::enqueue(
-        tx,
-        ring,
-        &Draft {
-            organisation,
-            kind: Kind::Security,
-            to,
-            what,
-            subject,
-            text,
-            html,
-            expires_at_unix: now_unix() + NOTICE_LIFETIME_SECONDS,
-            account: Some(account.to_string()),
-            thread: None,
-            unsubscribe: None,
-        },
-    )
-    .await?;
+    for to in to {
+        outbox::enqueue(
+            tx,
+            ring,
+            &Draft {
+                organisation: organisation.clone(),
+                kind: Kind::Security,
+                to,
+                what: what.clone(),
+                subject: subject.clone(),
+                text: text.clone(),
+                html: html.clone(),
+                expires_at_unix: now_unix() + NOTICE_LIFETIME_SECONDS,
+                account: Some(account.to_string()),
+                thread: None,
+                unsubscribe: None,
+            },
+        )
+        .await?;
+    }
     Ok(())
 }
 
