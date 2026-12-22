@@ -927,6 +927,14 @@ Firmware; the `.env` names below are optional starting values:
 | `FATHOM_FIRMWARE_ORGANISATION_MAX_BYTES` | 20 GiB | One organisation's staged images, plus declared ones whose upload can still start |
 | `FATHOM_FIRMWARE_TOTAL_MAX_BYTES` | 50 GiB | Every `.img` and `.part` file in the staging directory |
 
+**SCP/SFTP delivery (optional).** Off unless you set `FATHOM_SSH_FETCH_HOST` and run
+`docker compose --profile ssh-fetch up -d`. It adds a container on the host's network (port
+`FATHOM_SSH_FETCH_PORT`, default 2222) that serves a staged image, read-only, to one-time accounts
+from the addresses a maintenance lists. Open that port to the devices only. Its three volumes
+(`ssh-spool`, `ssh-info`, `ssh-hostkey`) hold no image and need no backup; losing `ssh-hostkey` only
+changes the fingerprint devices are shown. The password is shown once on the plan and kept nowhere.
+Read `docs/SSH-FETCH.md` first, including which protocol each device speaks: not known until tested.
+
 **Set the total below what the volume can hold.** Fathom does not read the disk's free space (std
 has no portable call for it, and reading it needs a dependency not yet approved), so this number is
 the guard. If the volume shares a disk with PostgreSQL, leave room for the database to grow too.

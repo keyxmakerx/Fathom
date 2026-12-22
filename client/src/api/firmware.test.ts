@@ -10,7 +10,9 @@ import {
   declareImage,
   firmwareRefusalWords,
   closeFirmwareWindow,
+  fetchSshAccess,
   issueFetchLink,
+  issueSshGrant,
   listFirmwareWindows,
   openFirmwareWindow,
   listFirmware,
@@ -267,6 +269,29 @@ describe('the one-time link', () => {
     expect(link.allowedSources).toEqual(['10.0.0.5/32', '10.1.0.0/24']);
     expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/fetch-urls', expect.anything());
     // The body carries the sorted list and the window, in canonical order.
+    const body = new TextDecoder().decode(signed.mock.calls.at(-1)![2] as Uint8Array);
+    expect(body).toBe('{"allowed_sources":["10.0.0.5","10.1.0.0/24"],"window":"W1"}\n');
+  });
+});
+
+describe('SCP/SFTP access (the opt-in add-on)', () => {
+  it('reads that the add-on is off, or its host, port and host key', async () => {
+    signed.mockResolvedValue(bytes({ enabled: false }));
+    expect(await fetchSshAccess('org')).toEqual({ enabled: false, host: '', port: 0, hostKeySha256: null });
+    signed.mockResolvedValue(bytes({ enabled: true, host: 'fw.example', port: 2222, host_key_sha256: 'SHA256:abc' }));
+    expect(await fetchSshAccess('org')).toEqual({ enabled: true, host: 'fw.example', port: 2222, hostKeySha256: 'SHA256:abc' });
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-access');
+    signed.mockResolvedValue(bytes({ enabled: true, host: 'fw.example', port: 2222, host_key_sha256: null }));
+    expect((await fetchSshAccess('org')).hostKeySha256).toBeNull();
+  });
+
+  it('asks from a sorted list inside a window, and reads the one-time password out of the answer', async () => {
+    signed.mockResolvedValue(
+      bytes({ grant: 'G1', password: 'pw-shown-once', sftp_user: 'wsftp', scp_user: 'wscp', sftp_url: 'sftp://wsftp@h:2222/a.tgz', scp_url: 'scp://wscp@h:2222/a.tgz', file: 'a.tgz', host: 'h', port: 2222, host_key_sha256: 'SHA256:abc', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 77 }),
+    );
+    const g = await issueSshGrant('org', 'I1', 'W1', ['10.1.0.0/24', '10.0.0.5']);
+    expect(g).toMatchObject({ grant: 'G1', password: 'pw-shown-once', sftpUser: 'wsftp', scpUser: 'wscp', file: 'a.tgz', expiresAtUnix: 77, allowedSources: ['10.0.0.5/32'] });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/ssh-grants', expect.anything());
     const body = new TextDecoder().decode(signed.mock.calls.at(-1)![2] as Uint8Array);
     expect(body).toBe('{"allowed_sources":["10.0.0.5","10.1.0.0/24"],"window":"W1"}\n');
   });

@@ -542,6 +542,33 @@ select.fw-input {
   overflow-wrap: anywhere;
 }
 
+/* ---- SCP / SFTP access (the opt-in add-on) -------------------------------------------------- */
+
+.fw-ssh {
+  margin-top: var(--s3);
+}
+
+.fw-ssh__rows {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s2) var(--s3);
+  margin: 0;
+  align-items: baseline;
+}
+
+.fw-ssh__rows dt {
+  font-weight: 600;
+}
+
+.fw-ssh__rows dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+
 .fw-link-box__row {
   display: flex;
   gap: var(--s2);

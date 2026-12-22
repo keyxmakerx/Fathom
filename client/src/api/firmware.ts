@@ -442,6 +442,67 @@ export async function issueFetchLink(organisationId: string, imageId: string, wi
   };
 }
 
+/** Whether the opt-in SCP/SFTP add-on is set up on this server, and what a person checks on first connect. */
+export interface SshAccess {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** "SHA256:…", as `ssh` prints it at the first-connection prompt. Null until the add-on has made its key. */
+  hostKeySha256: string | null;
+}
+
+export async function fetchSshAccess(organisationId: string): Promise<SshAccess> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-access`);
+  const o = obj(json(bytes, 'the SCP/SFTP setting'), 'the SCP/SFTP setting');
+  if (o.enabled !== true) return { enabled: false, host: '', port: 0, hostKeySha256: null };
+  return {
+    enabled: true,
+    host: strField(o, 'host', 'the SCP/SFTP setting'),
+    port: numField(o, 'port', 'the SCP/SFTP setting'),
+    hostKeySha256: typeof o.host_key_sha256 === 'string' ? o.host_key_sha256 : null,
+  };
+}
+
+/** One SCP/SFTP grant. The password is in this answer and nowhere else: show it once and drop it. */
+export interface SshGrant {
+  grant: string;
+  password: string;
+  sftpUser: string;
+  scpUser: string;
+  sftpUrl: string;
+  scpUrl: string;
+  file: string;
+  host: string;
+  port: number;
+  hostKeySha256: string | null;
+  allowedSources: string[];
+  expiresAtUnix: number;
+}
+
+/**
+ * Asks for SCP/SFTP access to one image, inside an open firmware window, from `allowedSources` only
+ * (never empty: the same rule as a link). The password comes back once.
+ */
+export async function issueSshGrant(organisationId: string, imageId: string, window: string, allowedSources: readonly string[]): Promise<SshGrant> {
+  const path = `${base(organisationId)}/firmware/${encodeURIComponent(imageId)}/ssh-grants`;
+  const bytes = await signedFetch('POST', path, canonicalBody({ allowed_sources: [...new Set(allowedSources)].sort(), window }));
+  const o = obj(json(bytes, 'the SCP/SFTP access'), 'the SCP/SFTP access');
+  return {
+    grant: strField(o, 'grant', 'the SCP/SFTP access'),
+    password: strField(o, 'password', 'the SCP/SFTP access'),
+    sftpUser: strField(o, 'sftp_user', 'the SCP/SFTP access'),
+    scpUser: strField(o, 'scp_user', 'the SCP/SFTP access'),
+    sftpUrl: strField(o, 'sftp_url', 'the SCP/SFTP access'),
+    scpUrl: strField(o, 'scp_url', 'the SCP/SFTP access'),
+    file: strField(o, 'file', 'the SCP/SFTP access'),
+    host: strField(o, 'host', 'the SCP/SFTP access'),
+    port: numField(o, 'port', 'the SCP/SFTP access'),
+    hostKeySha256: typeof o.host_key_sha256 === 'string' ? o.host_key_sha256 : null,
+    allowedSources: strings(o.allowed_sources),
+    expiresAtUnix: numField(o, 'expires_at_unix', 'the SCP/SFTP access'),
+  };
+}
+
 /**
  * Retires a staged image: the server deletes its file and keeps its record and history. Links
  * already given for it stop working. Steward access is needed. `fileDeleted` is false when the

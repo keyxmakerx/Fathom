@@ -69,6 +69,8 @@ const api = (doc: Document, over: Partial<FirmwareApi> = {}): FirmwareApi => ({
   retireImage: async () => ({ fileDeleted: true }),
   loadActivity: async () => [],
   issueLink: async () => ({ refused: 'no' }),
+  ssh: null,
+  issueSsh: async () => ({ refused: 'no' }),
   planUpgrade: () => {},
   openModel: () => {},
   openPlan: () => {},

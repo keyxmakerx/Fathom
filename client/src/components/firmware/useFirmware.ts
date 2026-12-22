@@ -7,8 +7,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FirmwareOff,
   declareImage,
+  fetchSshAccess,
   firmwareRefusalWords,
   issueFetchLink,
+  issueSshGrant,
   listFirmwareWindows,
   listFirmware,
   listFirmwareActivity,
@@ -16,6 +18,7 @@ import {
   retireImage,
   setImageModels,
   sendImageBytes,
+  type SshAccess,
 } from '../../api/firmware';
 import {
   FirmwareRefusal,
@@ -74,6 +77,21 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
       live = false;
     };
   }, [organisationId, scopeId, tick]);
+
+  // Whether the SCP/SFTP add-on is set up. Asked only of someone who can give links, and a failure reads as "not set up":
+  // the add-on is optional, and its absence is not an error on this page.
+  const [ssh, setSsh] = useState<SshAccess | null>(null);
+  useEffect(() => {
+    if (!canStage || server.status !== 'ready') return;
+    let live = true;
+    fetchSshAccess(organisationId).then(
+      (a) => live && setSsh(a),
+      () => live && setSsh({ enabled: false, host: '', port: 0, hostKeySha256: null }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [organisationId, canStage, server.status]);
 
   const latest = useRef({ doc, server, actor, requestUpgrade, openModel, openPlan, applyDocChange });
   latest.current = { doc, server, actor, requestUpgrade, openModel, openPlan, applyDocChange };
@@ -166,6 +184,17 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
           return { refused: firmwareRefusalWords(e, 'link') };
         }
       },
+      ssh,
+      issueSsh: async (imageId, sources, planId) => {
+        try {
+          const open = await listFirmwareWindows(organisationId, designId);
+          const mine = open.filter((w) => w.plan === planId);
+          if (mine.length !== 1 || mine[0] === undefined) return { refused: 'Start this maintenance first. SCP/SFTP access only works while it is under way.' };
+          return await issueSshGrant(organisationId, imageId, mine[0].window, sources);
+        } catch (e) {
+          return { refused: firmwareRefusalWords(e, 'link') };
+        }
+      },
       planUpgrade: (deviceIds, how = {}) => {
         const now = latest.current;
         if (now.doc === null) return;
@@ -192,5 +221,5 @@ export function useFirmwareApi(inputs: FirmwareInputs): FirmwareApi | null {
       openModel: (model) => latest.current.openModel(model),
       openPlan: (id) => latest.current.openPlan(id),
     };
-  }, [doc, canDraw, canStage, isSteward, server, reload, edit, organisationId, designId, scopeId]);
+  }, [doc, canDraw, canStage, isSteward, server, ssh, reload, edit, organisationId, designId, scopeId]);
 }

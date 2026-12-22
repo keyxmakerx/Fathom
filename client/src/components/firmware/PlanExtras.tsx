@@ -5,7 +5,7 @@
 
 import { createContext, useContext, useState, type ReactNode } from 'react';
 
-import type { FetchLink } from '../../api/firmware';
+import type { FetchLink, SshAccess, SshGrant } from '../../api/firmware';
 import { chosenFor, deviceFirmware } from '../../document/firmware';
 import type { Document } from '../../document/model';
 import type { Plan, PlanStep } from '../../document/plans';
@@ -14,6 +14,7 @@ import { useTypeItYourself } from '../typing/typeItYourself';
 import { FirmwareContext } from './context';
 import { HowItGetsThere } from './ByHand';
 import { FirmwareActivityList } from './Activity';
+import { SshAccessBox } from './SshAccessBox';
 import { linkWarnings, warningCodes, type LinkWarning } from './linkWarnings';
 import { addressesOf, parseSources, sourcesFor, type TypedSources } from './linkSources';
 import { CommandNotes, CopyButton, LinkSources, LinkWarnings, copyText } from './parts';
@@ -39,6 +40,13 @@ interface LinkState {
   setSources(text: string): void;
   /** Why the list cannot be used, once a link was asked for with it. */
   sourcesProblem: string | null;
+  /** The SCP/SFTP add-on, when it is set up; null while that is read. */
+  ssh: SshAccess | null;
+  /** The access just given for each image: held here until the person says they have copied it, never stored. */
+  sshGrants: Readonly<Record<string, SshGrant>>;
+  /** Gives SCP/SFTP access to this image from the list above; the password lands in `sshGrants`. */
+  issueSsh(imageId: string | null): Promise<void>;
+  dropSsh(imageId: string): void;
   /** The warnings waiting for an answer, and for which image. */
   pending: { imageId: string; warnings: readonly LinkWarning[] } | null;
   anyway(): Promise<void>;
@@ -71,6 +79,7 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
   const groups = upgradeGroups(plan);
   // Prefilled once from the plan's devices; after that it is the person's.
   const [typed, setTyped] = useState<TypedSources | null>(null);
+  const [sshGrants, setSshGrants] = useState<Record<string, SshGrant>>({});
   const [sourcesProblem, setSourcesProblem] = useState<string | null>(null);
   if (!api || groups.length === 0) return <>{children}</>;
   const fromDevices = addressesOf(groups.flatMap((g) => g.deviceIds.flatMap((id) => deviceFirmware(api.doc, id) ?? []).map((d) => d.managementAddress))).join(', ');
@@ -114,6 +123,34 @@ export function UpgradeLinkScope({ plan, children }: { plan: Plan; children: Rea
     },
     sourcesProblem,
     pending,
+    ssh: api.ssh,
+    sshGrants,
+    issueSsh: async (imageId) => {
+      if (imageId === null) {
+        setError("This model's chosen version has no image in Fathom. Upload one, then choose it.");
+        return;
+      }
+      const read = parseSources(sourcesText);
+      if ('problem' in read) {
+        setSourcesProblem(read.problem);
+        return;
+      }
+      setSourcesProblem(null);
+      setBusy(true);
+      setError(null);
+      const got = await api.issueSsh(imageId, read.list, plan.id);
+      setBusy(false);
+      if ('refused' in got) {
+        setError(got.refused);
+        return;
+      }
+      setSshGrants((g) => ({ ...g, [imageId]: got }));
+    },
+    dropSsh: (imageId) =>
+      setSshGrants((g) => {
+        const { [imageId]: _gone, ...rest } = g;
+        return rest;
+      }),
     issue: async (imageId, warnings = []) => {
       if (imageId === null) {
         setError("This model's chosen version has no image in Fathom. Upload one, then choose it.");
@@ -276,6 +313,16 @@ function GroupLink({ group, scope, plan }: { group: UpgradeGroup; scope: LinkSta
           <span className="plans-note"> {imageId === null ? "No image in Fathom for this model's chosen version." : 'Works once, then expires. Fathom never logs in to the device.'}</span>
         </p>
       )}
+      {scope.ssh?.enabled && api.canStage ? (
+        <SshAccessBox
+          grant={imageId ? scope.sshGrants[imageId] : undefined}
+          busy={scope.busy}
+          disabled={imageId === null}
+          hostKey={scope.ssh.hostKeySha256}
+          onGet={() => void scope.issueSsh(imageId)}
+          onDone={() => imageId && scope.dropSsh(imageId)}
+        />
+      ) : null}
       <CommandNotes commands={api.server.images.find((i) => i.imageId === imageId)?.commands} />
     </>
   );

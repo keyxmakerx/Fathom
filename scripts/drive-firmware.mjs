@@ -48,6 +48,8 @@ const SHA = {
   4: 'e83a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa99887766554f5c6b',
   5: '2b70c9d8e7f6a5b4c3d2e1f0091827364554637281900a1b2c3d4e5f6a7b91aa',
 };
+const SSH_PASSWORD = 'Qx7mK2vN9rTb4WcLsE8h';
+const SSH_HOSTKEY = 'SHA256:3K1v0dW0aGx2Lq9oZpYf8mQ7uTnR4sVbJ6cXe1HhA2k';
 const FETCH_URL = 'https://fathom.example/fw/fetch/Zk3Jq9XvT2mP7sLw4NcR8tYb';
 
 const INSTALL_NOTE = "ADR-0045 §4.4: Fathom stages and verifies and never installs. This line is here so you can copy it, not so that anything runs it.";
@@ -136,7 +138,7 @@ const freshImages = () => [
 
 /** Installs the stub on a page. `mode`: 'on' serves the list; 'off' answers the bare 404 a server without firmware gives. */
 async function stub(page, { mode = 'on', steward = true } = {}) {
-  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [],
+  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [], sshBodies: [],
     // One maintenance is under way (a link is only given inside one); Start on a plan opens another.
     windows: [{ window: fwId(90), plan: 'maintenance-plan:UNDERWAY', expires_at_unix: NOW + 3600 }] };
   const reply = (route, status, obj) => route.fulfill({ status, contentType: 'application/json', body: obj === undefined ? '' : JSON.stringify(obj) });
@@ -196,6 +198,22 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
         allowed_sources: sentBody.allowed_sources ?? [],
         image_id: hit.image_id, filename: hit.filename, sha256: hit.sha256, fetch_url: FETCH_URL,
         fetch_url_expires_at_unix: NOW + 900, commands: commandsFor(hit.platform, hit.filename, hit.sha256, FETCH_URL),
+      });
+    }
+    if (/\/firmware\/ssh-access$/.test(path) && method === 'GET') {
+      return reply(route, 200, { enabled: true, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY });
+    }
+    const sshGrant = /\/firmware\/([^/]+)\/ssh-grants$/.exec(path);
+    if (sshGrant && method === 'POST') {
+      const hit = state.images.find((i) => i.image_id === sshGrant[1]);
+      if (!hit) return route.fulfill({ status: 404, body: 'no such image\n' });
+      const sentBody = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
+      state.sshBodies.push(sentBody);
+      return reply(route, 200, {
+        grant: 'G'.repeat(26), password: SSH_PASSWORD, sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001',
+        sftp_url: `sftp://wsftpuser0001@fw.example:2222/${hit.filename}`, scp_url: `scp://wscpuser00001@fw.example:2222/${hit.filename}`,
+        file: hit.filename, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY,
+        allowed_sources: sentBody.allowed_sources ?? [], expires_at_unix: NOW + 3600,
       });
     }
     return route.fulfill({ status: 404, body: 'not stubbed\n' });
@@ -579,6 +597,29 @@ try {
     await shot(page, '14b-plan-link-dark');
     await page.emulateMedia({ colorScheme: 'light' });
     await settle(page, 400);
+    // The opt-in SCP/SFTP add-on: asked for from the same list, shown once.
+    const ssh = T(page, 'plans-firmware').locator('[data-testid=fw-ssh]');
+    check('[ssh] the control is there, with the add-on\'s host key to compare, and no password yet', (await ssh.count()) === 1 && (await ssh.innerText()).includes(SSH_HOSTKEY) && !(await ssh.innerText()).includes(SSH_PASSWORD));
+    await ssh.scrollIntoViewIfNeeded();
+    await shot(page, '14c-plan-ssh-ask');
+    await ssh.getByRole('button', { name: 'Get SCP/SFTP access' }).click();
+    await settle(page, 600);
+    const sshText = (await ssh.innerText()).replace(/\s+/g, ' ');
+    check('[ssh] the password is shown once, with both accounts and the host key', sshText.includes(SSH_PASSWORD) && sshText.includes('wsftpuser0001') && sshText.includes('wscpuser00001') && sshText.includes(SSH_HOSTKEY) && /Shown once/.test(sshText), sshText.slice(0, 200));
+    check('[ssh] it asked from the same sorted list, inside the open window', server.sshBodies.length === 1 && server.sshBodies[0].allowed_sources.length >= 1, JSON.stringify(server.sshBodies));
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14d-plan-ssh-grant');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14e-plan-ssh-grant-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    const savedBeforeDone = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
+    check('[gate] the SCP/SFTP password is never written to the design', savedBeforeDone.every((b) => !b.includes(SSH_PASSWORD)), `${savedBeforeDone.length} saves`);
+    await ssh.getByRole('button', { name: 'I have copied it' }).click();
+    await settle(page, 300);
+    check('[ssh] closing it drops the password from the page', !(await T(page, 'plans-firmware').innerText()).includes(SSH_PASSWORD));
     await T(page, 'plans-firmware').getByRole('button', { name: 'Copy link' }).click();
     await settle(page, 400);
     check('[plan] Copy link copies the whole url', (await page.evaluate(() => navigator.clipboard.readText())) === FETCH_URL);
