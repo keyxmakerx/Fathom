@@ -229,15 +229,12 @@ fn the_device_its_interfaces_vlans_and_self_ips_are_read() {
     let out = read(&config());
     assert!(format!("{:?}", names(&out, NodeKind::Device)).contains("bigip-r4600-a.example.net"));
     let ifaces = names(&out, NodeKind::Interface).join(" ");
-    for want in [
-        "\"1.1\"",
-        "\"1.2\"",
-        "\"1.3\"",
-        "uplink to edge",
-        "self_internal",
-    ] {
+    for want in ["\"1.1\"", "\"1.2\"", "\"1.3\"", "self_internal"] {
         assert!(ifaces.contains(want), "{want} not read: {ifaces}");
     }
+    // No description is kept from a BIG-IP paste (#524's ninth round).
+    assert!(!ifaces.contains("uplink to edge"), "{ifaces}");
+    assert!(!out.capture.text().contains("uplink to edge"));
     let disabled = index_of(&out, NodeKind::Interface, "\"1.3\"");
     assert!(format!("{:?}", out.fragment.nodes[disabled as usize].fields).contains("Bool(false)"));
 
@@ -413,13 +410,12 @@ fn a_script_after_a_block_left_open_is_destroyed_whole() {
                     "`{k}` survives `{obj}` after {before:?}\n{text}"
                 );
             }
-            // After a quote the paste cut off, the script is inside that quote as far as any
-            // reading can tell, and so is the VLAN: nothing inside a quote opened plainly ends
-            // what is destroyed (#524's check after its final one), so it is lost, not read.
-            let cut_quote = before.matches('"').count() % 2 == 1;
+            // After a block or a quote the paste cut off, the script is inside it as far as any
+            // reading can tell, and so is the VLAN: since #524's ninth round an object opening
+            // inside an open block stops the reading, so it is lost, not read.
             assert_eq!(
                 names(&out, NodeKind::Vlan).len(),
-                usize::from(!cut_quote),
+                usize::from(before.is_empty()),
                 "the VLAN after `{obj}` is not read as it should be after {before:?}"
             );
         }
@@ -632,15 +628,16 @@ fn an_object_line_inside_a_secret_quote_does_not_end_it() {
     }
 }
 
-/// R5: an escaped quote earlier in a string does not hide a later `Authorization`, and `Basic`
-/// in plain words is not a credential.
+/// R5: an escaped quote earlier in a string does not hide a later `Authorization`. Since #524's
+/// ninth round no description is kept, plain words included.
 #[test]
-fn an_escaped_quote_does_not_hide_a_credential_and_basic_alone_is_kept() {
+fn an_escaped_quote_does_not_hide_a_credential_and_no_description_is_kept() {
     // The plain one first: after the line holding `\"` nothing more is read (#524's eighth round).
     let paste = "net vlan /Common/v30 {\n    description \"Basic connectivity to core\"\n    tag 30\n}\nnet vlan /Common/v20 {\n    description \"see \\\"wiki\\\" Authorization: Basic YWRtaW46UzNjcjN0\"\n    tag 20\n}\n";
     let text = read(paste).capture.text().to_owned();
     assert!(!text.contains("YWRtaW46UzNjcjN0"), "{text}");
-    assert!(text.contains("Basic connectivity to core"), "{text}");
+    assert!(!text.contains("Basic connectivity to core"), "{text}");
+    assert!(text.contains("tag 30"), "{text}");
 }
 
 /// R6: tmsh's `one-line` output (the `list` reference, 16.0.0, read 2026-12-19 by the review)
@@ -747,18 +744,18 @@ ltm policy /Common/p_flat { rules { r1 { actions { 0 { http-reply redirect locat
 
 /// #519: Basic credentials shorter than eight characters. RFC 7617 §2 (read 2026-12-20) builds
 /// them as base64 of the user-id, a colon and the password, so `a:b` is `YTpi` and `op:Pw9`
-/// is `b3A6UHc5` (`op:Pw` is `b3A6UHc`, its `=` left off). They are destroyed in a description however short; a word after `Basic` that
-/// decodes to no such pair is kept.
+/// is `b3A6UHc5` (`op:Pw` is `b3A6UHc`, its `=` left off). They are destroyed in a description
+/// however short; since #524's ninth round the rest of every description goes too.
 #[test]
-fn short_basic_credentials_are_destroyed_and_basic_prose_is_kept() {
+fn short_basic_credentials_are_destroyed_and_so_is_basic_prose() {
     let paste = "net vlan /Common/v20 {\n    description \"probe uses Basic YTpi\"\n    tag 20\n}\nnet vlan /Common/v30 {\n    description \"Basic b3A6UHc5 for the lab\"\n    tag 30\n}\nnet vlan /Common/v35 {\n    description \"Basic b3A6UHc\"\n    tag 35\n}\nnet vlan /Common/v40 {\n    description \"Basic auth only\"\n    tag 40\n}\nnet vlan /Common/v50 {\n    description \"Basic connectivity to core\"\n    tag 50\n}\n";
     let out = read(paste);
     let text = out.capture.text();
     for k in ["YTpi", "b3A6UHc5", "b3A6UHc"] {
         assert!(!text.contains(k), "`{k}` survives\n{text}");
     }
-    for kept in ["Basic auth only", "Basic connectivity to core"] {
-        assert!(text.contains(kept), "`{kept}` was lost\n{text}");
+    for gone in ["Basic auth only", "Basic connectivity to core"] {
+        assert!(!text.contains(gone), "`{gone}` was kept\n{text}");
     }
     assert_eq!(names(&out, NodeKind::Vlan).len(), 5);
 }
@@ -1424,4 +1421,63 @@ fn the_eighth_rounds_repros_are_destroyed() {
         }
     }
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+}
+
+/// #524's ninth round, from the checkers' report: free text is never kept, an object opening
+/// inside an unread one is not read, a value that loses to an earlier one is not kept, and a
+/// quoted name is not kept.
+#[test]
+fn the_ninth_rounds_repros_are_destroyed() {
+    for (paste, gone) in [
+        ("net vlan /Common/v {\n    description \"the root login is Winter2026x\"\n    tag 20\n}\n", "Winter2026x"),
+        ("net vlan /Common/v {\n    description \"switch enable is Cisco123\"\n    tag 20\n}\n", "Cisco123"),
+        ("net interface 1.1 {\n    description \"login netops Summer2024 for console\"\n}\n", "Summer2024"),
+        ("net vlan /Common/v {\n    description \"Winter2026!abc\nis the password\"\n    tag 20\n}\n", "Winter2026!abc"),
+        ("net vlan /Common/v {\n    description \"Winter2026!abc\nis the password\"\n    tag 20\n}\n", "the password"),
+        ("ltm profile http /Common/p {\nnet vlan /Common/v {\n    description Hk9vQ2xh\n    tag 20\n}\n", "Hk9vQ2xh"),
+        ("ltm profile http /Common/p {\nnet vlan /Common/Hk9vQ2xh {\n    tag 20\n}\n", "Hk9vQ2xh"),
+        ("sys global-settings {\n    hostname a.example.net\n    hostname Winter2026x\n}\n", "Winter2026x"),
+        ("sys global-settings {\n    hostname a.example.net\n}\nsys global-settings {\n    hostname Winter2026x\n}\n", "Winter2026x"),
+        ("net vlan \"/Common/Winter2026x\" {\n    tag 20\n}\n", "Winter2026x"),
+    ] {
+        let text = read(paste).capture.text().to_owned();
+        assert!(!text.contains(gone), "`{gone}` survives\n{paste}---\n{text}");
+    }
+    // What the reader reads still stands beside them.
+    let out = read("sys global-settings {\n    hostname a.example.net\n    hostname Winter2026x\n}\nnet vlan /Common/v {\n    description \"notes\"\n    tag 20\n}\n");
+    assert!(out.capture.text().contains("hostname a.example.net"));
+    assert!(out.capture.text().contains("tag 20"));
+    assert_eq!(names(&out, NodeKind::Vlan).len(), 1);
+}
+
+/// #524's ninth round: the sweep's filter was quadratic in the lines (80,000 VLAN descriptions
+/// took 131 s). Four times the lines must take well under sixteen times as long.
+#[test]
+fn many_descriptions_read_in_linear_time() {
+    let paste = |n: usize| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "net vlan /Common/v{i} {{\n    description \"rack {i}\"\n    tag {}\n}}\n",
+                    1 + i % 4000
+                )
+            })
+            .collect::<String>()
+    };
+    let time = |n: usize| {
+        let p = paste(n);
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let _ = read(&p);
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let (small, large) = (time(2_000), time(8_000));
+    assert!(
+        large < small * 8,
+        "2,000 objects took {small:?} and 8,000 took {large:?}"
+    );
 }

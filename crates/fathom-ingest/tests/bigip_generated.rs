@@ -320,6 +320,57 @@ fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
     let after = rng.below(3);
     let mut filler = |rng: &mut Rng| -> String {
         let n = rng.below(100);
+        // #524's ninth round: the secret in prose, in every string an object the reader
+        // understands can carry: a description on a VLAN, an interface, a pool or a virtual, on
+        // one line or over lines, and a quoted name. None of it may survive.
+        if rng.chance(3) {
+            let prose = [
+                format!("the root login is {s}"),
+                format!("switch enable is {s}"),
+                format!("login netops {s} for console"),
+                format!("{s}\nis the password"),
+                format!("notes:\n  {s}\nend"),
+                s.to_owned(),
+            ];
+            let text = prose
+                .get(rng.below(prose.len()))
+                .cloned()
+                .unwrap_or_default();
+            let (head, body, tail) = match rng.below(5) {
+                0 => (format!("net vlan /Common/v{n} {{"), format!("    tag {}", 1 + n), ""),
+                1 => (format!("net interface 1.{} {{", 1 + n % 8), "    disabled".to_owned(), ""),
+                2 => (
+                    format!("ltm virtual /Common/vs{n} {{"),
+                    format!("    destination /Common/10.9.{n}.1:443\n    ip-protocol tcp"),
+                    "",
+                ),
+                3 => (
+                    format!("ltm pool /Common/p{n} {{"),
+                    format!("    members {{\n        10.1.{n}.9:80 {{\n            address 10.1.{n}.9\n        }}\n    }}"),
+                    "",
+                ),
+                _ => {
+                    // A quoted name holding the prose, read nowhere.
+                    let one = text.replace('\n', " ");
+                    (format!("net vlan \"/Common/{one}\" {{"), format!("    tag {}", 1 + n), "x")
+                }
+            };
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|_| tail.is_empty())
+                    .map(str::to_owned),
+            );
+            allowed.extend(body.split_whitespace().map(str::to_owned));
+            if !tail.is_empty() {
+                return format!("{head}\n{body}\n}}\n");
+            }
+            let desc = format!("    description \"{text}\"");
+            return if rng.chance(2) {
+                format!("{head}\n{desc}\n{body}\n}}\n")
+            } else {
+                format!("{head}\n{body}\n{desc}\n}}\n")
+            };
+        }
         if rng.chance(5) {
             let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
             allowed.extend(t.split_whitespace().map(str::to_owned));
