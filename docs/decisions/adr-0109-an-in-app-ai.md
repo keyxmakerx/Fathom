@@ -4,13 +4,16 @@
 2026-12-19. Nothing here is built. It answers the owner's question "is AI able to make plans, troubleshooting,
 maintenances, firmware plans?" for the case where the person has no outside AI app.
 
-**The owner's picks.** Build it, off by default and admin-enabled (decision 1, B). One provider (decision 2, A). The key
-in the vault (decision 3, A). All five safeguards: the key kept in the vault, a never-to-a-model flag on a design, an
+**The owner's picks.** Build it, off by default and admin-enabled (decision 1, B). **Several providers, amended 2026-12-22**
+(decision 2, below): the owner asked for "most common ai, so open ai, anthropic, etc etc" on the provider card, and kept
+option A for the client. The key in the vault (decision 3, A). All five safeguards: the key kept in the vault, a never-to-a-model flag on a design, an
 audit that omits prompt text, daily caps, and two admins to turn it on (decisions 3 to 7). Each decision below keeps the
 options it was asked with; the pick is marked **Picked**. The director reviews any new crate, package or the provider
 client before it is added; the first piece of work is the server switch and key slot, not a model call.
 
-**Not established.** No web lookup was made for this record. Every claim about a model provider's retention, training,
+**Not established.** No web lookup was made for this record. The provider terms were looked up afterwards, with source
+and read date for each, in `/mnt/project-files/briefs/in-app-ai-provider-and-client.md` (2026-12-22); where that note says
+*not established*, it still is. Every claim about a model provider's retention, training,
 regional, pricing or terms behaviour is marked *not established* and must be looked up, with source and date, before
 this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
 
@@ -45,10 +48,24 @@ sends design content to a model; the person's own app does. So the questions are
 
 ### 2. Which provider
 
-- **A. One provider, chosen by the admin, one key per server. Picked.** Fewer paths to review.
-- **B. Any provider the admin names (self-hosted model allowed).** The self-hosted case keeps text on the operator's
-  own network and may be the answer for sites that cannot send design text out. Needs a request-shape adapter per kind.
-- Vendor terms, retention and regional processing: **not established.** Look up and date before acceptance.
+- ~~A. One provider, chosen by the admin, one key per server.~~ Superseded 2026-12-22 by the owner's amendment below.
+- **Amended pick: a provider list, the admin chooses.** Anthropic, OpenAI, Google Gemini and Mistral to start, plus an
+  OpenAI-compatible endpoint for others, including a self-hosted model. Every provider sits behind **one interface** in the
+  server and goes over the **same HTTP/1.1 client** (below), so the framing is reviewed once. One key per provider in the
+  vault; only the chosen provider's key is ever read. Three real request shapes (Anthropic, OpenAI, Gemini); Mistral and
+  the compatible endpoint use OpenAI's. No model is hard-coded and there is no default model: the admin picks it.
+- **The client (picked, option A):** a thin `in_app_ai/https.rs` over `fathom-http1` unchanged, with the connect and TLS
+  steps and the `internal()`/`choose()` address guard modelled on `vault_outside/https.rs`, a 120 s timeout and a 1 MiB
+  answer cap, no streaming. It is a third use of rustls on `ring`, which needs the owner's approval on a card (the first
+  was r34-vault-ring, the second d49). No new crate.
+- **What each provider's terms mean for the screen** (looked up 2026-12-22; see the note): the banner names the provider
+  and states the longest documented retention: Anthropic 30 days (its two pages disagree), OpenAI 30 days, Gemini 55
+  days by default and **only on a billing-enabled key** (the free tier trains on data), Mistral **not established**, a
+  compatible endpoint unknown (the host's own terms). Zero retention is by contract with Anthropic, OpenAI and Mistral and,
+  for Gemini, means Vertex AI, which is another product. Regions: Anthropic US or global, OpenAI several, Mistral EU,
+  US or global, Gemini none established. Admins set these on the provider's side; Fathom cannot verify them.
+- An OpenAI-compatible host on a private network must be listed by the operator, as outside vault hosts are, and is never
+  reached by default; the banner names the host, not just a vendor.
 
 ### 3. Where the key lives
 
@@ -92,6 +109,8 @@ sends design content to a model; the person's own app does. So the questions are
 
 In this order, each with a Sign-offs card for its look: (1) the server switch, the key slot in the vault and the
 "never to a model" flag, with no model call; (2) the reading path, which reuses `ai_reading.rs` unchanged; (3) drafts as
-proposals; (4) the audit and the caps. Before step 2 the provider's retention, training, regional and pricing terms
-must be looked up and dated here (CLAUDE.md rule 1): they are still **not established**. A new crate, package or the
-provider client goes to the director before it is added.
+proposals; (4) the audit and the caps. The provider terms are looked up and dated in the note named above; **Mistral's
+default retention and training, Gemini's regions and every provider's DPA text are still not established** and are
+checked before each provider's adapter is built. Each adapter is built and reviewed on its own, and its request headers
+and paths are checked against that provider's documentation at that time. A new crate or package goes to the director
+before it is added.
