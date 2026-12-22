@@ -631,6 +631,35 @@ fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
         "{:?}",
         out.fragment.pending
     );
+    // #540's final check: a first one not kept, for its quotes, still comes first, so the one
+    // after it is not taken for the first and kept.
+    for second in ["traffic-group S3cretPw99 x", "traffic-group S3cretPw99"] {
+        let out = read(&format!("cm traffic-group /Common/traffic-group-1 {{\n    unit-id 1\n}}\nnet self /Common/self_float {{\n    traffic-group \"traffic-group-1\"\n    {second}\n}}\n"));
+        assert!(
+            !holds(&out, "S3cretPw99"),
+            "{second}: {}",
+            out.capture.text()
+        );
+    }
+    // Nor a third that names the same group as the second.
+    let out = read("net self /Common/self_float {\n    traffic-group g1\n    traffic-group S3cretPw99\n    traffic-group S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+}
+
+/// The generator on main at b2b5e592 (seed 1797971350735088162): the paste twice over, each copy
+/// with a `net self` block repeated, its second copy naming a defined traffic group and then the
+/// password. The second paste's second group repeated the first paste's, so it was folded into
+/// that edge and its line kept. Past a bound of one, a repeat is not folded now: every line past
+/// the first group is destroyed, in every copy.
+#[test]
+fn a_repeated_self_block_keeps_no_second_traffic_group() {
+    let once = "cm traffic-group /Common/tg19 {\n    unit-id 5\n}\nnet self /Common/f19 {\n    address 10.4.19.2/24\n    traffic-group /Common/tg19\n}\nnet self /Common/f19 {\n    traffic-group /Common/tg19\n    traffic-group Sq7k.X6.AXBVyeZp4w\n}\n";
+    for paste in [once.to_owned(), once.repeat(2), once.repeat(3)] {
+        let out = read(&paste);
+        assert!(!holds(&out, "Sq7k"), "{}", out.capture.text());
+        let text = out.capture.text();
+        assert!(text.contains("traffic-group /Common/tg19"), "{text}");
+    }
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
@@ -2068,6 +2097,41 @@ fn self_ips_naming_undefined_traffic_groups_read_in_linear_time() {
     let full = time(8_000);
     let ratio = full.as_secs_f64() / quarter.as_secs_f64().max(1e-3);
     assert!(ratio < 7.0, "2,000 took {quarter:?}, 8,000 took {full:?}");
+}
+
+/// #540's final check: one self IP with many lines naming groups the paste never defines was
+/// still quadratic, in the check for a duplicate pending edge, which walked every earlier one
+/// from the same self (60,000 lines took 21 s, 240,000 took 435 s). It looks up the same target
+/// alone now. In a debug build 40,000 lines take 4.1 times what 10,000 do, and 10.6 times with
+/// the walk put back; each is timed twice and the faster kept. Only the first line is read;
+/// every later one is destroyed.
+#[test]
+fn one_self_ip_naming_many_undefined_traffic_groups_reads_in_linear_time() {
+    let time = |n: usize| {
+        let body: String = (0..n)
+            .map(|i| format!("    traffic-group g{i}\n"))
+            .collect();
+        let paste = format!("net self s {{\n{body}}}\n");
+        (0..2)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let out = read(&paste);
+                let took = started.elapsed();
+                assert_eq!(out.fragment.pending.len(), 1);
+                took
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let quarter = time(10_000);
+    let full = time(40_000);
+    let ratio = full.as_secs_f64() / quarter.as_secs_f64().max(1e-3);
+    assert!(ratio < 7.0, "10,000 took {quarter:?}, 40,000 took {full:?}");
+    let out =
+        read("net self s {\n    traffic-group g1\n    traffic-group g2\n    traffic-group g3\n}\n");
+    let text = out.capture.text();
+    assert!(text.contains("traffic-group g1"), "{text}");
+    assert!(!text.contains("g2") && !text.contains("g3"), "{text}");
 }
 
 /// #540's check: the line cap does not bound words, and a list on one line gives a statement per
