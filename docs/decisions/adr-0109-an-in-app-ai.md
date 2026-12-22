@@ -73,15 +73,48 @@ sends design content to a model; the person's own app does. So the questions are
   - **Cloud metadata addresses** (169.254.169.254 and fd00:ec2::254) are refused even when the host is listed.
   - **A self-signed or private CA: `FATHOM_AI_CA`**, a PEM file the operator names. There is no switch that skips
     verification.
-  - **Plain HTTP** (the director's default pick, on the owner's next card): allowed only for a host the operator lists
-    with an explicit `http://` prefix. The admin screen and the banner then say "not encrypted". It is never offered
-    for a public host.
-  - **A key is optional**, for the compatible kind only. Every other provider needs one.
+  - **No plain HTTP, for any provider, self-hosted included** (owner, 2026-12-22: "we need them to be secure as well,
+    whatever the current standard is"; this replaces an earlier draft that allowed `http://` for a listed host). A
+    self-hosted server goes behind TLS, with a reverse proxy in front of it and `FATHOM_AI_CA` for a private CA.
+  - **A key is required for every provider, self-hosted included**, because the proxy can check one. (vLLM's key
+    covers only some paths on its server, one more reason to put a proxy in front.)
   - The admin picks from the operator's listed hosts but cannot add a private one; a tenant never can. The banner
     names the host, not just a vendor.
   - Servers known to speak the OpenAI chat-completions shape (looked up 2026-12-22; see the note): Ollama, vLLM, the
-    llama.cpp server and LM Studio. Each is a plain HTTP server on a local port by default, which is why plain HTTP and
-    the private-host list matter.
+    llama.cpp server and LM Studio. Each serves plain HTTP on a local port by default, so each needs a TLS proxy in
+    front of it to be reached from Fathom.
+
+- **Security standard** (owner, 2026-12-22; applies to every provider and every compatible host). Sources, all read on
+  2026-12-22: OWASP Top 10 for LLM Applications 2025 (genai.owasp.org/llm-top-10, the 2025 edition; LLM01 Prompt
+  Injection, LLM02 Sensitive Information Disclosure, LLM05 Improper Output Handling, LLM06 Excessive Agency, LLM07 System
+  Prompt Leakage, LLM10 Unbounded Consumption); OWASP Server-Side Request Forgery Prevention Cheat Sheet
+  (cheatsheetseries.owasp.org, undated page, stored copy of 2026-12-21); NIST's notice "NIST will revise TLS guidelines"
+  (csrc.nist.gov/news/2026/nist-will-revise-tls-guidelines, dated 19 Nov 2026, stored copy of 2026-12-21), which says
+  SP 800-52r2 will align with TLS 1.3 (RFC 9846), make TLS 1.2 a "may", disallow TLS 1.2 suites with static key exchange
+  or RSA key exchange, and require AEAD modes. NIST's revision is announced, not published, so the rules below follow its
+  stated direction, not a finished text.
+  - **TLS.** TLS 1.3 is preferred; TLS 1.2 is accepted only with an ECDHE key exchange and an AEAD cipher. Fathom's
+    own dated record of what rustls offers on `ring` is `outbound_tls.rs` (rustls 0.23.46, read from its source on 11 Dec
+    2026): TLS 1.3, and TLS 1.2 with suites that are all ECDHE with an AEAD. docs.rs (rustls 0.23.49, read 2026-12-22)
+    says `DEFAULT_VERSIONS` is currently `ALL_VERSIONS`; it does not list which versions those are, so that is not
+    re-established today. The build must pin the versions and suites explicitly and test them, not rely on defaults.
+    Certificates are always checked; there is no skip-verification switch.
+  - **SSRF** (each item is in OWASP's cheat sheet unless marked): an exact-match host allowlist, lower-cased, with no
+    suffix or substring matching; the name is resolved, every address checked, and the connection goes to the checked
+    address, with the original name kept for SNI and certificate checks; no redirects followed; a fixed scheme and a fixed
+    path per adapter, built by Fathom, never taken from the admin; 169.254.0.0/16, fd00:ec2::254 and
+    metadata.google.internal refused even when listed; IPv4-mapped addresses (::ffff:0:0/96) and the NAT64 prefixes
+    (64:ff9b::/96 and 64:ff9b:1::/48) judged as the IPv4 address they carry, as `internal()` already does for the first two.
+    The same checks apply to retries.
+  - **Model output is untrusted** (LLM05, LLM06, LLM01). It is never executed, never rendered as HTML, and is only ever a
+    proposal a person accepts through the same checks as any AI idea. The model is given no tools. Text in a design is
+    data, never an instruction.
+  - **No secret in a prompt, and the never-to-a-model flag holds** (LLM02, LLM07). The reading path is the connector's
+    allowlist; a design marked never-to-a-model is not read for this, and nothing about it is sent or named.
+  - **Bounded use** (LLM10). Daily caps per person and per organisation, a `max_tokens` on every request, a 120 s
+    timeout and a 1 MiB answer cap.
+  - Not established: whether a given provider or self-hosted server keeps its own copy of what it is sent (the
+    retention table in the note covers the hosted providers; a self-hosted server is its operator's).
 
 ### 3. Where the key lives
 
