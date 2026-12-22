@@ -2042,12 +2042,13 @@ fn past_every_limit_the_secret_after_it_is_destroyed() {
 
 /// The security round on #540: a self IP naming a traffic group the paste never defines looked
 /// its group up by walking every node, so 20,000 of them took 46 s (3.4 s on main, which did not
-/// read the line). The lookup is a range over an index by name now, so the cost is linear: 20,000
-/// take about twice what 10,000 do, where the walk took four times. The ratio is the test, since
-/// the whole cost differs between machines (about 2.3 s in a release build, 10 to 20 s in a debug
-/// one); each size is timed twice and the faster kept.
+/// read the line). The lookup is a range over an index by name now, so the cost is linear. The
+/// ratio is the test, since the whole cost differs between machines and builds: 8,000 selves are
+/// timed against 2,000, each twice and the faster kept. In a debug build that gives 4.1, and 10.1
+/// with the walk put back, so the bound of 7 sits well clear of both (#540's final check: a bound
+/// of 2.75 for twice the selves was too near the 1.6 to 2.5 it measured, and failed on main).
 #[test]
-fn twenty_thousand_self_ips_naming_undefined_traffic_groups_read_in_linear_time() {
+fn self_ips_naming_undefined_traffic_groups_read_in_linear_time() {
     let time = |n: usize| {
         let paste: String = (0..n)
             .map(|i| format!("net self s{i} {{\n    traffic-group g{i}\n}}\n"))
@@ -2063,10 +2064,10 @@ fn twenty_thousand_self_ips_naming_undefined_traffic_groups_read_in_linear_time(
             .min()
             .unwrap_or_default()
     };
-    let half = time(10_000);
-    let full = time(20_000);
-    let ratio = full.as_secs_f64() / half.as_secs_f64().max(1e-3);
-    assert!(ratio < 2.75, "10,000 took {half:?}, 20,000 took {full:?}");
+    let quarter = time(2_000);
+    let full = time(8_000);
+    let ratio = full.as_secs_f64() / quarter.as_secs_f64().max(1e-3);
+    assert!(ratio < 7.0, "2,000 took {quarter:?}, 8,000 took {full:?}");
 }
 
 /// #540's check: the line cap does not bound words, and a list on one line gives a statement per
