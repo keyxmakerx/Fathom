@@ -194,10 +194,23 @@ try {
     await ideasTab.waitFor({ timeout: 20_000 }).catch(() => {});
     check('ideas: a waiting AI idea adds an Ideas tab', (await ideasTab.count()) === 1, (await p3.locator('.phone-tabs button').allInnerTexts()).join('|'));
     if ((await ideasTab.count()) === 1) {
+      // From the Canvas, where the tool row lies under the sheet.
+      await p3.locator('.phone-tabs button', { hasText: /^canvas/i }).first().click();
+      await p3.waitForSelector('.shell-canvas-bar', { timeout: 20_000 }).catch(() => {});
       await ideasTab.click();
       const sheet = p3.getByRole('dialog', { name: 'AI ideas' });
       await sheet.waitFor({ timeout: 10_000 });
       check('ideas: the sheet shows the idea', (await sheet.innerText()).includes('Label both ends of the uplink'));
+      // The canvas's tool row (Rack | Diagram) once lay over this full-screen sheet and covered its first line, because the
+      // row stacked higher than the sheet. Both are fixed or absolute in the page, so the stacking is one comparison.
+      const lay = await p3.evaluate(() => {
+        const sheetEl = document.querySelector('[role="dialog"][aria-label="AI ideas"]');
+        const bar = document.querySelector('.shell-canvas-bar');
+        if (!sheetEl || !bar) return { why: sheetEl ? 'no canvas tool row to test against' : 'no sheet' };
+        const z = (el) => Number(getComputedStyle(el).zIndex);
+        return { why: z(sheetEl) > z(bar) ? '' : 'the canvas tool row stacks over the sheet', sheet: z(sheetEl), bar: z(bar) };
+      });
+      check('ideas: the sheet stacks over the canvas tool row', lay.why === '', JSON.stringify(lay));
       await p3.screenshot({ path: SHOTS + 'phone-06-ideas.png' });
       await sheet.getByRole('button', { name: 'Close' }).first().click();
       check('ideas: Close takes the sheet away', (await sheet.count()) === 0);

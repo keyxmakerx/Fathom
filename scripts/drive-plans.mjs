@@ -502,9 +502,9 @@ try {
       else order.push(d.inPanel ? d.text : '(outside) ' + d.text);
     }
     console.log('    tab order: ' + order.join(' > '));
-    // Past the page's last control the browser wraps through its own chrome: one body stop, and the next control is the bar's first (the brand).
+    // Past the page's last control the browser wraps through its own chrome: one body stop, and the next control is the skip link, the page's first stop.
     const wrapAt = order.indexOf('(BODY)');
-    check('[keys] Tab never drops focus to the body except at the document wrap', fellToBody <= 1 && (wrapAt === -1 || /Fathom$/.test(order[wrapAt + 1] ?? '') || wrapAt === order.length - 1), `${fellToBody} at ${wrapAt}`);
+    check('[keys] Tab never drops focus to the body except at the document wrap', fellToBody <= 1 && (wrapAt === -1 || /(Fathom|Skip to the page)$/.test(order[wrapAt + 1] ?? '') || wrapAt === order.length - 1), `${fellToBody} at ${wrapAt}`);
     check('[keys] Tab reaches the Start the maintenance button', order.includes('Start the maintenance'));
     check('[keys] the panel header comes before its body in the tab order', order.findIndex((t) => t.startsWith('Fold ')) === -1 || order.indexOf('Start the maintenance') > -1);
     // Reorder and remove: the button that was pressed may go or turn off; focus must stay in the panel.

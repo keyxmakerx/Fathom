@@ -968,6 +968,14 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         }
         // The client gates before sending, so a hit here means an old or hostile client,
         // not a real capture or note: refused before the write, never stored.
+        DesignError::LineTooLong { kind, line } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "that payload's {kind} text, line {line}: {}\n",
+                fathom_workspace::LINE_TOO_LONG
+            ),
+        )
+            .into_response(),
         DesignError::CredentialInPayload { kind, line } => (
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
@@ -3221,16 +3229,21 @@ async fn store_file_handler(
             // Valid UTF-8 by the sniff. A file is a device config as often as prose, so the
             // bare-adjacency check a `Capture` gets applies; the browser's gate ran first.
             let text = core::str::from_utf8(&body).ok()?;
-            Some(fathom_workspace::credential_line(
-                text.trim_start_matches('\u{feff}'),
-                true,
-            ))
+            let text = text.trim_start_matches('\u{feff}');
+            Some(match fathom_workspace::long_line(text) {
+                Some(line) => Err(line),
+                None => Ok(fathom_workspace::credential_line(text, true)),
+            })
         })
         .await
         .map_err(|_| DesignError::FileTypeRefused)?
         .ok_or(DesignError::FileTypeRefused)?;
-        if let Some(line) = found {
-            return Err(DesignError::CredentialInPayload { kind: "File", line }.into());
+        match found {
+            Err(line) => return Err(DesignError::LineTooLong { kind: "File", line }.into()),
+            Ok(Some(line)) => {
+                return Err(DesignError::CredentialInPayload { kind: "File", line }.into())
+            }
+            Ok(None) => {}
         }
     }
     let id = designs::store_file_in_tx(&tx, &auth, design_id, scope, &signed.body).await?;

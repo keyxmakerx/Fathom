@@ -17,6 +17,7 @@ use deadpool_postgres::{Pool, Transaction};
 use fathom_server::authority::{self, Capability, GrantFacts, SoftwareKey};
 use fathom_server::crypto::{self, Key32};
 use fathom_server::device_reading::{self, Protocol};
+use fathom_server::estate;
 use fathom_server::grants::{self, Authority, EpochWatch, GenesisGrant, GrantRequest};
 use fathom_server::keys::{self, KeyRing};
 use fathom_server::repo::{self, AccountId, OrganisationId, ScopeKind};
@@ -178,6 +179,17 @@ async fn a_member(
     name: &str,
     capability: Option<Capability>,
 ) -> Person {
+    a_member_in(pool, ring, estate, name, None, capability).await
+}
+
+async fn a_member_in(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    name: &str,
+    scope: Option<repo::ScopeId>,
+    capability: impl Into<Option<Capability>>,
+) -> Person {
     let person = an_account(pool, name).await;
     repo::add_member(
         pool,
@@ -189,7 +201,7 @@ async fn a_member(
     .await
     .expect("membership");
     enrol_account_key(pool, ring, estate.organisation, &person).await;
-    if let Some(capability) = capability {
+    if let Some(capability) = capability.into() {
         let subject = person.account;
         let mut client = pool.get().await.unwrap();
         let tx = client.transaction().await.unwrap();
@@ -208,7 +220,7 @@ async fn a_member(
             &tx,
             &auth,
             &GrantRequest {
-                scope: None,
+                scope,
                 subject,
                 capability,
                 expires_at_unix: now_unix() + 30 * 24 * 3600,
@@ -1206,6 +1218,319 @@ async fn a_device_is_read_only_with_a_read_only_snmp_login_marked_on_it_or_set_f
         .unwrap()
         .with_snmp_auth(Some("sha256"))
         .is_err());
+}
+
+/// A design with one device at `address`, in a new folder of its own; the folder and the design.
+async fn a_design_with_a_device_at(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    seed: u128,
+    address: &str,
+) -> (repo::ScopeId, String) {
+    use fathom_graph::{
+        Actor, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+    };
+    use fathom_id::Ulid;
+    use fathom_ir::generated::ir_types::{DeviceField, NodeKind};
+    use fathom_ir::scalar;
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(fathom_graph::BatchId(Ulid(seed * 10)), "device")
+        .unwrap();
+    let device = g
+        .insert_node(NodeKind::Device, Ulid(seed * 10 + 1), prov.clone())
+        .unwrap();
+    g.set_field(
+        device.into(),
+        DeviceField::ManagementAddress.key(),
+        scalar::IpAddr(address.parse().expect("an address")),
+        prov,
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    let plain = fathom_workspace::write_plain(&g).unwrap();
+    a_saved_design(pool, ring, estate, &plain).await
+}
+
+/// `plain` saved as a design in a folder of its own. Answers the folder and the design.
+async fn a_saved_design(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    plain: &[u8],
+) -> (repo::ScopeId, String) {
+    let steward = estate.steward.account;
+    let scope = repo::create_scope(
+        pool,
+        estate.organisation,
+        steward,
+        None,
+        ScopeKind::Network,
+        &unique("folder"),
+    )
+    .await
+    .expect("folder")
+    .id;
+    let design = fathom_server::designs::create_design(pool, estate.organisation, steward, scope)
+        .await
+        .expect("design");
+    let schema = fathom_ir::generated::ir_types::SCHEMA_VERSION
+        .strip_prefix("0.")
+        .and_then(|m| m.parse().ok())
+        .unwrap();
+    fathom_server::designs::write_version(
+        pool,
+        ring,
+        estate.organisation,
+        steward,
+        design,
+        plain,
+        schema,
+    )
+    .await
+    .expect("saved");
+    (scope, design.to_string())
+}
+
+/// **A range's login is never opened for someone at an address that is also drawn in a design
+/// they cannot read, whatever way the address is written there** (security audit 2026-12-21,
+/// finding 3). A login marked on the device itself still is.
+#[tokio::test]
+async fn a_ranges_login_stays_shut_where_the_address_is_drawn_out_of_sight() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let (own_folder, own) =
+        a_design_with_a_device_at(&pool, &ring, &estate, 9_401, "10.20.0.9").await;
+    a_design_with_a_device_at(&pool, &ring, &estate, 9_402, "::ffff:10.20.0.9").await;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let bob = a_member_in(
+        &pool,
+        &ring,
+        &estate,
+        "bob",
+        Some(own_folder),
+        Capability::Draw,
+    )
+    .await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    // Marked on `dev-1` of the design, set for the range, and used here on `dev-2`.
+    let login = an_snmp_login(&pool, &ring, &estate, &alice, &a, &fk, &own, true).await;
+
+    let attempt = |who: &Person, element: &str, address: &str, in_range: bool| {
+        let mut t = target(&own, address);
+        t.element = element.to_string();
+        t.range.login = in_range.then(|| login.id.clone());
+        let (fk, id) = (Arc::clone(&fk), login.id.clone());
+        with_auth(&pool, &ring, org, who.account, move |tx, auth| {
+            Box::pin(async move {
+                device_reading::withhold_range_login(tx, auth, None, &mut t).await?;
+                device_reading::open_login(tx, auth, &fk, &t, Protocol::Snmp, &id)
+                    .await
+                    .map(|(l, _)| l.user.clone())
+            })
+        })
+    };
+    attempt(&alice, "dev-2", "10.20.0.9", true)
+        .await
+        .expect("alice can read both designs");
+    attempt(&bob, "dev-2", "10.20.0.10", true)
+        .await
+        .expect("an address drawn nowhere else");
+    let filed = chain_types(org).await.len();
+    let refused = attempt(&bob, "dev-2", "10.20.0.9", true).await;
+    let none = attempt(&bob, "dev-2", "10.20.0.9", false).await;
+    assert!(matches!(none, Err(VaultError::NotAllowed(_))), "{none:?}");
+    assert_eq!(format!("{refused:?}"), format!("{none:?}"));
+    assert_eq!(chain_types(org).await.len(), filed, "nothing was opened");
+    attempt(&bob, "dev-1", "10.20.0.9", true)
+        .await
+        .expect("marked on the device by the person who holds it");
+}
+
+/// A design with one NAT pool from `lo` to `hi`, or of `lo` alone when `hi` is empty, in plain.
+fn a_pool_design(seed: u128, lo: &str, hi: &str) -> Vec<u8> {
+    use fathom_ir::generated::ir_types::{NatPoolField, NodeKind};
+    let mut fields = vec![(NatPoolField::Address.key(), lo)];
+    if !hi.is_empty() {
+        fields.push((NatPoolField::AddressTo.key(), hi));
+    }
+    a_design_of_one(seed, NodeKind::NatPool, &fields)
+}
+
+/// A design with one thing of `kind` and these fields, in plain.
+fn a_design_of_one(
+    seed: u128,
+    kind: fathom_ir::generated::ir_types::NodeKind,
+    fields: &[(fathom_ir::bag::FieldKey, &str)],
+) -> Vec<u8> {
+    use fathom_graph::{
+        Actor, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp, UserId,
+    };
+    use fathom_id::Ulid;
+    let prov = ProvenanceRecord {
+        id: ProvenanceId(Ulid(seed * 10 + 2)),
+        origin: Origin::Hand,
+        asserted_at: Timestamp(0),
+        asserted_by: Actor::User(UserId(Ulid(seed * 10 + 3))),
+        confidence: Confidence::Asserted,
+        supersedes: None,
+    };
+    let mut g = Graph::new();
+    g.begin_batch(fathom_graph::BatchId(Ulid(seed * 10)), "one thing")
+        .unwrap();
+    let pool = g
+        .insert_node(kind, Ulid(seed * 10 + 1), prov.clone())
+        .unwrap();
+    for (key, value) in fields.iter().copied() {
+        let value = fathom_canon::Json::Str(value.to_string());
+        let boxed = fathom_ir::generated::accessors::slot_from_canon(key, &value).unwrap();
+        g.set_field_boxed(pool.into(), key, boxed, prov.clone())
+            .unwrap();
+    }
+    g.end_batch().unwrap();
+    fathom_workspace::write_plain(&g).unwrap()
+}
+
+/// A NAT pool written as one prefix is every address the prefix covers.
+#[test]
+fn a_nat_pools_prefix_counts_for_every_address_in_it() {
+    let (_, _, drawn) = estate::rows_of(&a_pool_design(9_601, "10.20.4.0/22", "")).unwrap();
+    for (address, held) in [
+        ("10.20.4.0", true),
+        ("10.20.6.77", true),
+        ("10.20.7.255", true),
+        ("10.20.8.0", false),
+    ] {
+        assert_eq!(drawn.contains(address.parse().unwrap()), held, "{address}");
+    }
+    let (_, _, one) = estate::rows_of(&a_pool_design(9_602, "10.20.4.9/32", "")).unwrap();
+    assert!(one.contains("10.20.4.9".parse().unwrap()));
+    assert!(!one.contains("10.20.4.8".parse().unwrap()));
+}
+
+/// An overlay network's range is every address its members are given; a range written as its
+/// note or its name is words, and draws nothing.
+#[test]
+fn an_overlays_range_counts_whole_and_its_note_and_name_not_at_all() {
+    use fathom_ir::generated::ir_types::{NodeKind, OverlayNetworkField as F};
+    let drawn = |fields: &[(fathom_ir::bag::FieldKey, &str)]| {
+        let plain = a_design_of_one(9_603, NodeKind::OverlayNetwork, fields);
+        estate::rows_of(&plain).unwrap().2
+    };
+    let network = drawn(&[(F::Range.key(), "100.64.0.0/10")]);
+    assert!(network.contains("100.64.0.0".parse().unwrap()));
+    assert!(network.contains("100.127.3.9".parse().unwrap()));
+    assert!(!network.contains("100.128.0.0".parse().unwrap()));
+    let every = "0.0.0.0-255.255.255.255";
+    assert!(drawn(&[(F::Name.key(), every)]).is_empty());
+    assert!(drawn(&[(F::Note.key(), every)]).is_empty());
+}
+
+/// **A drawn range counts for every address in it, whatever its length, read from the design or
+/// from the index; and a hidden design that cannot be read shuts the range's login but not a
+/// login marked on the device** (the re-check of PR #538, 2026-12-22).
+#[tokio::test]
+async fn a_long_drawn_range_and_an_unreadable_design_shut_the_ranges_login_only() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let (own_folder, own) =
+        a_design_with_a_device_at(&pool, &ring, &estate, 9_501, "10.20.0.9").await;
+    let plain = a_pool_design(9_502, "10.20.0.0/32", "10.20.7.255/32");
+    let (_, hidden) = a_saved_design(&pool, &ring, &estate, &plain).await;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let bob = a_member_in(
+        &pool,
+        &ring,
+        &estate,
+        "bob",
+        Some(own_folder),
+        Capability::Draw,
+    )
+    .await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    let login = an_snmp_login(&pool, &ring, &estate, &alice, &a, &fk, &own, true).await;
+    let attempt = |element: &str, address: &str| {
+        let mut t = target(&own, address);
+        t.element = element.to_string();
+        t.range.login = Some(login.id.clone());
+        let (fk, id) = (Arc::clone(&fk), login.id.clone());
+        with_auth(&pool, &ring, org, bob.account, move |tx, auth| {
+            Box::pin(async move {
+                device_reading::withhold_range_login(tx, auth, None, &mut t).await?;
+                device_reading::open_login(tx, auth, &fk, &t, Protocol::Snmp, &id)
+                    .await
+                    .map(|_| ())
+            })
+        })
+    };
+    for indexed in [false, true] {
+        if indexed {
+            let (plain, hidden) = (plain.clone(), hidden.clone());
+            with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+                Box::pin(async move {
+                    let keys = estate::IndexKeys::derive(auth.tenant_key, &org.to_string());
+                    let (rows, tags, drawn) = estate::rows_of(&plain).unwrap();
+                    let org = org.to_string();
+                    estate::replace_design(tx, &keys, &org, &hidden, 1, &rows, &tags, &drawn)
+                        .await
+                        .unwrap();
+                    Ok::<(), VaultError>(())
+                })
+            })
+            .await
+            .expect("indexed");
+        }
+        for inside in ["10.20.0.0", "10.20.0.50", "10.20.3.9", "10.20.7.255"] {
+            let refused = attempt("dev-2", inside).await;
+            assert!(
+                matches!(refused, Err(VaultError::NotAllowed(_))),
+                "{inside}, indexed {indexed}: {refused:?}"
+            );
+        }
+        attempt("dev-2", "10.20.8.0")
+            .await
+            .expect("just past the range");
+    }
+
+    let plain = a_pool_design(9_503, "192.0.2.1/32", "192.0.2.2/32");
+    let (_, broken) = a_saved_design(&pool, &ring, &estate, &plain).await;
+    attempt("dev-2", "10.20.8.0")
+        .await
+        .expect("a readable design that does not hold it");
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    let changed = su
+        .execute(
+            "UPDATE design_payload SET ciphertext = '\\x00' WHERE design_id = $1",
+            &[&broken],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+    let refused = attempt("dev-2", "10.20.8.0").await;
+    assert!(
+        matches!(refused, Err(VaultError::NotAllowed(_))),
+        "{refused:?}"
+    );
+    attempt("dev-1", "10.20.8.0")
+        .await
+        .expect("a login marked on the device");
 }
 
 fn target(design: &str, address: &str) -> device_reading::Target {

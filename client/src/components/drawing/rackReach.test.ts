@@ -14,7 +14,7 @@ const rack = (id: string, x: number, y: number): Node => ({
   data: { rack: { id } },
 });
 
-type Data = { stub?: unknown; ends?: readonly [unknown, unknown] };
+type Data = { stub?: unknown; ends?: readonly [unknown, unknown]; anchors?: readonly [unknown, unknown] };
 const box = { x: 0, y: 0, w: 10, h: 10 };
 const cable = (data: Data): Edge<Data> => ({
   id: 'c1',
@@ -64,5 +64,26 @@ describe('a cable drawn whole hangs on its racks’ reaches (i72 fix 4)', () => 
     expect(onReach(offRack, ['R1', null])).toBe(offRack);
     const handled = cable({ ends: [box, null] });
     expect(onReach(handled, ['R1', 'R2'])).toBe(handled);
+  });
+});
+
+describe('a band with no port box at either end (rear ports)', () => {
+  const anchors = [{ x: 28, y: 1528 }, { x: 424, y: 1528 }] as const;
+  // The six lonN-a01-cpp1 to lonN-a0M-pp1 bands of the estate scene dip 65, 126 and 187 px below their devices,
+  // which React Flow's own box test (the two devices) left out: they went undrawn while their dips were on screen.
+  it.each(['lon1-a01-cpp1 to lon1-a02-pp1', 'lon1-a01-cpp1 to lon1-a03-pp1', 'lon1-a01-cpp1 to lon1-a04-pp1', 'lon2-a01-cpp1 to lon2-a02-pp1', 'lon2-a01-cpp1 to lon2-a03-pp1', 'lon2-a01-cpp1 to lon2-a04-pp1'])(
+    'hangs on its racks’ reaches once it carries its anchors: %s',
+    () => {
+      const out = onReach(cable({ ends: [null, null], anchors }), ['R1', 'R2']);
+      expect(out).toMatchObject({ source: reachNodeId('R1'), target: reachNodeId('R2'), sourceHandle: REACH_HANDLE, targetHandle: REACH_HANDLE });
+    },
+  );
+  it('and stays on its devices without them', () => {
+    const bare = cable({ ends: [null, null] });
+    expect(onReach(bare, ['R1', 'R2'])).toBe(bare);
+  });
+  it('and with a stub, even with them', () => {
+    const stubbed = cable({ ends: [null, null], anchors, stub: [null, null] });
+    expect(onReach(stubbed, ['R1', 'R2'])).toBe(stubbed);
   });
 });

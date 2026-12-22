@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 const PINNED: &str = concat!(
     "fathom-plain 1\n",
     "THIS FILE IS PLAINTEXT. EVERY PROTECTION THE WORKSPACE HAS ENDS HERE.\n",
-    "schema 0.55\n",
+    "schema 0.54\n",
     "\n",
     r#"{"batches":[{"id":"00000000000000000000000002","label":"seed","ops":[{"add_node":{"node":"device:00000000000000000000000001","prov":"00000000000000000000000003"}}]}],"edges":[],"history":[],"nodes":[{"existence":"00000000000000000000000003","fields":{},"id":"device:00000000000000000000000001"}],"provenance":[{"asserted_at":0,"asserted_by":{"user":"00000000000000000000000004"},"confidence":"asserted","id":"00000000000000000000000003","origin":"hand"}]}"#,
     "\n",
@@ -1310,6 +1310,24 @@ fn a_0_50_header_opens() {
     read_plain(older.as_bytes()).expect("a 0.50 payload opens");
 }
 
+/// BIG-IP HA pairs (0.54) only add optional fields and reference edges: a 0.53 design opens as it is.
+#[test]
+fn a_0_53_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.53", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.53 payload opens");
+}
+
+/// A name on prefixes and ranges (0.53) only adds an optional field: a 0.52 design opens as it is.
+#[test]
+fn a_0_52_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.52", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.52 payload opens");
+}
+
 /// A lesson step's `walk` (0.52) only adds an optional field: a 0.51 design opens as it is.
 #[test]
 fn a_0_51_header_opens() {
@@ -1496,7 +1514,7 @@ fn since_keys_match_the_old_hand_written_tables() {
         (48, &[E::HasArrangementPin]),
         (49, &[E::HasGuest, E::HasGuestNic, E::VNicOn, E::BridgePort]),
         (50, &[E::HasMark]),
-        (55, &[E::FloatsIn, E::OfUnit]),
+        (54, &[E::FloatsIn, E::OfUnit]),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);
@@ -1506,13 +1524,4 @@ fn since_keys_match_the_old_hand_written_tables() {
         let want = edges.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);
         assert_eq!(k.since_minor(), want, "{}", k.name());
     }
-}
-
-/// BIG-IP HA pairs (0.55) only add optional fields and reference edges: a 0.52 design opens as it is.
-#[test]
-fn a_0_52_header_opens() {
-    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
-    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.52", 1);
-    assert_ne!(older, PINNED, "the substitution must have landed");
-    read_plain(older.as_bytes()).expect("a 0.52 payload opens");
 }

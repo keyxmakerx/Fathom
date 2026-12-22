@@ -1,13 +1,17 @@
 //! #524's sixth security round asked for this: random tmsh-shaped pastes, with nested quotes,
 //! braces, long lines, prompts and prose around them, and a secret planted under every
 //! credential key the BIG-IP reader knows, in the place tmsh prints it. Whatever surrounds it,
-//! no piece of the secret may survive the gate. 10,000 cases run in CI; set
-//! `FATHOM_BIGIP_CASES` to run more, and `FATHOM_BIGIP_SEED` to replay one.
+//! no piece of the secret may survive the gate. Its seventh round widened the shapes (one-line
+//! objects whose quotes run over lines, terminal wraps, CRLF, tabs, `\"`, comments, typed
+//! `create`, deeper nesting) and the keys. 10,000 fixed cases run in CI, then 10,000 from a seed
+//! drawn per run and printed; set `FATHOM_BIGIP_CASES` to run more, and `FATHOM_BIGIP_SEED` to
+//! replay one.
 //!
 //! The secrets are what a person types or a device writes: letters, digits and the punctuation
 //! a password field takes, never a quote, a brace, a backslash or a space (a bare value cannot
 //! hold one, and a quoted one is what the prose around it already exercises).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use fathom_ingest::bigip::ingest_bigip;
@@ -104,20 +108,23 @@ fn prose(rng: &mut Rng) -> String {
     out.join(" ")
 }
 
-/// A quoted value: on one line, or over several, its close on a line of its own now and then.
+/// A quoted value: on one line, or over several, its close on a line of its own now and then,
+/// and now and then a `\"` inside it.
 fn quoted(rng: &mut Rng, inner: &str) -> String {
-    match rng.below(5) {
+    match rng.below(7) {
         0 => format!("\"{inner}\""),
         1 => format!("\"{}\n{inner}\n\"", prose(rng)),
         2 => format!("\"{}\n{inner}\nend\"", prose(rng)),
         3 => format!("\"{inner} {}\"", prose(rng)),
+        4 => format!("\"{} \\\" {inner} \\\" {}\"", prose(rng), prose(rng)),
+        5 => format!("\"C:\\dir\\\" {inner}\""),
         _ => format!("\"{}\n{}\n{inner}\"", prose(rng), prose(rng)),
     }
 }
 
 /// A property that holds no secret, with prose that tests the reader's quote and brace state.
 fn noise(rng: &mut Rng, ind: &str) -> String {
-    match rng.below(7) {
+    match rng.below(10) {
         0 | 1 => {
             let p = prose(rng);
             format!("{ind}description {}\n", quoted(rng, &p))
@@ -126,76 +133,137 @@ fn noise(rng: &mut Rng, ind: &str) -> String {
         3 => format!("{ind}app-service none\n"),
         4 => format!("{ind}description \"{}\"\n", "y".repeat(70 + rng.below(60))),
         5 => format!("{ind}description {}\n", prose(rng).replace(['{', '}'], "x")),
+        // A comment, which tmsh never prints inside a block but a person's paste may hold.
+        6 => format!("{ind}# {}\n", prose(rng)),
+        // A block of its own, nested.
+        7 => format!(
+            "{ind}metadata {{\n{ind}    m1 {{\n{ind}        value none\n{ind}    }}\n{ind}}}\n"
+        ),
         _ => format!("{ind}defaults-from /Common/http\n"),
     }
 }
 
-/// A secret's value as written: bare, or quoted (once a value can hold a space).
-fn value(rng: &mut Rng, s: &str, free_text: bool) -> String {
-    if free_text {
-        quoted(rng, s)
-    } else if rng.chance(3) {
-        format!("\"{s}\"")
-    } else if rng.chance(2) {
-        // A secret line long enough to have been wrapped.
-        format!("{s}{}", "k".repeat(70 + rng.below(40)))
-    } else {
-        s.to_owned()
+/// How a credential's value is written under its key.
+#[derive(Clone, Copy, PartialEq)]
+enum Val {
+    /// A word: bare, or quoted.
+    Word,
+    /// Free text, quoted, over lines or not.
+    Free,
+    /// An HTTP request or header carrying it as a Basic credential.
+    Auth,
+}
+
+/// A secret's value as written.
+fn value(rng: &mut Rng, s: &str, kind: Val) -> String {
+    match kind {
+        Val::Free => quoted(rng, s),
+        Val::Auth => {
+            let req = format!("GET / HTTP/1.1\\r\\nAuthorization: Basic {s}\\r\\n");
+            quoted(rng, &req)
+        }
+        Val::Word if rng.chance(3) => format!("\"{s}\""),
+        // A secret line long enough to have been wrapped, or a value long enough that a wrap
+        // falls inside the secret.
+        Val::Word if rng.chance(2) => format!("{s}{}", "k".repeat(70 + rng.below(40))),
+        Val::Word if rng.chance(2) => format!("{}{s}", "k".repeat(40 + rng.below(60))),
+        Val::Word => s.to_owned(),
     }
 }
 
 /// One object with a secret planted under one of its credential keys, and noise around it.
 fn object(rng: &mut Rng, s: &str) -> String {
+    use Val::{Auth, Free, Word};
     let name = format!("/Common/o{}", rng.below(100));
-    // (opening words, blocks to nest in, the key, whether its value is free text)
-    let shapes: [(&str, &[&str], &str, bool); 22] = [
-        ("auth user", &[], "encrypted-password", false),
-        ("auth user", &[], "password", false),
-        ("auth radius-server", &[], "secret", false),
-        ("auth tacacs", &[], "secret", false),
-        ("auth ldap", &[], "bind-pw", false),
-        ("ltm monitor http", &[], "password", false),
-        ("ltm monitor http", &[], "send", true),
-        ("ltm monitor http", &[], "recv", true),
-        ("ltm monitor radius", &[], "secret", false),
-        ("ltm monitor external", &[], "args", true),
-        ("ltm monitor external", &[], "user-defined TOKEN", true),
-        ("ltm data-group internal", &["records", "k1"], "data", true),
-        ("ltm profile client-ssl", &[], "passphrase", false),
-        ("ltm profile server-ssl", &[], "passphrase", false),
-        ("net ipsec ike-peer", &[], "preshared-key", false),
-        ("net ipsec ike-peer", &[], "preshared-key-encrypted", false),
-        ("sys smtp-server", &[], "password", false),
-        ("sys snmp", &["communities", "c1"], "community-name", false),
-        ("sys snmp", &["users", "u1"], "auth-password", false),
-        ("sys snmp", &["traps", "t1"], "community", false),
-        ("sys snmp", &[], "include", true),
-        ("sys syslog", &[], "include", true),
+    // (opening words, blocks to nest in, the key, how its value is written)
+    let shapes: [(&str, &[&str], &str, Val); 36] = [
+        ("auth user", &[], "encrypted-password", Word),
+        ("auth user", &[], "password", Word),
+        ("auth radius-server", &[], "secret", Word),
+        ("auth tacacs", &[], "secret", Word),
+        ("auth ldap", &[], "bind-pw", Word),
+        ("ltm monitor http", &[], "password", Word),
+        ("ltm monitor http", &[], "send", Free),
+        ("ltm monitor http", &[], "send", Auth),
+        ("ltm monitor http", &[], "recv", Free),
+        ("ltm monitor http", &[], "recv-disable", Free),
+        ("ltm monitor radius", &[], "secret", Word),
+        ("ltm monitor external", &[], "args", Free),
+        ("ltm monitor external", &[], "user-defined HDR1", Free),
+        ("ltm data-group internal", &["records", "k1"], "data", Free),
+        ("ltm profile client-ssl", &[], "passphrase", Word),
+        (
+            "ltm profile client-ssl",
+            &["cert-key-chain", "c1"],
+            "passphrase",
+            Word,
+        ),
+        ("ltm profile client-ssl", &[], "proxy-ca-passphrase", Word),
+        ("ltm profile server-ssl", &[], "passphrase", Word),
+        ("ltm profile server-ssl", &[], "c3d-ca-passphrase", Word),
+        ("ltm profile http", &[], "header-insert", Free),
+        ("ltm profile http", &[], "header-insert", Auth),
+        (
+            "ltm policy",
+            &["rules", "r1", "actions", "0"],
+            "location",
+            Free,
+        ),
+        (
+            "ltm policy",
+            &["rules", "r1", "conditions", "0"],
+            "expression",
+            Free,
+        ),
+        (
+            "apm policy agent variable-assign",
+            &["variables", "v1"],
+            "expression",
+            Free,
+        ),
+        (
+            "sys application service",
+            &["variables", "v1"],
+            "value",
+            Free,
+        ),
+        ("net ipsec ike-peer", &[], "preshared-key", Word),
+        ("net ipsec ike-peer", &[], "preshared-key-encrypted", Word),
+        ("sys file ssl-key", &[], "passphrase", Word),
+        ("sys smtp-server", &[], "password", Word),
+        ("sys snmp", &["communities", "c1"], "community-name", Word),
+        ("sys snmp", &["users", "u1"], "auth-password", Word),
+        ("sys snmp", &["users", "u1"], "privacy-password", Word),
+        ("sys snmp", &["traps", "t1"], "community", Word),
+        ("sys snmp", &[], "trap-community", Word),
+        ("sys snmp", &[], "include", Free),
+        ("sys syslog", &[], "include", Free),
     ];
-    let (opener, nest, key, free) = shapes[rng.below(shapes.len())];
+    let (opener, nest, key, kind) = shapes[rng.below(shapes.len())];
     let named = !opener.starts_with("sys snmp") && !opener.starts_with("sys syslog");
-    // tmsh's `one-line` form: the whole object on its line.
+    let head = if named {
+        format!("{opener} {name} {{")
+    } else {
+        format!("{opener} {{")
+    };
+    // tmsh's `one-line` form: the whole object on its line, though a quoted value in it may
+    // still run over lines.
     if rng.chance(2) {
-        let v = value(rng, s, false);
-        let mut line = if named {
-            format!("{opener} {name} {{ ")
-        } else {
-            format!("{opener} {{ ")
-        };
+        let mut line = head + " ";
+        if rng.chance(4) {
+            let p = prose(rng);
+            line += &format!("description {} ", quoted(rng, &p));
+        }
         for b in nest {
             line += &format!("{b} {{ ");
         }
-        line += &format!("{key} {v} ");
+        line += &format!("{key} {} ", value(rng, s, kind));
         for _ in nest {
             line += "} ";
         }
         return line + "}\n";
     }
-    let mut text = if named {
-        format!("{opener} {name} {{\n")
-    } else {
-        format!("{opener} {{\n")
-    };
+    let mut text = head + "\n";
     if rng.chance(5) {
         text += &noise(rng, "    ");
     }
@@ -207,7 +275,7 @@ fn object(rng: &mut Rng, s: &str) -> String {
             text += &noise(rng, &ind);
         }
     }
-    text += &format!("{ind}{key} {}\n", value(rng, s, free));
+    text += &format!("{ind}{key} {}\n", value(rng, s, kind));
     if rng.chance(5) {
         text += &noise(rng, &ind);
     }
@@ -221,32 +289,228 @@ fn object(rng: &mut Rng, s: &str) -> String {
     text + "}\n"
 }
 
-/// A paste: objects, now and then after a prompt or a header, around one with a planted secret.
-fn paste(rng: &mut Rng, s: &str) -> String {
+/// A terminal's wrap: every line longer than `width` broken at it.
+fn wrap(text: &str, width: usize) -> String {
     let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let mut col = 0;
+        for c in line.chars() {
+            if col == width && c != '\n' {
+                out.push('\n');
+                col = 0;
+            }
+            out.push(c);
+            col += 1;
+        }
+    }
+    out
+}
+
+/// A paste: objects, now and then after a prompt or a header, around one with a planted secret;
+/// now and then typed at a prompt, wrapped by a terminal, indented with tabs or ended with CRLF.
+/// With it, every word of the objects the reader understands (a pool with its members, a VLAN
+/// with its tag): only these may survive the gate (#524's eighth round).
+fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
+    let mut out = String::new();
+    let mut allowed: BTreeSet<String> = BTreeSet::new();
     if rng.chance(2) {
         out += "#TMSH-VERSION: 17.1.0\n";
     }
     let before = rng.below(3);
     let after = rng.below(3);
-    let filler = |rng: &mut Rng| -> String {
-        let mut t = format!("ltm pool /Common/p{} {{\n", rng.below(100));
-        if rng.chance(6) {
-            t += &noise(rng, "    ");
+    let mut filler = |rng: &mut Rng| -> String {
+        let n = rng.below(100);
+        // #524's ninth round: the secret in prose, in every string an object the reader
+        // understands can carry: a description on a VLAN, an interface, a pool or a virtual, on
+        // one line or over lines, and a quoted name. None of it may survive.
+        if rng.chance(3) {
+            let prose = [
+                format!("the root login is {s}"),
+                format!("switch enable is {s}"),
+                format!("login netops {s} for console"),
+                format!("{s}\nis the password"),
+                format!("notes:\n  {s}\nend"),
+                s.to_owned(),
+            ];
+            let text = prose
+                .get(rng.below(prose.len()))
+                .cloned()
+                .unwrap_or_default();
+            let (head, body, tail) = match rng.below(5) {
+                0 => (format!("net vlan /Common/v{n} {{"), format!("    tag {}", 1 + n), ""),
+                1 => (format!("net interface 1.{} {{", 1 + n % 8), "    disabled".to_owned(), ""),
+                2 => (
+                    format!("ltm virtual /Common/vs{n} {{"),
+                    format!("    destination /Common/10.9.{n}.1:443\n    ip-protocol tcp"),
+                    "",
+                ),
+                3 => (
+                    format!("ltm pool /Common/p{n} {{"),
+                    format!("    members {{\n        10.1.{n}.9:80 {{\n            address 10.1.{n}.9\n        }}\n    }}"),
+                    "",
+                ),
+                _ => {
+                    // A quoted name holding the prose, read nowhere.
+                    let one = text.replace('\n', " ");
+                    (format!("net vlan \"/Common/{one}\" {{"), format!("    tag {}", 1 + n), "x")
+                }
+            };
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|_| tail.is_empty())
+                    .map(str::to_owned),
+            );
+            allowed.extend(body.split_whitespace().map(str::to_owned));
+            if !tail.is_empty() {
+                return format!("{head}\n{body}\n}}\n");
+            }
+            let desc = format!("    description \"{text}\"");
+            return if rng.chance(2) {
+                format!("{head}\n{desc}\n{body}\n}}\n")
+            } else {
+                format!("{head}\n{body}\n{desc}\n}}\n")
+            };
         }
-        t + "}\n"
+        // #539's check: route domains, with the secret as an id, after a `%` (spaced or joined),
+        // as the name a script's or a description's route-domain line gives, and quoted.
+        if rng.chance(2) {
+            let id = 1 + n;
+            let block = format!("net route-domain /Common/rd{id} {{\n    id {id}\n}}\n");
+            let self_ip = format!(
+                "net self /Common/s{n} {{\n    address 10.2.{n}.2%{id}/24\n    vlan /Common/v{n}\n}}\n"
+            );
+            allowed.extend(block.split_whitespace().map(str::to_owned));
+            allowed.extend(self_ip.split_whitespace().map(str::to_owned));
+            let planted = match rng.below(7) {
+                0 => format!("net route-domain /Common/rdx{n} {{\n    id {s}\n}}\n"),
+                1 => format!("net self /Common/t{n} {{\n    address 10.3.{n}.2/24 % {s}\n}}\n"),
+                2 => format!("net route /Common/r{n} {{\n    gw 10.3.{n}.1 % {s}\n    network 0.0.0.0%{s}/0\n}}\n"),
+                3 => format!("net self /Common/t{n} {{\n    address 10.3.{n}.2%{s}/24\n}}\n"),
+                4 => format!("ltm rule /Common/r{n} {{\nwhen HTTP_REQUEST {{\nnet route-domain {s} {{\n    id {id}\n}}\n}}\n}}\n"),
+                5 => format!("net vlan /Common/w{n} {{\n    description \"net route-domain {s} {{\n    id {id}\n}}\"\n    tag {id}\n}}\n"),
+                _ => format!("net route-domain \"/Common/{s}\" {{\n    id {id}\n}}\n"),
+            };
+            // The planted object's own name is one the reader reads: only the secret may not stay.
+            let head = planted.lines().next().unwrap_or_default();
+            // And the description case's VLAN tag.
+            allowed.extend(["tag".to_owned(), id.to_string()]);
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|w| !w.contains(s))
+                    .map(str::to_owned),
+            );
+            return match rng.below(3) {
+                0 => format!("{planted}{block}{self_ip}"),
+                1 => format!("{block}{planted}{self_ip}"),
+                _ => format!("{block}{self_ip}{planted}"),
+            };
+        }
+        if rng.chance(5) {
+            let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
+            allowed.extend(t.split_whitespace().map(str::to_owned));
+            return t;
+        }
+        let addr = format!("10.1.{n}.{}", 1 + rng.below(250));
+        let known = format!(
+            "ltm pool /Common/p{n} {{\n    members {{\n        {addr}:80 {{\n            address {addr}\n        }}\n    }}\n}}\n"
+        );
+        allowed.extend(known.split_whitespace().map(str::to_owned));
+        // The same pool with a description, which is not a key the reader keeps for a pool.
+        if rng.chance(6) {
+            let (head, rest) = known.split_once('\n').unwrap_or_default();
+            return format!("{head}\n{}{rest}", noise(rng, "    "));
+        }
+        known
     };
+    const PROMPT: &str = "root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# ";
     for _ in 0..before {
         if rng.chance(2) {
-            out += "root@(bigip1)(cfg-sync Standalone)(Active)(/Common)(tmos)# list\n";
+            out += PROMPT;
+            out += "list\n";
         }
         out += &filler(rng);
     }
-    out += &object(rng, s);
+    let object = object(rng, s);
+    if rng.chance(1) {
+        // Typed at a prompt: `create` or `modify`, then the object.
+        out += PROMPT;
+        out += rng.pick(&["create ", "modify "]);
+    }
+    out += &object;
     for _ in 0..after {
         out += &filler(rng);
     }
-    out
+
+    if rng.chance(2) {
+        out = out.replace("    ", "\t");
+    }
+    if rng.chance(2) {
+        out = wrap(&out, *[80usize, 100, 132].get(rng.below(3)).unwrap_or(&80));
+    }
+    if rng.chance(2) {
+        out = out.replace('\n', "\r\n");
+    }
+    (out, allowed)
+}
+
+/// The stored words that are not a marker, a brace or a quote, nor a word of an object the
+/// reader understands: each one is a byte kept that no allowlisted key holds.
+fn strays(stored: &str, allowed: &BTreeSet<String>) -> Vec<String> {
+    // Markers: `<REDACTED:…>` and the sweep's sketches (`<word>`, `<quoted:12>`).
+    let mut plain = String::with_capacity(stored.len());
+    let mut inside = false;
+    for c in stored.chars() {
+        match c {
+            '<' => inside = true,
+            '>' if inside => {
+                inside = false;
+                plain.push(' ');
+            }
+            _ if inside => {}
+            _ => plain.push(c),
+        }
+    }
+    plain
+        .split_whitespace()
+        .filter(|w| !w.chars().all(|c| matches!(c, '{' | '}' | '"')))
+        .filter(|w| !allowed.contains(*w))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether any piece of the secret is in the stored text: its marked head, its marked tail, or
+/// its middle, with line breaks taken out so that a piece split by a wrap is found too.
+fn kept(stored: &str, s: &str) -> bool {
+    let joined: String = stored
+        .chars()
+        .filter(|c| *c != '\n' && *c != '\r')
+        .collect();
+    let middle = &s[4..s.len() - 4];
+    [&s[..8], &s[s.len() - 8..], middle]
+        .iter()
+        .any(|p| joined.contains(p))
+}
+
+/// Runs the cases from `seeds` and returns what any kept, at most five.
+fn run(dict: &Dictionary, seeds: impl Iterator<Item = u64>) -> Vec<String> {
+    let mut leaks = Vec::new();
+    for seed in seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let s = secret(&mut rng);
+        let (text, allowed) = paste(&mut rng, &s);
+        let out = ingest_bigip(text.as_bytes(), dict).expect("within the caps");
+        let stored = out.capture.text();
+        let stray = strays(stored, &allowed);
+        if kept(stored, &s) || !stray.is_empty() {
+            leaks.push(format!(
+                "seed {seed}, secret {s}, kept outside the allowlist: {stray:?}\n{text}---\n{stored}"
+            ));
+            if leaks.len() >= 5 {
+                break;
+            }
+        }
+    }
+    leaks
 }
 
 #[test]
@@ -257,25 +521,24 @@ fn a_planted_secret_never_survives_a_generated_paste() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(10_000);
-    let only: Option<u64> = std::env::var("FATHOM_BIGIP_SEED")
+    if let Some(seed) = std::env::var("FATHOM_BIGIP_SEED")
         .ok()
-        .and_then(|v| v.parse().ok());
-    let mut kept: Vec<String> = Vec::new();
-    for seed in only.map_or(1..=cases, |s| s..=s) {
-        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let s = secret(&mut rng);
-        let text = paste(&mut rng, &s);
-        let out = ingest_bigip(text.as_bytes(), &dict).expect("within the caps");
-        let stored = out.capture.text();
-        // Any piece of it: its marked head, its marked tail, or the middle.
-        let middle = &s[4..s.len() - 4];
-        let pieces = [&s[..8], &s[s.len() - 8..], middle];
-        if pieces.iter().any(|p| stored.contains(p)) {
-            kept.push(format!("seed {seed}, secret {s}\n{text}---\n{stored}"));
-            if kept.len() >= 5 {
-                break;
-            }
-        }
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        let leaks = run(&dict, seed..=seed);
+        assert!(leaks.is_empty(), "{}", leaks.join("\n=====\n"));
+        return;
     }
-    assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
+    // The fixed seeds, the same on every run, then as many again from a seed this run draws,
+    // printed so that a failure can be replayed with FATHOM_BIGIP_SEED.
+    let mut leaks = run(&dict, 1..=cases);
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+        | (1 << 40);
+    println!("bigip_generated: random seeds {base}..{}", base + cases);
+    if leaks.is_empty() {
+        leaks = run(&dict, base..base + cases);
+    }
+    assert!(leaks.is_empty(), "{}", leaks.join("\n=====\n"));
 }

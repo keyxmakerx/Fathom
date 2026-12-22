@@ -1,0 +1,4 @@
+ltm monitor http m {
+    # say "hi
+    recv "Sq7kHunter22Zp4w"
+}

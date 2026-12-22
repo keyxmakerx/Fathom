@@ -51,6 +51,26 @@ pub struct Cidr {
 }
 
 impl Cidr {
+    /// The prefix length: 0 means every address.
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    /// An IPv6 range written inside the IPv4-mapped block (`::ffff:a.b.c.d/n`, n of 96 or more).
+    /// A client's mapped address is read as plain IPv4 before it is compared, so such a range can
+    /// never match anything; it is refused where a list is written, not accepted and dead.
+    pub fn is_ipv4_mapped_range(&self) -> bool {
+        matches!(self.network, IpAddr::V6(v6) if self.prefix >= 96 && v6.to_ipv4_mapped().is_some())
+    }
+}
+
+impl std::fmt::Display for Cidr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+impl Cidr {
     /// Parses one entry. A bare address is a range of one. Refuses a prefix
     /// longer than the family allows and anything that is not an address.
     pub fn parse(text: &str) -> Option<Self> {
@@ -268,8 +288,12 @@ impl ClientAddress {
             .get_all(name)
             .iter()
             .rev()
-            .filter_map(|line| line.to_str().ok())
-            .flat_map(|line| line.rsplit(',').map(str::trim))
+            .map(|line| String::from_utf8_lossy(line.as_bytes()).into_owned())
+            .flat_map(|line| {
+                line.rsplit(',')
+                    .map(|e| e.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
             .filter(|entry| !entry.is_empty())
             .nth(self.hops - 1)
             .map(|entry| entry.chars().take(255).collect())
@@ -577,5 +601,26 @@ mod tests {
         assert_eq!(address_class("unknown"), None);
         assert_eq!(address_class(""), None);
         assert_eq!(address_class("203.0.113.9-42-7"), None);
+    }
+    #[test]
+    fn a_line_with_a_non_ascii_byte_still_gives_the_address_the_proxy_wrote() {
+        // A client writes a byte above 0x7f in its own X-Forwarded-For; the trusted proxy
+        // appends the real address to the same line. Dropping the whole line made the
+        // proxy itself the "client", which an allow-list of the proxy's range would pass.
+        let p = policy(&["10.0.0.0/8"]);
+        let mut h = HeaderMap::new();
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_bytes(b"\x80, 198.51.100.7").expect("header"),
+        );
+        assert_eq!(p.of(&h, &from("10.0.0.1")), "198.51.100.7");
+        // The same on its own line, and with the bad byte inside the entry before it.
+        let mut h = HeaderMap::new();
+        h.append(
+            "x-forwarded-for",
+            HeaderValue::from_bytes(b"1.2.\xff.4").expect("header"),
+        );
+        h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.8"));
+        assert_eq!(p.of(&h, &from("10.0.0.1")), "198.51.100.8");
     }
 }

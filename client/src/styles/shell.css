@@ -803,6 +803,15 @@ button.shell-admin-pill {
   cursor: pointer;
 }
 
+/* A row with its reason beside it can be wider than a phone: it wraps, so the menu never grows a sideways scrollbar
+   (and, with it, a second one down the side). */
+.shell-popover {
+  max-width: calc(100vw - var(--s4));
+}
+.shell-popover__row:has(.shell-doing__hint) {
+  white-space: normal;
+}
+
 .shell-popover__row:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--control-on);
   box-shadow: none;
@@ -1000,6 +1009,24 @@ button.shell-admin-pill {
 }
 
 /* Read by screen readers, never drawn. */
+.shell__skip {
+  position: absolute;
+  top: var(--s2);
+  left: var(--s2);
+  z-index: var(--z-egress);
+  padding: var(--s2) var(--s3);
+  background: var(--ink);
+  color: var(--page);
+  font-size: var(--t-small);
+  transform: translateY(-300%);
+}
+.shell__skip:focus {
+  transform: none;
+}
+#shell-main:focus {
+  outline: none;
+}
+
 .shell__sr-only {
   position: absolute;
   width: 1px;
@@ -1528,4 +1555,26 @@ button.shell-admin-pill {
   gap: var(--s3);
   max-height: min(70vh, 640px);
   overflow-y: auto;
+}
+
+/* Touch: a finger needs 44px, and the bar's own chips are about 28px tall. The hit area grows past the drawn box
+   (an invisible rim) so the bar keeps its height, and a menu's rows take the height outright. */
+@media (pointer: coarse), (max-width: 720px) {
+  .shell-chip,
+  .shell-account,
+  .shell-pill__btn,
+  .shell-pill__value {
+    position: relative;
+  }
+  .shell-chip::after,
+  .shell-account::after,
+  .shell-pill__btn::after,
+  .shell-pill__value::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+  .shell-popover__row {
+    min-height: 44px;
+  }
 }

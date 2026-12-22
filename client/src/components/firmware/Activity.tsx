@@ -61,7 +61,7 @@ export function FirmwareActivityList({ api, imageIds, expected = null, title = '
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   if (!api.isSteward) return null;
-  const mine = items?.filter((a) => imageIds.includes(a.imageId)) ?? [];
+  const mine = items?.filter((a) => a.imageId != null && imageIds.includes(a.imageId)) ?? [];
   return (
     <div className="fw-activity" data-testid="fw-activity">
       <div className="fw-label">{title}</div>

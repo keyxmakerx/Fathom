@@ -60,14 +60,6 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  - id: bigip/interface.description
-    path: [net, interface, "$i", description, "$d"]
-    binds:
-      nodes:
-        - { as: n0, kind: Interface, key: "$i", fields: [ { field: name, from: "$i", scalar: InterfaceName }, { field: description, from: "$d", scalar: Text } ] }
-    versions: "*"
-    reviewed_by: <named human>
-
   - id: bigip/interface.disabled
     path: [net, interface, "$i", disabled]
     binds:
@@ -94,17 +86,6 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  - id: bigip/vlan.description
-    path: [net, vlan, "$v", description, "$d"]
-    binds:
-      nodes:
-        - { as: n0, kind: Vlan, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier }, { field: description, from: "$d", scalar: Text } ] }
-    versions: "*"
-    reviewed_by: <named human>
-
-  # A member: an interface (`1.2`) or a trunk. The VLAN's list holds both (net vlan,
-  # "interfaces"); a trunk is read as an interface of its name (README, "Not read").
-  # Tagged and untagged are both memberships; which is which is not kept.
   - id: bigip/vlan.interface
     path: [net, vlan, "$v", interfaces, "$i"]
     partial: true
@@ -160,8 +141,10 @@ entries:
   # network" (net route-domain, tmsh reference 17.0.0); an object's address names its route
   # domain as `A.B.C.D%ID` (TMOS Routing Administration 14.1.0, "About route domain IDs"; both
   # read 2026-12-21). A route domain is read as a routing instance, as an EOS VRF is: the path
-  # trace keeps each table apart. bigip.rs gives a `%ID` the name of the route domain whose `id`
-  # it is, so the block and the addresses meet on one name. Route domain 0 is the default table
+  # trace keeps each table apart. The instance is keyed by its id, so the block (which names it)
+  # and the addresses (`%ID`) meet on one key; bigip.rs keeps a `%ID` only joined to its address
+  # and only when a kept block defines that id, and keeps `$id` and `$rd` only as a number
+  # (#539's check, 2026-12-22). Route domain 0 is the default table
   # ("The BIG-IP system includes a default route domain with an ID of 0"): bigip.rs reads `%0`
   # as no route domain, and its block names no instance. `parent`, `strict`, `vlans` and
   # `routing-protocol` are not read (README).
@@ -169,7 +152,7 @@ entries:
     path: [net, route-domain, "$n", id, "$id"]
     binds:
       nodes:
-        - { as: n0, kind: RoutingInstance, key: "$n", fields: [ { field: name, from: "$n", scalar: Identifier } ] }
+        - { as: n0, kind: RoutingInstance, key: "$id", fields: [ { field: name, from: "$n", scalar: Identifier } ] }
     versions: "*"
     reviewed_by: <named human>
 
@@ -190,7 +173,7 @@ entries:
         - { as: n0, kind: Interface, key: "$s", fields: [ { field: name, from: "$s", scalar: InterfaceName } ] }
         - { as: n1, kind: LogicalUnit, owner: n0, fields: [ { field: index, const_enum: "u32.0" } ] }
         - { as: n2, kind: Address, owner: n1, key: "$a", fields: [ { field: value, from: "$a", scalar: InterfaceAddress }, { field: family, from: "$a", scalar: FamilyOfAddress } ] }
-        - { as: n3, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
+        - { as: n3, kind: RoutingInstance, key: "$rd" }
       edges:
         - { kind: InRoutingInstance, from: n1, to: { node: n3 } }
     versions: "*"
@@ -338,7 +321,7 @@ entries:
     path: [net, route, "$r", gw, "$g", "%", "$rd"]
     binds:
       nodes:
-        - { as: ri, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
+        - { as: ri, kind: RoutingInstance, key: "$rd" }
         - as: route
           kind: StaticRoute
           owner: ri
@@ -352,7 +335,7 @@ entries:
     path: [net, route, "$r", network, "$n", "%", "$rd"]
     binds:
       nodes:
-        - { as: ri, kind: RoutingInstance, key: "$rd", fields: [ { field: name, from: "$rd", scalar: Identifier } ] }
+        - { as: ri, kind: RoutingInstance, key: "$rd" }
         - as: route
           kind: StaticRoute
           owner: ri

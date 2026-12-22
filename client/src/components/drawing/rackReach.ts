@@ -78,16 +78,20 @@ export function reachNodesFor(nodes: readonly Node[], held: ReachHeld): Node[] {
 interface ReachableData extends Record<string, unknown> {
   stub?: unknown;
   ends?: readonly [unknown, unknown];
+  anchors?: readonly [unknown, unknown];
 }
 
 /**
  * A cable or band drawn whole between two rack devices, hung on their racks' reaches. One drawn as stubs stays
  * as it is (its stubs hang on their own devices, `stubEdges.ts`), as does one with an end drawn from React Flow's
- * own handle (no box of its own, such as a port on a wall), whose line starts where the edge does.
+ * own handle (no box of its own, such as a port on a wall), whose line starts where the edge does, unless the band
+ * carries its anchors.
  */
 export function onReach<E extends Edge<ReachableData>>(edge: E, racks: readonly [string | null | undefined, string | null | undefined]): E {
   const [a, b] = racks;
   const ends = edge.data?.ends;
-  if (a == null || b == null || edge.data?.stub != null || ends?.[0] == null || ends[1] == null) return edge;
+  // A band with neither end boxed carries its own anchors, so it hangs on the reaches too and starts where it did.
+  const placed = edge.data?.anchors != null || (ends?.[0] != null && ends[1] != null);
+  if (a == null || b == null || edge.data?.stub != null || !placed) return edge;
   return { ...edge, source: reachNodeId(a), sourceHandle: REACH_HANDLE, target: reachNodeId(b), targetHandle: REACH_HANDLE };
 }

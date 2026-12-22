@@ -272,20 +272,49 @@ try {
   }
 
   // A one-device edit: rename a device in view, timed from the Enter that saves it.
-  const names = await page.evaluate(() => {
-    const out = [];
-    for (const el of document.querySelectorAll('.drawing-chassis__hostname')) {
-      const r = el.getBoundingClientRect();
-      if (r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.width > 4) out.push({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-      if (out.length >= 12) break;
-    }
-    return out;
-  });
+  // The pointer is parked off the drawing first (it was left over a cable by the hover just above, and over the last
+  // device renamed after), and each double-click aims at a name read from the page just then and shown to be the
+  // topmost thing at that point, so a band fanned by the pointer's last place, or a cable's hit path over a name, cannot
+  // take the click: a double-click that opens no field is tried once more on the same device, and the run fails, naming it, if
+  // that opens none either.
+  const namesInView = () =>
+    page.evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('.drawing-chassis__hostname')) {
+        const r = el.getBoundingClientRect();
+        if (!(r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.width > 4)) continue;
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        if (document.elementFromPoint(x, y)?.closest('.drawing-chassis__hostname') !== el) continue;
+        out.push({ x, y, text: el.textContent });
+        if (out.length >= 12) break;
+      }
+      return out;
+    });
   await profileStart('edit');
-  for (let i = 0; i < Math.min(RUNS, names.length); i += 1) {
-    await page.mouse.dblclick(names[i].x, names[i].y);
-    const field = page.locator('input.inline-name');
-    if (!(await field.waitFor({ timeout: 10_000 }).then(() => true, () => false))) break;
+  const renamed = new Set();
+  for (let i = 0; i < RUNS; i += 1) {
+    await page.mouse.move(pane.x + 20, pane.y + 20);
+    await page.waitForTimeout(300);
+    const at = (await namesInView()).find((n) => !renamed.has(n.text) && !n.text.startsWith('bench-'));
+    if (at == null) break;
+    // The same device twice, the second after the pointer has been parked again: a field that still does not open is
+    // a fault of the page, not of where the pointer was, so the run fails naming the device.
+    let field = null;
+    for (let attempt = 1; attempt <= 2 && field == null; attempt += 1) {
+      await page.mouse.dblclick(at.x, at.y);
+      const found = page.locator('input.inline-name');
+      if (await found.waitFor({ timeout: 10_000 }).then(() => true, () => false)) {
+        field = found;
+        break;
+      }
+      console.log(`    rename ${i + 1}: no name field opened on "${at.text}" at ${Math.round(at.x)},${Math.round(at.y)} (attempt ${attempt} of 2)`);
+      await page.keyboard.press('Escape');
+      await page.mouse.move(pane.x + 20, pane.y + 20);
+      await page.waitForTimeout(300);
+    }
+    if (field == null) throw new Error(`rename ${i + 1}: the name field of "${at.text}" never opened, in two tries`);
+    renamed.add(at.text);
     await field.fill(`bench-${i}`);
     const saves = await page.evaluate(() => window.__saveCount__ ?? 0);
     // --profile save: only from the Enter to the frame that shows the new name, each rename's profile added up.

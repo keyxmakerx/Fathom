@@ -4361,7 +4361,17 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
     assert!(String::from_utf8_lossy(&said).contains("\"dropped\":0"));
     assert_eq!(spool_bodies(&superuser, &estate).await.len(), 2);
 
-    // Another host drops what waited for the old one, counted and said; the move itself waits.
+    // Another host is not sent what waited for the old one. The old one still is, ending with the
+    // entry that says shipping moved (security audit of 21 Dec 2026, finding 5).
+    let (status, _) = call(
+        addr,
+        steward,
+        "POST",
+        &path,
+        &body(true, "127.0.0.1", "kinds", Some(&fingerprint)),
+    )
+    .await;
+    assert_eq!(status, "200");
     let (status, said) = call(
         addr,
         steward,
@@ -4371,10 +4381,35 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
     )
     .await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&said));
-    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
-    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 1);
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":0"));
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 5);
+    let before = received.lock().unwrap().len();
+    // Off the operator's list, the host that was left is not reached either.
+    fathom_server::log_ship::worker::tick(&pool, &ring, &delisted, None)
+        .await
+        .unwrap();
+    assert_eq!(received.lock().unwrap().len(), before);
+    fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
+        .await
+        .unwrap();
+    let frames = received.lock().unwrap().clone();
+    assert_eq!(frames.len(), before + 1);
+    let last = String::from_utf8_lossy(frames.last().unwrap()).into_owned();
+    assert_eq!(last.matches("log_shipping_set").count(), 2 * 4, "{last}");
+    assert_eq!(last.matches("\"shipping\":\"changed\"").count(), 3);
+    assert!(
+        last.rfind("\"shipping\":\"moved\"") > last.rfind("\"shipping\":\"changed\""),
+        "the last entry says shipping moved: {last}"
+    );
+    assert!(!last.contains("\"shipping\":\"on\""), "{last}");
+    assert_eq!(
+        spool_bodies(&superuser, &estate).await.len(),
+        1,
+        "the new host does not answer, so its own entry waits"
+    );
 
-    // Turning it off is an entry too, and drops what waits, counted.
+    // Turning it off is an entry too, for the log server that is left. It never answers, so when
+    // its time is up what waited for it is dropped and counted.
     let (status, said) = call(
         addr,
         steward,
@@ -4384,16 +4419,73 @@ async fn log_shipping_needs_a_listed_host_a_pinned_certificate_and_a_steward() {
     )
     .await;
     assert_eq!(status, "200");
-    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":0"));
     assert_eq!(
         org_entries(&superuser, &estate, "log_shipping_set").await,
-        5
+        6
     );
+    fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
+        .await
+        .unwrap();
+    assert_eq!(spool_bodies(&superuser, &estate).await.len(), 2);
+    let listed = || async {
+        superuser
+            .query_one(
+                "SELECT count(*), COALESCE(max(until_at) <= now() + interval '24 hours', true) \
+                   FROM log_ship_leaving WHERE organisation_id = $1",
+                &[&estate.organisation.to_string()],
+            )
+            .await
+            .map(|r| (r.get::<_, i64>(0), r.get::<_, bool>(1)))
+            .expect("left")
+    };
+    assert_eq!(listed().await, (2, true));
+    superuser
+        .execute(
+            "UPDATE log_ship_leaving SET until_at = now() - interval '1 second' \
+              WHERE organisation_id = $1 AND host = '127.0.0.2'",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("time passes");
+    fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
+        .await
+        .unwrap();
     assert!(spool_bodies(&superuser, &estate).await.is_empty());
+    assert_eq!(listed().await.0, 1);
     let (status, said) = call(addr, steward, "GET", &path, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&said).contains("\"on\":false"));
-    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":4"));
+    assert!(String::from_utf8_lossy(&said).contains("\"dropped\":2"));
+
+    // On and straight off again, before anything was sent: the log server hears both, and nothing
+    // more once it is off.
+    for on in [true, false] {
+        let (status, _) = call(
+            addr,
+            steward,
+            "POST",
+            &path,
+            &body(on, "127.0.0.1", "names", Some(&fingerprint)),
+        )
+        .await;
+        assert_eq!(status, "200");
+    }
+    let before = received.lock().unwrap().len();
+    for _ in 0..2 {
+        fathom_server::log_ship::worker::tick(&pool, &ring, &config, None)
+            .await
+            .unwrap();
+    }
+    let frames = received.lock().unwrap().clone();
+    assert_eq!(frames.len(), before + 1);
+    let last = String::from_utf8_lossy(frames.last().unwrap()).into_owned();
+    let on = last.find("\"shipping\":\"on\"").expect("on");
+    assert!(
+        on < last.find("\"shipping\":\"off\"").expect("off"),
+        "{last}"
+    );
+    assert!(spool_bodies(&superuser, &estate).await.is_empty());
     the_chains_verify(&pool, &ring, &estate).await;
 }
 
@@ -4409,6 +4501,10 @@ async fn log_shipping_rows_stay_in_their_tenant_and_the_spool_is_never_rewritten
         (
             "log_ship_spool",
             "UPDATE log_ship_spool SET body_nonce = body_nonce",
+        ),
+        (
+            "log_ship_leaving",
+            "UPDATE log_ship_leaving SET until_at = now()",
         ),
         ("scope_trail_reading", "DELETE FROM scope_trail_reading"),
     ] {

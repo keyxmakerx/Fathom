@@ -218,7 +218,7 @@ impl Kind {
             f("folder", Optional),
             f("note", Optional),
         ];
-        static PREFIX: [FieldSpec; 9] = [
+        static PREFIX: [FieldSpec; 10] = [
             f("prefix", One),
             f("vrf", Optional),
             e("status", One, PREFIX_STATUS),
@@ -228,8 +228,9 @@ impl Kind {
             f("folder", Optional),
             f("vlan", Optional),
             f("note", Optional),
+            f("name", Optional),
         ];
-        static RANGE: [FieldSpec; 8] = [
+        static RANGE: [FieldSpec; 9] = [
             f("range", One),
             f("vrf", Optional),
             e("status", One, STATUS),
@@ -238,6 +239,7 @@ impl Kind {
             f("role", Optional),
             f("folder", Optional),
             f("note", Optional),
+            f("name", Optional),
         ];
         static ADDRESS: [FieldSpec; 9] = [
             f("address", One),
@@ -1368,6 +1370,20 @@ pub async fn create(
     fields: &Fields,
     today: &ir::Date,
 ) -> Result<Record, IpamError> {
+    create_with(tx, auth, keys, kind, fields, today, None).await
+}
+
+/// As [`create`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn create_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    kind: Kind,
+    fields: &Fields,
+    today: &ir::Date,
+    preloaded: Option<&[Record]>,
+) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let fields = with_defaults(kind, fields.clone(), &auth.ctx.actor().to_string(), today);
     let fields = validate(kind, &fields)?;
@@ -1375,12 +1391,19 @@ pub async fn create(
     reader
         .require(tx, text(&fields, "folder"), kind.to_change())
         .await?;
-    let records = all_records(tx, keys, &organisation).await?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
     if records.len() as i64 >= MAX_RECORDS {
         return Err(invalid("this organisation's plan is full"));
     }
-    check_references(tx, &organisation, &records, kind, &fields).await?;
-    check_unique_names(&records, None, kind, &fields)?;
+    check_references(tx, &organisation, records, kind, &fields).await?;
+    check_unique_names(records, None, kind, &fields)?;
     let record = Record {
         id: crate::ids::new_ulid().to_string(),
         kind,
@@ -1388,38 +1411,65 @@ pub async fn create(
         fields,
     };
     write_row(tx, keys, &organisation, &record, true).await?;
-    hold_space(tx, keys, &organisation, &records, &record, false).await?;
+    hold_space(tx, keys, &organisation, records, &record, false).await?;
     record_change(tx, auth, EntryType::IpamRecordCreated, &record).await?;
     Ok(record)
 }
 
-/// Names that are unique: a VRF's, a VLAN group's, an ASN range's, and a
-/// VLAN's name inside its group; a route target's value.
+/// The records that take the name a record of `kind` with `fields` would: names that are unique
+/// are a VRF's, a VLAN group's, an ASN range's, a VLAN's name inside its group, and a route
+/// target's value. `except` is the record being changed.
+pub fn name_holders<'a>(
+    records: &'a [Record],
+    except: Option<&str>,
+    kind: Kind,
+    fields: &Fields,
+) -> Vec<&'a Record> {
+    let same = |field: &str, r: &Record| {
+        let mine = fields.get(field);
+        mine.is_some() && r.fields.get(field) == mine
+    };
+    records
+        .iter()
+        .filter(|r| r.kind == kind && Some(r.id.as_str()) != except)
+        .filter(|r| match kind {
+            Kind::Vrf | Kind::VlanGroup | Kind::AsnRange => same("name", r),
+            Kind::RouteTarget => same("value", r),
+            Kind::Vlan => {
+                r.fields.get("group") == fields.get("group")
+                    && r.fields.get("name") == fields.get("name")
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// The records already in the space a record of `kind` with `fields` would take (a network in a
+/// VRF, a VLAN number in its group, an AS number): what a [`IpamError::Clash`] is about.
+pub fn space_holders<'a>(
+    records: &'a [Record],
+    except: Option<&str>,
+    kind: Kind,
+    fields: &Fields,
+) -> Vec<&'a Record> {
+    let Ok(Some(space)) = space_text(kind, fields) else {
+        return Vec::new();
+    };
+    records
+        .iter()
+        .filter(|r| Some(r.id.as_str()) != except)
+        .filter(|r| space_text(r.kind, &r.fields).ok().flatten().as_ref() == Some(&space))
+        .collect()
+}
+
+/// Names that are unique (see [`name_holders`]).
 fn check_unique_names(
     records: &[Record],
     except: Option<&str>,
     kind: Kind,
     fields: &Fields,
 ) -> Result<(), IpamError> {
-    let others = records
-        .iter()
-        .filter(|r| r.kind == kind && Some(r.id.as_str()) != except);
-    let same = |field: &str| {
-        let mine = fields.get(field);
-        others
-            .clone()
-            .any(|r| mine.is_some() && r.fields.get(field) == mine)
-    };
-    let clash = match kind {
-        Kind::Vrf | Kind::VlanGroup | Kind::AsnRange => same("name"),
-        Kind::RouteTarget => same("value"),
-        Kind::Vlan => others.clone().any(|r| {
-            r.fields.get("group") == fields.get("group")
-                && r.fields.get("name") == fields.get("name")
-        }),
-        _ => false,
-    };
-    if clash {
+    if !name_holders(records, except, kind, fields).is_empty() {
         return Err(invalid(format!(
             "another {} already has that name",
             kind.node_kind().name()
@@ -1438,6 +1488,20 @@ pub async fn update(
     id: &str,
     version: i64,
     fields: &Fields,
+) -> Result<Record, IpamError> {
+    update_with(tx, auth, keys, id, version, fields, None).await
+}
+
+/// As [`update`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn update_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    id: &str,
+    version: i64,
+    fields: &Fields,
+    preloaded: Option<&[Record]>,
 ) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let old = one_record(tx, keys, &organisation, id, true).await?;
@@ -1460,9 +1524,16 @@ pub async fn update(
             .require(tx, old.folder(), Capability::Steward)
             .await?;
     }
-    let records = all_records(tx, keys, &organisation).await?;
-    check_references(tx, &organisation, &records, old.kind, &fields).await?;
-    check_unique_names(&records, Some(id), old.kind, &fields)?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
+    check_references(tx, &organisation, records, old.kind, &fields).await?;
+    check_unique_names(records, Some(id), old.kind, &fields)?;
     let allocated = text(&old.fields, "allocation_key").is_some();
     let record = Record {
         id: old.id.clone(),
@@ -1471,7 +1542,7 @@ pub async fn update(
         fields,
     };
     write_row(tx, keys, &organisation, &record, false).await?;
-    hold_space(tx, keys, &organisation, &records, &record, allocated).await?;
+    hold_space(tx, keys, &organisation, records, &record, allocated).await?;
     record_change(tx, auth, EntryType::IpamRecordChanged, &record).await?;
     Ok(record)
 }
@@ -1489,6 +1560,18 @@ pub async fn delete(
     keys: &IpamKeys,
     id: &str,
 ) -> Result<Record, IpamError> {
+    delete_with(tx, auth, keys, id, None).await
+}
+
+/// As [`delete`], reading the plan from `preloaded` when given (a dry run that is rolled back
+/// leaves the plan as it was, so a caller checking many ideas reads it once).
+pub async fn delete_with(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    keys: &IpamKeys,
+    id: &str,
+    preloaded: Option<&[Record]>,
+) -> Result<Record, IpamError> {
     let organisation = auth.ctx.tenant().to_string();
     let old = one_record(tx, keys, &organisation, id, true).await?;
     let mut reader = Reader::new(tx, auth).await?;
@@ -1503,7 +1586,14 @@ pub async fn delete(
             .require(tx, old.folder(), Capability::Steward)
             .await?;
     }
-    let records = all_records(tx, keys, &organisation).await?;
+    let owned;
+    let records: &[Record] = match preloaded {
+        Some(r) => r,
+        None => {
+            owned = all_records(tx, keys, &organisation).await?;
+            &owned
+        }
+    };
     if let Some(user) = records.iter().find(|r| r.id != old.id && names(r, &old.id)) {
         return Err(IpamError::InUse(format!(
             "a {} still names it",

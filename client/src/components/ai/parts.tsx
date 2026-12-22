@@ -206,3 +206,45 @@ export function until(unix: number, now = Date.now() / 1000): string {
   if (days <= 0) return 'ended';
   return days === 1 ? 'in 1 day' : `in ${days} days`;
 }
+
+
+/** One line of a before-and-after list: a field, what it held, what it will hold. `before` null: nothing was there (an add);
+ * `after` null: it goes (a release). `note` sits after the value, for a value held back. */
+export interface DiffLine {
+  key: string;
+  label: string;
+  before: string | null;
+  after: string | null;
+  /** Shown in place of the new value, when the value is not shown. */
+  held?: string;
+}
+
+/** The old value struck through and the new one in the plan colour, one field a line. Shared by the IP plan idea cards
+ * and the list of what an AI design idea changes, so a person reads one pattern in both (sign-off ai-ip-plan, look A). */
+export function DiffRows({ rows, testId }: { rows: readonly DiffLine[]; testId?: string }) {
+  if (rows.length === 0) return null;
+  return (
+    <dl className="ai-diff" data-testid={testId}>
+      {rows.map((r) => (
+        <div key={r.key} className="ai-diff__row">
+          <dt>{r.label}</dt>
+          <dd>
+            {r.before !== null && <span className="ai-diff__old">{r.before || '(empty)'}</span>}
+            {r.before !== null && r.after !== null && (
+              <>
+                <span aria-hidden="true"> → </span>
+                <span className="sr-only"> becomes </span>
+              </>
+            )}
+            {r.after !== null &&
+              (r.held !== undefined ? (
+                <span className="ai-diff__held">{r.held}</span>
+              ) : (
+                <span className="ai-diff__new">{r.after || '(cleared)'}</span>
+              ))}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
