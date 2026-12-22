@@ -109,7 +109,12 @@ flattened run; a word alone in a container is a value; a script is destroyed who
 opening line is written, its body on one line included (tmsh's `one-line` output); an object line
 inside a credential's multi-line quote stays part of the credential; only a line of three words or
 more before its `{` ends an earlier block; and `Basic`/`Bearer` count only when followed by a
-credential-shaped word, so `description "Basic connectivity"` is kept. Data-group record names are
+credential-shaped word, so `description "Basic connectivity"` is kept. The fifth round (2026-12-21) added: `include` is destroyed wherever it stands (under `sys snmp`
+and `sys syslog` it is net-snmp's and syslog-ng's own config, "not validate[d]" by the system,
+tmsh reference 17.0.0, read from the fetcher's stored copies of 2026-12-18 and 2026-12-19); a quote
+a long credential line's possible continuation leaves open is read as a credential's; a `(tmos)#`
+inside a quote, or on a line begun inside one, is not a prompt; and the line a credential's
+multi-line value closes on is destroyed whole, its braces still counted. Data-group record names are
 kept (the director's call: they are normally addresses, host names or keys). The server's own check (`redact.rs`,
 `keyed_credential`, shared by every platform) also refuses a JSON or form credential that reaches
 it inside a quoted string: `"password":"…"`, `password=…&`, `client_secret`, `apikey=`, escaped
