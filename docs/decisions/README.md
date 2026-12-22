@@ -140,7 +140,7 @@ question was not in the register. *R* is the reversal cost from `73` §1.2 — R
 | **[0106](adr-0106-notices-by-mail.md)** | Notices by mail | Accepted |  |  |
 | **[0107](adr-0107-work-clashes-across-designs-hard-stops-and-freezes.md)** | Work clashes across designs, a Steward's hard stop, and change freezes | Accepted |  |  |
 | **[0108](adr-0108-the-admin-console-rework.md)** | The Admin console rework: Health first, a section list, a second admin's signature, setup codes | Accepted |  |  |
-| **[0109](adr-0109-an-in-app-ai.md)** | An in-app AI: whether to build one, which provider, where the key lives, what leaves the server | Accepted (2026-12-22; nothing built) |  |  |
+| **[0109](adr-0109-an-in-app-ai.md)** | An in-app AI: whether to build one, which provider, where the key lives, what leaves the server | Accepted (2026-12-22; several providers; nothing built) |  |  |
 
 ## What is not reopened
 
