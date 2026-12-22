@@ -140,14 +140,11 @@ pub fn looks_like_bigip(paste: &[u8]) -> bool {
 /// (README-bigip.md, "Open").
 fn prompt_end(text: &str) -> Option<usize> {
     if let Some(at) = text.find("(tmos)#") {
-        // Inside a quoted value it is the value's text (`description "from (tmos)# list"`), not
-        // a prompt: a prompt clears the blocks around it, and the place rules with them
-        // (#524's fifth round). A prompt is printed before anything is typed, so no quote
-        // stands before it.
-        if text.get(..at).is_some_and(|before| before.contains('"')) {
-            return None;
-        }
-        return Some(at + "(tmos)#".len());
+        // A prompt is printed before anything is typed, so it is the whole of what stands before
+        // `(tmos)#`: an optional `user@`, then only `(…)` groups. Anything else is a value's
+        // text (`description "from (tmos)# list"`, #524's fifth round; `description (tmos)#`,
+        // its sixth), and a prompt clears the blocks around it, and the place rules with them.
+        return prompt_groups(text.get(..at)?).then_some(at + "(tmos)#".len());
     }
     if text.starts_with('[') {
         let close = text.find(']')?;
@@ -155,6 +152,34 @@ fn prompt_end(text: &str) -> Option<usize> {
         return Some(close + hash + 1);
     }
     None
+}
+
+/// Whether `before` is what tmsh prints ahead of `(tmos)#`: an optional `user@`, then one or
+/// more `(…)` groups and nothing else (`root@(bigip1)(cfg-sync Standalone)(Active)(/Common)`).
+fn prompt_groups(before: &str) -> bool {
+    let rest = match before.find('@') {
+        Some(at)
+            if before[..at]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) =>
+        {
+            &before[at + 1..]
+        }
+        _ => before,
+    };
+    let mut groups = 0;
+    let mut rest = rest;
+    while let Some(inner) = rest.strip_prefix('(') {
+        let Some(close) = inner.find(')') else {
+            return false;
+        };
+        if inner[..close].contains(['(', '"']) {
+            return false;
+        }
+        rest = &inner[close + 1..];
+        groups += 1;
+    }
+    rest.is_empty() && (groups > 0 || before.is_empty())
 }
 
 /// One open block: the segments every line under it is read with.
@@ -430,18 +455,6 @@ fn ends_in_scheme(text: &str) -> Option<&'static str> {
     })
 }
 
-/// Where the first quote not escaped by a backslash is in `text`.
-fn unescaped_quote(text: &str) -> Option<usize> {
-    let mut escaped = false;
-    text.char_indices()
-        .find(|&(_, c)| {
-            let quote = !escaped && c == '"';
-            escaped = !escaped && c == '\\';
-            quote
-        })
-        .map(|(at, _)| at)
-}
-
 /// Where a quote opened plainly stands, read line by line inside a stretch ([`quote_unsettled`]
 /// has more on stretches).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -455,35 +468,19 @@ enum Plain {
 }
 
 impl Plain {
-    /// The state after `text`: a quote not escaped by a backslash closes an open value wherever
-    /// it is, and opens one only at the start of a word.
+    /// The state after `text`, by the one scan ([`scan`]): a quote opened mid-word holds it.
     fn after(self, text: &str) -> Plain {
-        let mut state = self;
-        let mut escaped = false;
-        let mut word_start = true;
-        for c in text.chars() {
-            if state == Plain::Held {
-                break;
-            }
-            if escaped {
-                escaped = false;
-                word_start = false;
-                continue;
-            }
-            match c {
-                '\\' => escaped = true,
-                '"' => {
-                    state = match state {
-                        Plain::Open => Plain::Closed,
-                        Plain::Closed if word_start => Plain::Open,
-                        _ => Plain::Held,
-                    };
-                }
-                _ => {}
-            }
-            word_start = c.is_whitespace();
+        if self == Plain::Held {
+            return Plain::Held;
         }
-        state
+        let sc = scan(self == Plain::Open, text);
+        if sc.mid_word {
+            Plain::Held
+        } else if sc.quoted {
+            Plain::Open
+        } else {
+            Plain::Closed
+        }
     }
 }
 
@@ -647,23 +644,63 @@ fn brace_delta(text: &str) -> i64 {
     depth
 }
 
-/// The braces in a line of a block read whole that is not a script (`sys file ssl-key`, `sys
-/// crypto key`): `{` less `}` outside quotes, so `passphrase "Ab}12"` does not close the block.
-/// `in_quote` carries a quote left open on to the next line.
-fn brace_delta_quoted(text: &str, in_quote: &mut bool) -> i64 {
-    let mut depth = 0i64;
+/// What one line does to the quote and brace state, read from the state it starts in (#524's
+/// sixth round). Every line of the paste is read by this, whatever else is done with it, so a
+/// quote a line closes is closed and a `}` inside a quote never counts, on every path: a wrapped
+/// rest, a block read whole, a value over lines and an ordinary line alike. tmsh's rule: a quote
+/// not escaped by a backslash closes an open value wherever it is, and opens one only at the
+/// start of a word; a brace counts only outside a quote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scan {
+    /// Open at the line's end.
+    quoted: bool,
+    /// `{` less `}`, outside quotes.
+    delta: i64,
+    /// Where the quote the line began in closes, when it began in one.
+    close: Option<usize>,
+    /// The state is not certain: a quote opened mid-word, or a `\"` that may be a quote in a
+    /// value or a backslash ending one ([`quote_unsettled`]).
+    unsure: bool,
+    /// A quote stood in the middle of a word while none was open.
+    mid_word: bool,
+}
+
+fn scan(quoted: bool, text: &str) -> Scan {
+    let mut at_quote = quoted;
+    let mut delta = 0i64;
+    let mut close = None;
     let mut escaped = false;
-    for c in text.chars() {
+    let mut word_start = true;
+    let mut mid_word = false;
+    for (at, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            word_start = false;
+            continue;
+        }
         match c {
-            _ if escaped => escaped = false,
             '\\' => escaped = true,
-            '"' => *in_quote = !*in_quote,
-            '{' if !*in_quote => depth += 1,
-            '}' if !*in_quote => depth -= 1,
+            '"' if at_quote => {
+                at_quote = false;
+                if quoted && close.is_none() {
+                    close = Some(at);
+                }
+            }
+            '"' if word_start => at_quote = true,
+            '"' => mid_word = true,
+            '{' if !at_quote => delta += 1,
+            '}' if !at_quote => delta -= 1,
             _ => {}
         }
+        word_start = c.is_whitespace();
     }
-    depth
+    Scan {
+        quoted: at_quote,
+        delta,
+        close,
+        unsure: mid_word || quote_unsettled(text),
+        mid_word,
+    }
 }
 
 /// How deep blocks are read; a block opened deeper is read whole and destroyed. The deepest
@@ -814,16 +851,15 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         if blocks.is_empty() && whole_depth == 0 && in_quote.is_none() {
             margin = indent;
         }
-        // A quote in the middle of a word where none is open (`end"`, `5"`) unsettles a line as
-        // `\"` does: tmsh opens a value only at a word's start (#524's last check, B).
-        let start = if in_quote.is_some() || (whole_depth > 0 && whole_quote) {
-            Plain::Open
-        } else {
-            Plain::Closed
-        };
-        if !(whole_depth > 0 && whole_tcl)
-            && (quote_unsettled(&text) || start.after(&text) == Plain::Held)
-        {
+        // The one scan of this line's quotes and braces, from the state the line before left
+        // (#524's sixth round): every branch below reads it, and none counts on its own. A
+        // script's lines follow TCL's rule instead, and are destroyed whole whatever it says.
+        let tcl = whole_depth > 0 && whole_tcl;
+        let began_quoted = !tcl && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
+        let sc = scan(began_quoted, &text);
+        // Where the state is not certain (a `\"`, or a quote in the middle of a word, which
+        // tmsh never opens a value with), everything is held to the end of the object.
+        if !tcl && sc.unsure {
             one_liner_began = blocks.is_empty()
                 && whole_depth == 0
                 && in_quote.is_none()
@@ -840,55 +876,61 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(unmapped());
             continue;
         }
-        let split = long_line
-            .take()
-            .is_some_and(|long| joined_secret(&long, &text));
-        let continues = std::mem::take(&mut may_continue) || split;
-        if wrappable(&capture, span) {
-            long_line = Some(raw_text.clone());
-        }
+        // A wrapped rest of a long credential line is looked for only outside a quote: inside
+        // one, the quote's own rule reads the line (a value that follows a credential is
+        // destroyed to its close).
+        let split = !began_quoted
+            && long_line
+                .take()
+                .is_some_and(|long| joined_secret(&long, &text));
+        let continues = (std::mem::take(&mut may_continue) && !began_quoted) || split;
+        long_line = (!sc.quoted && wrappable(&capture, span)).then(|| raw_text.clone());
 
         if whole_depth > 0 || continues {
             // A line of a block read whole, or possibly the wrapped rest of a credential:
-            // destroyed whole. Its braces still count, so the blocks after it read right.
+            // destroyed whole. Its braces still count, by the one scan, so the blocks after it
+            // read right.
             out.destroy(&capture, span, line.ordinal);
+            let delta = if tcl { brace_delta(&text) } else { sc.delta };
+            may_continue = !sc.quoted && wrappable(&capture, span);
             if whole_depth > 0 {
-                whole_depth += if whole_tcl {
-                    brace_delta(&text)
-                } else {
-                    brace_delta_quoted(&text, &mut whole_quote)
-                };
-                may_continue = wrappable(&capture, span);
+                whole_depth += delta;
+                if !tcl {
+                    whole_quote = sc.quoted;
+                }
+                if whole_depth <= 0 {
+                    // It closed, and so did any blocks around it on this line; a quote still
+                    // open runs on, and is a credential's, as the block was.
+                    for _ in whole_depth..0 {
+                        blocks.pop();
+                    }
+                    whole_depth = 0;
+                    in_quote = (!tcl && whole_quote).then_some(true);
+                    whole_quote = false;
+                }
                 outcomes.push(unmapped());
                 continue;
             }
-            // Quote-aware: the object a long line's possible continuation opens is read whole
-            // to its own close, and a `}` inside a quoted value (`description "a}b"`) does not
-            // end it early and leave the rest read in clear (#524's security round).
-            let mut quote = false;
-            let delta = brace_delta_quoted(&text, &mut quote);
             if delta > 0 {
+                // The object a possible continuation opens is read whole to its own close.
                 whole_depth = delta;
                 whole_tcl = false;
-                whole_quote = quote;
+                whole_quote = sc.quoted;
+                in_quote = None;
             } else {
                 for _ in delta..0 {
                     blocks.pop();
                 }
                 // A quote it leaves open runs on, and is read as a credential's, as the line
-                // was: a value over lines after a long secret line was read in clear from its
-                // second line (#524's fifth round).
-                if quote {
-                    in_quote = Some(true);
-                }
+                // was (#524's fifth round); one it closes is closed (its sixth).
+                in_quote = sc.quoted.then_some(true);
             }
-            may_continue = wrappable(&capture, span);
             outcomes.push(unmapped());
             continue;
         }
 
         if opens_object(&raw_text, &ws) {
-            if in_quote.is_some() {
+            if began_quoted {
                 // Inside a quoted value that runs on, a line that looks like an object is either
                 // part of the value (`description "Owner notes:` then `sys ops team contact {`)
                 // or a new object after a quote a paste cut off. Read neither way: destroyed (fail
@@ -913,14 +955,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // The words this line is read from: all of them, or what follows a prompt or the
         // close of a quoted value begun on an earlier line.
         let mut from_byte = span.start;
-        // A line that began inside a quoted value holds no prompt: a prompt is printed before
-        // anything is typed (#524's fifth round).
-        let began_quoted = in_quote.is_some();
         if let Some(secret) = in_quote {
             // A credential on a later line of a quoted value (a monitor's `send` over lines, a
             // description's `Basic YTpi`) makes the rest of the value a credential too.
             // Escape-aware: `\"` inside the value does not close it (#524's third round, R3-2).
-            let close = unescaped_quote(&text);
+            let close = sc.close;
             let head = close.map_or(text.as_str(), |at| text.get(..at).unwrap_or_default());
             // `Basic` or `Bearer` at the end of the line before, its credentials at the start of
             // this one (#524's second round, R2-3, and third).
@@ -947,22 +986,17 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                         // closing on a lone `"` has nothing before it to destroy, and an empty
                         // segment is no statement (frame.rs, invariant L).
                         out.destroy(&capture, span, line.ordinal);
-                        // Its braces after the close still count (`" }`), quote-aware.
-                        let mut quote = false;
-                        let rest = text.get(at + 1..).unwrap_or_default();
-                        let delta = brace_delta_quoted(rest, &mut quote);
-                        if delta > 0 {
+                        // Its braces after the close still count (`" }`), by the one scan.
+                        if sc.delta > 0 {
                             // An object opened after it is read whole, as a long line's is.
-                            whole_depth = delta;
+                            whole_depth = sc.delta;
                             whole_tcl = false;
-                            whole_quote = quote;
+                            whole_quote = sc.quoted;
                         } else {
-                            for _ in delta..0 {
+                            for _ in sc.delta..0 {
                                 blocks.pop();
                             }
-                            if quote {
-                                in_quote = Some(true);
-                            }
+                            in_quote = sc.quoted.then_some(true);
                         }
                         outcomes.push(unmapped());
                         continue;
@@ -994,6 +1028,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 out.push(&path, line.ordinal, span, true, 0);
                 may_continue = wrappable(&capture, span);
             }
+            in_quote = sc.quoted.then_some(secret);
             outcomes.push(unmapped());
             continue;
         }
@@ -1004,12 +1039,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             out.destroy(&capture, span, line.ordinal);
             whole_depth = brace_delta(&text).max(0);
             whole_tcl = true;
+            in_quote = None;
             outcomes.push(unmapped());
             continue;
         }
         let before = out.stmts.len();
         let mut run: Vec<Word> = Vec::new();
         let mut destroyed_block = false;
+        let mut line_secret = false;
         for w in ws {
             let brace = !w.quoted && matches!(w.text.as_str(), "{" | "}" | "{}");
             if !brace {
@@ -1019,6 +1056,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             let ctx: Vec<Seg> = blocks.last().map(|b| b.ctx.clone()).unwrap_or_default();
             if w.text.starts_with('{') {
                 let (segs, secret) = run_segs(&capture, &ctx, &run, Place::Opener);
+                line_secret |= secret;
                 let script = is_script(&run);
                 // A block deeper than any tmsh prints is read whole and destroyed (fail closed):
                 // each level carries its whole path, so a paste nested 16,000 deep cost the
@@ -1038,11 +1076,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                         },
                     );
                     whole_tcl = script;
-                    whole_quote = false;
+                    let rest_scan = scan(false, rest);
+                    whole_quote = !script && rest_scan.quoted;
                     whole_depth = if script {
                         brace_delta(rest)
                     } else {
-                        brace_delta_quoted(rest, &mut whole_quote)
+                        rest_scan.delta
                     };
                     // The rest of this line is inside it, or is its one-line body (`ltm rule r1 {
                     // when X { … } }`, tmsh's `one-line` output): destroyed either way.
@@ -1088,6 +1127,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                         Place::Property
                     };
                     let (segs, secret) = run_segs(&capture, &ctx, &run, place);
+                    line_secret |= secret;
                     if inline && !secret {
                         // `vlans { external internal }`: one statement per word.
                         for (pos, item) in run.iter().enumerate() {
@@ -1124,13 +1164,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             if secret {
                 may_continue = wrappable(&capture, span);
             }
-            // A quoted value with no closing quote runs on to a later line.
-            if let Some(last) = run.last() {
-                let closed = capture.as_bytes().get(last.span.end as usize) == Some(&b'"');
-                if last.quoted && !closed {
-                    in_quote = Some(secret);
-                }
-            }
+            line_secret |= secret;
+        }
+        // A quoted value with no closing quote runs on to a later line, by the one scan; it
+        // is a credential's when anything on the line was.
+        if whole_depth == 0 {
+            in_quote = sc.quoted.then_some(line_secret || destroyed_block);
         }
         outcomes.push(if out.stmts.len() > before {
             unmapped()
@@ -1186,13 +1225,18 @@ mod tests {
     }
 
     #[test]
-    fn a_brace_in_quotes_does_not_count_in_a_key_block() {
-        let mut q = false;
-        assert_eq!(brace_delta_quoted("    passphrase \"Ab}12\"", &mut q), 0);
-        assert!(!q);
-        assert_eq!(brace_delta_quoted("    note \"a \\\" }", &mut q), 0);
-        assert!(q, "an escaped quote does not close it");
-        assert_eq!(brace_delta_quoted("still } quoted\" }", &mut q), -1);
+    fn a_brace_in_quotes_does_not_count_on_any_line() {
+        let a = scan(false, "    passphrase \"Ab}12\"");
+        assert_eq!((a.delta, a.quoted, a.unsure), (0, false, false));
+        let b = scan(false, "    note \"a \\\" }");
+        assert!(
+            b.quoted && b.unsure,
+            "an escaped quote does not close it, and is not certain"
+        );
+        let c = scan(true, "still } quoted\" }");
+        assert_eq!((c.delta, c.quoted, c.close), (-1, false, Some(14)));
+        // A quote opened mid-word is not certain.
+        assert!(scan(false, "end\" 5\" x").unsure);
     }
 
     #[test]
