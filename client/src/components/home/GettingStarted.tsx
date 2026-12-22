@@ -2,6 +2,7 @@
 // right panel. The steps tick themselves (firstSteps.ts); hidden, they live under Help. A step not yet done says
 // how when pressed, and the next one says it without being asked.
 import { useState } from 'react';
+import { usePhone } from '../phone/usePhone';
 
 import { FIRST_STEPS, howTo, nextStep, type StartsWith, type StepId } from './firstSteps';
 
@@ -68,6 +69,7 @@ export interface GettingStartedProps {
 }
 
 export function GettingStarted({ done, fresh = [], startsWith = 'new-design', onHide }: GettingStartedProps) {
+  const phone = usePhone();
   const count = FIRST_STEPS.filter((s) => done.includes(s.id)).length;
   const next = nextStep(done);
   // One step says how at a time: the next one to begin with, then whichever the person presses.
@@ -122,7 +124,7 @@ export function GettingStarted({ done, fresh = [], startsWith = 'new-design', on
               {!ticked && (
                 <div className={shown ? 'first-steps__how first-steps__how--open' : 'first-steps__how'} aria-hidden={!shown}>
                   <div className="first-steps__how-clip">
-                    <p>{howTo(step, startsWith)}</p>
+                    <p>{howTo(step, startsWith, phone)}</p>
                   </div>
                 </div>
               )}

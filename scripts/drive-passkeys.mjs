@@ -147,7 +147,7 @@ async function walkTheFirstRun(page, { token, address, password, spent }) {
 
 /** Opens the account menu and the credential screen, where Passkeys lives. */
 async function openAccountScreen(page) {
-  await page.click('[aria-label="Account menu"]');
+  await page.click('[aria-label$="ccount menu"]');
   await page.click('text=Your account');
   await page.waitForSelector('[data-testid="account-passkeys"] button:has-text("Add a passkey")', {
     timeout: 20000,
@@ -282,7 +282,7 @@ async function main() {
 
   // ---- 3. sign out, then back in with the passkey --------------------------
   await page.click('.account__back');
-  await page.click('[aria-label="Account menu"]');
+  await page.click('[aria-label$="ccount menu"]');
   await page.click('text=Sign out');
   await page.waitForSelector('#signin-password', { timeout: 20000 });
   await page.fill('#signin-address', ADDRESS);
