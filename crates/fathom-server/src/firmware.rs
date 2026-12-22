@@ -2596,9 +2596,7 @@ async fn models_handler(
 // ---- 7. Activity ----
 
 /// The firmware entry types an activity list shows.
-const ACTIVITY_TYPES: [EntryType; 7] = [
-    EntryType::FirmwareWindowOpened,
-    EntryType::FirmwareWindowClosed,
+const ACTIVITY_TYPES: [EntryType; 5] = [
     EntryType::FirmwareStaged,
     EntryType::FirmwareFetchIssued,
     EntryType::FirmwareFetchRedeemed,
@@ -2606,8 +2604,17 @@ const ACTIVITY_TYPES: [EntryType; 7] = [
     EntryType::FirmwareRetired,
 ];
 
-/// Most entries one activity answer holds.
+/// Most image entries (uploads, links, downloads, model changes, retirements) one activity answer holds.
 pub const ACTIVITY_LIMIT: i64 = 200;
+
+/// A maintenance's window entries are read apart, with a limit of their own: a firmware holder can
+/// open and close windows as often as they like, and those must never crowd an upload, a link or a
+/// download out of the 200 a Steward is shown.
+const WINDOW_ACTIVITY_TYPES: [EntryType; 2] = [
+    EntryType::FirmwareWindowOpened,
+    EntryType::FirmwareWindowClosed,
+];
+pub const WINDOW_ACTIVITY_LIMIT: i64 = 50;
 
 /// `GET /organisations/{organisation}/firmware/activity`: the organisation's
 /// firmware history, newest first, read from its sealed chain. **Requires
@@ -2629,8 +2636,19 @@ async fn activity_handler(
     let (session, tx) = signed.verify_and_commit(&state, tx).await?;
     let ctx = authorise_in(&tx, &state, &session, tenant, None, Capability::Steward).await?;
 
-    let entries =
+    let mut entries =
         chains::recent_org_entries(&tx, &state.ring, &ctx, &ACTIVITY_TYPES, ACTIVITY_LIMIT).await?;
+    entries.extend(
+        chains::recent_org_entries(
+            &tx,
+            &state.ring,
+            &ctx,
+            &WINDOW_ACTIVITY_TYPES,
+            WINDOW_ACTIVITY_LIMIT,
+        )
+        .await?,
+    );
+    entries.sort_by_key(|e| std::cmp::Reverse(e.seq));
 
     let mut opened = Vec::with_capacity(entries.len());
     for entry in entries {

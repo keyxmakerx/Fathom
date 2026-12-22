@@ -13,7 +13,8 @@ export interface FirmwareWindowCalls {
   open(planId: string): Promise<string | null>;
   close(planId: string): Promise<string | null>;
   /** When the plan's window closes (unix seconds), or null when it is not open. */
-  closesAt(planId: string): Promise<number | null>;
+  /** `'unknown'` when the server could not be read, which is not the same as no window. */
+  closesAt(planId: string): Promise<number | null | 'unknown'>;
 }
 
 export interface PlanLoaders {
@@ -57,6 +58,11 @@ export function firmwareWindowCalls(organisationId: string, designId: string): F
   return {
     open: (planId) => openFirmwareWindow(organisationId, designId, planId).then(() => null, (e: unknown) => refusalWords(e, 'open')),
     close: (planId) => closeFirmwareWindow(organisationId, designId, planId).then(() => null, (e: unknown) => refusalWords(e, 'close')),
-    closesAt: (planId) => listFirmwareWindows(organisationId, designId).then((all) => all.find((w) => w.plan === planId)?.expiresAtUnix ?? null, () => null),
+    closesAt: (planId) =>
+      listFirmwareWindows(organisationId, designId).then(
+        (all) => all.find((w) => w.plan === planId)?.expiresAtUnix ?? null,
+        // A server with firmware off has no windows; any other failure is "could not read", not "none".
+        (e: unknown) => (e instanceof ApiRefusal && e.status === 404 ? null : ('unknown' as const)),
+      ),
   };
 }

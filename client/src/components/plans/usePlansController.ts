@@ -321,7 +321,13 @@ export function usePlansController({
   const [windowNote, setWindowNote] = useState<string | null>(null);
   // A refusal belongs to the plan it happened on.
   const windowPlanId = plan?.id ?? null;
+  const windowPlanRef = useRef(windowPlanId);
+  windowPlanRef.current = windowPlanId;
   useEffect(() => setWindowNote(null), [windowPlanId]);
+  // A late answer for a plan that is no longer the one shown is dropped, not put on the new plan.
+  const noteFor = (planId: string, note: string | null) => {
+    if (windowPlanRef.current === planId) setWindowNote(note);
+  };
   const elsewhere = useElsewhereClashes(loadElsewhere, planId, stage, doc);
   const clashes = useMemo(() => [...work.clashes, ...elsewhere.clashes.map(fromElsewhere)], [work.clashes, elsewhere.clashes]);
   const touchedFindings = useMemo(() => {
@@ -652,7 +658,7 @@ export function usePlansController({
       });
       // Start also opens the firmware window, so a link can be issued for this maintenance.
       if (ok && plan != null && firmwareWindow != null) {
-        setWindowNote(await firmwareWindow.open(plan.id));
+        noteFor(plan.id, await firmwareWindow.open(plan.id));
         setWindowTick((n) => n + 1);
       }
       return ok;
@@ -717,7 +723,7 @@ export function usePlansController({
       const ok = await run((doc0, gate) => (plan ? recordPlan(doc0, plan.id, { outcome, text, gate, ...stamp() }) : null), howOf(pasted));
       // Done: nothing more may be fetched for this maintenance.
       if (ok && plan != null && firmwareWindow != null) {
-        setWindowNote(await firmwareWindow.close(plan.id));
+        noteFor(plan.id, await firmwareWindow.close(plan.id));
         setWindowTick((n) => n + 1);
       }
       return ok;
@@ -725,7 +731,7 @@ export function usePlansController({
     callOff: async (reason, note, pasted = false) => {
       const ok = await run((doc0, gate) => (plan ? callOff(doc0, plan.id, { reason, note, gate, ...stamp() }) : null), howOf(pasted));
       if (ok && plan != null && firmwareWindow != null) {
-        setWindowNote(await firmwareWindow.close(plan.id));
+        noteFor(plan.id, await firmwareWindow.close(plan.id));
         setWindowTick((n) => n + 1);
       }
       if (ok && reason === 'troubleshoot' && plan != null && onTroubleshoot != null && troubleDevice != null) {

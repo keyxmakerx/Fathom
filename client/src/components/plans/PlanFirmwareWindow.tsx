@@ -15,7 +15,7 @@ export function closesWords(unix: number, now: Date = new Date()): string {
 export function FirmwareWindowLine({ controller }: { controller: PlansController }) {
   const calls = controller.firmwareWindow;
   const planId = controller.plan?.id ?? null;
-  const [closesAt, setClosesAt] = useState<number | null | undefined>(undefined);
+  const [closesAt, setClosesAt] = useState<number | null | 'unknown' | undefined>(undefined);
   const refresh = useCallback(() => {
     if (calls == null || planId == null) return;
     void calls.closesAt(planId).then(setClosesAt);
@@ -24,22 +24,23 @@ export function FirmwareWindowLine({ controller }: { controller: PlansController
   // Asked again whenever Start, Done or call-off has changed the window.
   useEffect(refresh, [refresh, tick]);
   if (calls == null || planId == null || closesAt === undefined) return null;
-  const open = closesAt !== null;
+  const unknown = closesAt === 'unknown';
+  const open = closesAt !== null && !unknown;
   return (
     <p className={`plans-fwwin${open ? ' plans-fwwin--open' : ''}`} data-testid="plans-firmware-window" data-open={open ? 'yes' : 'no'}>
-      <span className="plans-fwwin__text">{open ? `Firmware window open, closes ${closesWords(closesAt)}` : 'No firmware window open. A firmware link can only be given while one is.'}</span>
+      <span className="plans-fwwin__text">{unknown ? "Couldn't read the firmware window. It may still be open." : open ? `Firmware window open, closes ${closesWords(closesAt)}` : 'No firmware window open. A firmware link can only be given while one is.'}</span>
       {controller.canEdit && (
         <button
           type="button"
           className="plans-link"
           onClick={() =>
-            void (open ? calls.close(planId) : calls.open(planId)).then((note) => {
+            void (open || unknown ? calls.close(planId) : calls.open(planId)).then((note) => {
               controller.setFirmwareWindowNote(note);
               refresh();
             })
           }
         >
-          {open ? 'Close it now' : 'Open for 24 hours'}
+          {open || unknown ? 'Close it now' : 'Open for 24 hours'}
         </button>
       )}
       {controller.firmwareWindowNote != null && (

@@ -4159,3 +4159,56 @@ async fn futures_join(
     let (a, b, c, d) = tokio::join!(one(), one(), one(), one());
     vec![a, b, c, d]
 }
+
+#[tokio::test]
+async fn a_firmware_holder_opening_windows_over_and_over_cannot_crowd_out_the_stewards_download_history(
+) {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let scope = a_scope(&pool, &estate).await;
+    let holder = a_member_with(&pool, &ring, &estate, "opener", Some(Capability::Firmware)).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+    let bytes = an_image(20_000);
+    let image = stage(addr, &estate.steward, org, scope, "a.tgz", &bytes).await;
+    let (status, link) = issue_url(addr, &estate.steward, org, &image).await;
+    assert_eq!(status, "200");
+    let (status, got) = raw_request(addr, "GET", &fetch_path_of(&link), &[], b"").await;
+    assert_eq!((status.as_str(), got == bytes), ("200", true));
+
+    let windows = format!("/organisations/{org}/firmware/windows");
+    let body = "{\"design\":\"01P00000000000000000000777\",\"plan\":\"maintenance-plan:X\"}\n";
+    for _ in 0..101 {
+        let (status, _) = call(addr, &holder, "POST", &windows, body.as_bytes()).await;
+        assert_eq!(status, "200");
+    }
+    let (status, activity) = call(
+        addr,
+        &estate.steward,
+        "GET",
+        &format!("/organisations/{org}/firmware/activity"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&activity).into_owned();
+    for kept in [
+        "firmware_staged",
+        "firmware_fetch_issued",
+        "firmware_fetch_redeemed",
+        "firmware_window_opened",
+        "firmware_window_closed",
+    ] {
+        assert!(
+            text.contains(kept),
+            "{kept} is still listed after 101 opens"
+        );
+    }
+    assert!(
+        text.matches("firmware_window_").count() <= 50,
+        "window entries keep to their own limit"
+    );
+}

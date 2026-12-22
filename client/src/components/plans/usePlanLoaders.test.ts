@@ -32,4 +32,13 @@ describe('the firmware window calls', () => {
     api.closeFirmwareWindow.mockRejectedValueOnce(new ApiRefusal(404, 'not found', null));
     expect(await firmwareWindowCalls('org', 'design').close('plan')).toBeNull();
   });
+
+  it('say "unknown" when the windows cannot be read, not "none"', async () => {
+    api.listFirmwareWindows.mockRejectedValueOnce(new ApiRefusal(500, 'boom', null));
+    expect(await firmwareWindowCalls('org', 'design').closesAt('plan')).toBe('unknown');
+    api.listFirmwareWindows.mockRejectedValueOnce(new ApiRefusal(404, 'off', null));
+    expect(await firmwareWindowCalls('org', 'design').closesAt('plan')).toBeNull();
+    api.listFirmwareWindows.mockResolvedValueOnce([{ window: 'w', plan: 'plan', expiresAtUnix: 7 }]);
+    expect(await firmwareWindowCalls('org', 'design').closesAt('plan')).toBe(7);
+  });
 });
