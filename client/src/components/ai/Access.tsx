@@ -17,7 +17,7 @@ export const ACCESS_WORDS: Record<Access, { name: string; note: string }> = {
 /** The one word for a connection, from what is in effect for it. */
 export function accessOf(sees: readonly string[], work: WorkLevels, everyFolder: boolean): Access {
   const notes = sees.includes('notes');
-  const proposesAll = WORKS.filter((w) => w !== 'doing').every((w) => work[w] === 'propose');
+  const proposesAll = WORKS.filter((w) => w !== 'doing' && w !== 'docs').every((w) => work[w] === 'propose');
   if (notes && proposesAll && everyFolder) return 'full';
   if (notes || work.design === 'propose') return 'critical';
   if (sees.includes('addresses') || WORKS.some((w) => work[w] === 'propose')) return 'medium';

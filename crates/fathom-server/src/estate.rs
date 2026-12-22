@@ -31,18 +31,23 @@
 //! synchronous and returns plain rows, and the scheduler runs it under
 //! `spawn_blocking`.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 use fathom_graph::snap::Snapshot;
+use fathom_ir::bag::FieldKey;
 use fathom_ir::generated::ir_types::{
     AddressField, CardField, ChassisField, DeviceField, EdgeKind, ExternalPeerField, IssueField,
-    MaintenancePlanField, MountedInField, NodeKind, PassiveNodeField, PhysicalPortField,
-    PlanStepField, PowerSupplyField, RackField, SiteField, StockItemField, StoreField,
+    MaintenancePlanField, MountedInField, NatPoolField, NodeKind, OverlayNetworkField,
+    PassiveNodeField, PhysicalPortField, PlanStepField, PowerSupplyField, RackField, SiteField,
+    StockItemField, StoreField,
 };
+use fathom_ir::{scalar, value};
 
 use crate::crypto::{self, Key32, NONCE_LEN};
 use crate::keys::DataKey;
@@ -79,6 +84,11 @@ impl IndexKeys {
             seal: crypto::hkdf_expand(&root, b"seal"),
             term: crypto::hkdf_expand(&root, b"term"),
         }
+    }
+
+    /// A block of addresses as [`replace_design`] stores it and [`drawing`] looks for it.
+    fn block_hash(&self, (first, len): Block) -> Vec<u8> {
+        self.term_hash(&format!("addresses:{first:032x}/{len}"))
     }
 
     pub(crate) fn term_hash(&self, term: &str) -> Vec<u8> {
@@ -376,13 +386,218 @@ pub(crate) fn text(value: &Option<Json>) -> String {
 type Fields = Vec<(fathom_ir::bag::FieldKey, Option<Json>)>;
 
 /// Every indexed thing in one design, and its tags, from its plain face.
-pub fn rows_of(plain: &[u8]) -> Result<(Vec<Row>, DesignTags), &'static str> {
+pub fn rows_of(plain: &[u8]) -> Result<(Vec<Row>, DesignTags, DrawnAddresses), &'static str> {
     let graph = fathom_workspace::read_plain(plain).map_err(|_| "the design could not be read")?;
     let reach = fathom_inventory::open_reach(&graph);
     let snap = graph
         .to_snapshot()
         .map_err(|_| "the design could not be read")?;
-    Ok((rows_of_snapshot(&snap, &reach), DesignTags::of(&graph)))
+    Ok((
+        rows_of_snapshot(&snap, &reach),
+        DesignTags::of(&graph),
+        addresses_of(&snap),
+    ))
+}
+
+/// The IP addresses a design carries, as address blocks: one address is a block of one, and a
+/// range is the fewest blocks that make it up exactly. Blocks, so the index can hold a keyed hash
+/// of each and still answer whether an address is inside a range of any length. Every block is
+/// kept as IPv6, an IPv4 address as its IPv4-mapped one, so both spellings are one address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawnAddresses(BTreeSet<Block>);
+
+/// A block's first address, and how many of its leading bits all its addresses share.
+type Block = (u128, u8);
+
+fn as_v6(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(v4) => v4.to_ipv6_mapped().into(),
+        IpAddr::V6(v6) => v6.into(),
+    }
+}
+
+/// Every block that holds `ip`, one of each length.
+fn blocks_holding(ip: IpAddr) -> impl Iterator<Item = Block> {
+    let ip = as_v6(ip);
+    (0..=128u8).map(move |len| {
+        let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+        (ip & mask, len)
+    })
+}
+
+impl DrawnAddresses {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        blocks_holding(ip).any(|b| self.0.contains(&b))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn insert(&mut self, ip: IpAddr) {
+        self.0.insert((as_v6(ip), 128));
+    }
+
+    /// Every address `p` covers.
+    fn insert_prefix(&mut self, p: &scalar::IpPrefix) {
+        let most = if p.addr.is_ipv4() { 32 } else { 128 };
+        let len = 128 - (most - p.len.min(most));
+        self.0.extend(blocks_holding(p.addr).filter(|b| b.1 == len));
+    }
+
+    /// Every address from `lo` to `hi`. Two ends that make no range count as two addresses.
+    fn insert_range(&mut self, lo: IpAddr, hi: IpAddr) {
+        if lo.is_ipv4() != hi.is_ipv4() || as_v6(lo) > as_v6(hi) {
+            self.insert(lo);
+            self.insert(hi);
+            return;
+        }
+        let (mut lo, hi) = (as_v6(lo), as_v6(hi));
+        while lo <= hi {
+            // The largest block that starts at `lo` and does not pass `hi`.
+            let mut free = lo.trailing_zeros();
+            let last = loop {
+                let last = lo | u128::MAX.checked_shr(128 - free).unwrap_or(0);
+                if last <= hi {
+                    break last;
+                }
+                free -= 1;
+            };
+            self.0.insert((lo, (128 - free) as u8));
+            let Some(next) = last.checked_add(1) else {
+                return;
+            };
+            lo = next;
+        }
+    }
+}
+
+/// Every IP address any live thing or link in a design carries, whatever its kind and field: a
+/// device's, an interface's, a guest's NIC, an overlay or pool member, a next hop, a server a
+/// config names. Told by the field's type in the schema and not from a list of fields, so a kind
+/// added later is covered without anyone remembering to add it here. An address with a prefix
+/// length gives the address, except where the prefix is the pool itself ([`WHOLE_PREFIX`]); a
+/// range gives every address in it.
+///
+/// Not found: an address in a field that is not typed as one, such as a name, a note, a URL or a
+/// captured config.
+pub fn addresses_of(snap: &Snapshot) -> DrawnAddresses {
+    let mut out = DrawnAddresses::default();
+    for n in &snap.nodes {
+        if n.absent_since.is_none() {
+            put_fields(&n.fields, &mut out);
+        }
+    }
+    for e in &snap.edges {
+        if e.absent_since.is_none() {
+            put_fields(&e.fields, &mut out);
+        }
+    }
+    out
+}
+
+/// Prefix fields that hand out every address the prefix covers.
+const WHOLE_PREFIX: [FieldKey; 2] = [
+    NatPoolField::Address.key(),
+    OverlayNetworkField::Range.key(),
+];
+
+fn put_fields(fields: &[fathom_graph::snap::FieldSnap], out: &mut DrawnAddresses) {
+    let slot = |f: &fathom_graph::snap::FieldSnap| {
+        let value = f.value.as_ref()?;
+        fathom_ir::generated::accessors::slot_from_canon(f.key, value).ok()
+    };
+    // A NAT pool may write a range as two fields (`address A to B`).
+    let pool_end = fields
+        .iter()
+        .find(|f| f.key == NatPoolField::AddressTo.key())
+        .and_then(slot)
+        .and_then(|s| s.downcast_ref::<scalar::IpPrefix>().map(|p| p.addr));
+    for f in fields {
+        let Some(slot) = slot(f) else { continue };
+        match slot.downcast_ref::<scalar::IpPrefix>() {
+            Some(first) if f.key == NatPoolField::Address.key() && pool_end.is_some() => {
+                out.insert_range(first.addr, pool_end.unwrap_or(first.addr));
+            }
+            Some(p) if WHOLE_PREFIX.contains(&f.key) => out.insert_prefix(p),
+            _ => put_slot(slot.as_ref(), out),
+        }
+    }
+}
+
+/// The addresses in one field's value, by its type. A type that can hold an address and is not
+/// here fails `every_ip_field_in_the_schema_is_indexed_for_its_address`.
+fn put_slot(slot: &dyn Any, out: &mut DrawnAddresses) {
+    put_attributes(slot, out);
+    put_typed::<scalar::IpAddr>(slot, out, |v, out| out.insert(v.0));
+    put_typed::<scalar::Ip4Addr>(slot, out, |v, out| out.insert(v.0.into()));
+    put_typed::<scalar::Ip6Addr>(slot, out, |v, out| out.insert(v.0.into()));
+    put_typed::<scalar::InterfaceAddress>(slot, out, |v, out| out.insert(v.addr));
+    put_typed::<scalar::IpPrefix>(slot, out, |v, out| out.insert(v.addr));
+    put_typed::<scalar::IpRange>(slot, out, |v, out| out.insert_range(v.lo, v.hi));
+    let hop = |v: &value::NextHop, out: &mut DrawnAddresses| {
+        if let value::NextHop::Address(a) = v {
+            out.insert(a.0);
+        }
+    };
+    put_typed::<value::NextHop>(slot, out, hop);
+    put_typed::<value::QualifiedNextHop>(slot, out, |v, out| hop(&v.next_hop, out));
+    put_typed::<value::PeerSpec>(slot, out, |v, out| {
+        if let value::PeerSpec::Address(a) = v {
+            out.insert(a.0);
+        }
+    });
+    put_typed::<value::SyslogHost>(slot, out, |v, out| {
+        if let value::SyslogHost::Address(a) = v {
+            out.insert(a.0);
+        }
+    });
+    put_typed::<value::AddressValue>(slot, out, |v, out| match v {
+        value::AddressValue::Prefix(p) => out.insert(p.addr),
+        value::AddressValue::Range(r) => out.insert_range(r.lo, r.hi),
+        value::AddressValue::Host(a) => out.insert(a.0),
+        value::AddressValue::Fqdn(_) | value::AddressValue::Any => {}
+    });
+    put_typed::<value::NatAction>(slot, out, |v, out| {
+        if let value::NatAction::Static(p) = v {
+            out.insert(p.addr);
+        }
+    });
+}
+
+/// An address among a thing's attributes, typed as one (a pasted config's extra settings).
+fn put_attributes(slot: &dyn Any, out: &mut DrawnAddresses) {
+    let Some(all) = slot.downcast_ref::<BTreeMap<scalar::Identifier, value::AttrValue>>() else {
+        return;
+    };
+    for v in all.values() {
+        match v {
+            value::AttrValue::IpPrefix(p) => out.insert(p.addr),
+            value::AttrValue::InterfaceAddress(a) => out.insert(a.addr),
+            _ => {}
+        }
+    }
+}
+
+/// `put` for a slot of one `T` or a list of them; nothing for any other type.
+fn put_typed<T: 'static>(
+    slot: &dyn Any,
+    out: &mut DrawnAddresses,
+    put: impl Fn(&T, &mut DrawnAddresses),
+) {
+    if let Some(v) = slot.downcast_ref::<T>() {
+        put(v, out);
+    } else if let Some(items) = slot.downcast_ref::<Vec<T>>() {
+        items.iter().for_each(|v| put(v, out));
+    }
+}
+
+/// An address as one value: an IPv4-mapped IPv6 address is the IPv4 one.
+pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
 }
 
 /// One tag in a design, as Steward › Tags counts it (sign-off d86).
@@ -1144,6 +1359,7 @@ pub async fn work_rows_of_design(
 
 /// Replace one design's rows with `rows`, built at `version`. In the caller's
 /// tenant transaction. Answers false when a newer build was already there and nothing changed.
+#[allow(clippy::too_many_arguments)]
 pub async fn replace_design(
     tx: &Transaction<'_>,
     keys: &IndexKeys,
@@ -1152,6 +1368,7 @@ pub async fn replace_design(
     version: i64,
     rows: &[Row],
     tags: &DesignTags,
+    addresses: &DrawnAddresses,
 ) -> Result<bool, String> {
     let db = |e: tokio_postgres::Error| e.to_string();
     lock_design(tx, organisation, design).await?;
@@ -1269,6 +1486,20 @@ pub async fn replace_design(
             &sealed_tags,
             &nonce.to_vec(),
         ],
+    )
+    .await
+    .map_err(db)?;
+    tx.execute(
+        "DELETE FROM estate_addresses WHERE organisation_id = $1 AND design_id = $2",
+        &[&organisation, &design],
+    )
+    .await
+    .map_err(db)?;
+    let hashes: Vec<Vec<u8>> = addresses.0.iter().map(|b| keys.block_hash(*b)).collect();
+    tx.execute(
+        "INSERT INTO estate_addresses (organisation_id, design_id, design_version, addresses) \
+         VALUES ($1, $2, $3, $4)",
+        &[&organisation, &design, &version, &hashes],
     )
     .await
     .map_err(db)?;
@@ -1625,6 +1856,60 @@ pub async fn all_addresses(
     Ok(out)
 }
 
+/// A device drawn in a design, with the addresses it holds.
+pub struct Drawn {
+    pub design: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+/// Every device in the organisation's designs that holds an address, opened once: what a release
+/// idea checks so its card can say which devices still use the address. Server-side; the caller
+/// keeps only the designs the person may read before anything is answered.
+pub async fn drawn_devices(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+) -> Result<Vec<Drawn>, String> {
+    let rows = tx
+        .query(
+            "SELECT design_id, element_id FROM estate_rows \
+             WHERE organisation_id = $1 AND kind = 'device'",
+            &[&organisation],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let mut out = Vec::new();
+    for hit in open_rows(tx, keys, organisation, &pairs).await? {
+        if let Json::Obj(m) = hit.row {
+            let addresses: Vec<String> = match m.get("addresses") {
+                Some(Json::Arr(items)) => items
+                    .iter()
+                    .filter_map(|a| match a {
+                        Json::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if addresses.is_empty() {
+                continue;
+            }
+            let name = match m.get("name") {
+                Some(Json::Str(n)) => n.clone(),
+                _ => String::new(),
+            };
+            out.push(Drawn {
+                design: hit.design,
+                name,
+                addresses,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The device rows holding the far ports `ends` (design, port) name, opened: what a link
 /// between sites reads to find its far port and whether that port links back (ADR-0079
 /// decision 5). Found through [`port_terms`], so one request opens at most the devices it
@@ -1703,9 +1988,32 @@ async fn devices_in(
     open_rows(tx, keys, organisation, &pairs).await
 }
 
+/// The designs whose index holds `address` on anything drawn in them ([`addresses_of`]), a range
+/// it falls in included. Always the same number of hashes looked for.
+pub async fn drawing(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    address: IpAddr,
+) -> Result<BTreeSet<String>, String> {
+    let blocks: Vec<Vec<u8>> = blocks_holding(address)
+        .map(|b| keys.block_hash(b))
+        .collect();
+    let rows = tx
+        .query(
+            "SELECT design_id FROM estate_addresses \
+             WHERE organisation_id = $1 AND addresses && $2::bytea[]",
+            &[&organisation, &blocks],
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
 /// The version each of `designs` was last indexed at. A design indexed before its tags were
 /// (migration 0160) has no `estate_tags` row and counts as never indexed, so every caller sees
-/// it as behind: the catch-up rebuilds it, and a tag rename or delete still reaches it.
+/// it as behind: the catch-up rebuilds it, and a tag rename or delete still reaches it. So does
+/// one indexed before its addresses were (`estate_addresses`, migration 0308).
 pub async fn built_versions(
     tx: &Transaction<'_>,
     organisation: &str,
@@ -1713,8 +2021,11 @@ pub async fn built_versions(
 ) -> Result<HashMap<String, i64>, String> {
     let rows = tx
         .query(
-            "SELECT b.design_id, LEAST(b.design_version, COALESCE(t.design_version, 0)) \
+            "SELECT b.design_id, LEAST(b.design_version, COALESCE(t.design_version, 0), \
+                                         COALESCE(a.design_version, 0)) \
              FROM estate_built b \
+             LEFT JOIN estate_addresses a \
+               ON a.organisation_id = b.organisation_id AND a.design_id = b.design_id \
              LEFT JOIN estate_tags t \
                ON t.organisation_id = b.organisation_id AND t.design_id = b.design_id \
              WHERE b.organisation_id = $1 AND b.design_id = ANY($2)",
@@ -1806,6 +2117,200 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Every field in the schema that holds an IP address is indexed, on every kind of thing and
+    /// link** (the check on finding 3 of the audit of 2026-12-21 got past an index of devices'
+    /// own addresses through a guest's NIC). Read off the schema, so a kind added later fails
+    /// here if it is not covered. Each field gets a graph of its own, written as a design is.
+    #[test]
+    fn every_ip_field_in_the_schema_is_indexed_for_its_address() {
+        use fathom_graph::{
+            Actor, BatchId, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp,
+            UserId,
+        };
+        use fathom_id::Ulid;
+        fn get<'a>(v: &'a Json, key: &str) -> &'a Json {
+            match v {
+                Json::Obj(m) => m.get(key).unwrap_or(&Json::Null),
+                _ => &Json::Null,
+            }
+        }
+        fn list(v: &Json) -> &[Json] {
+            match v {
+                Json::Arr(items) => items,
+                _ => &[],
+            }
+        }
+        fn text(v: &Json) -> &str {
+            match v {
+                Json::Str(s) => s,
+                other => panic!("not a string: {other:?}"),
+            }
+        }
+        let schema =
+            crate::foreign_json::parse(include_bytes!("../../../schema/generated/schema.json"))
+                .unwrap();
+        let sample = |ty: &str| -> Option<Json> {
+            let s = |v: &str| Json::Str(v.to_string());
+            let address = || Json::Obj(BTreeMap::from([("address".to_string(), s("10.20.0.50"))]));
+            Some(match ty {
+                "IpAddr" | "Ip4Addr" => s("10.20.0.50"),
+                "InterfaceAddress" => s("10.20.0.50/24"),
+                "IpPrefix" => s("10.20.0.50/32"),
+                "IpRange" => s("10.20.0.40-10.20.0.60"),
+                "PeerSpec" | "SyslogHost" | "NextHop" => address(),
+                "QualifiedNextHop" => Json::Obj(BTreeMap::from([
+                    ("metric".to_string(), Json::Int(1)),
+                    ("next_hop".to_string(), address()),
+                    ("preference".to_string(), Json::Int(1)),
+                ])),
+                // A note or a name that is only a range draws nothing.
+                "Text" => s("0.0.0.0-255.255.255.255"),
+                "IpProtocol" => return None,
+                other if other.contains("Ip") || other.contains("NextHop") => {
+                    panic!("say what a {other} looks like, so this test covers it")
+                }
+                _ => return None,
+            })
+        };
+        let prov = || ProvenanceRecord {
+            id: ProvenanceId(Ulid(2)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(0),
+            asserted_by: Actor::User(UserId(Ulid(3))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        };
+        let mut covered = Vec::new();
+        let mut words = 0;
+        for part in ["kinds", "edges"] {
+            for thing in list(get(&schema, part)) {
+                for field in list(get(thing, "fields")) {
+                    let ty = text(get(field, "type"));
+                    let Some(value) = sample(ty) else {
+                        continue;
+                    };
+                    let mut g = Graph::new();
+                    g.begin_batch(BatchId(Ulid(1)), "one address").unwrap();
+                    let node = |g: &mut Graph, kind: &str, id: u128| {
+                        g.insert_node(NodeKind::from_name(kind).unwrap(), Ulid(id), prov())
+                            .unwrap()
+                    };
+                    let (name, element) = if part == "kinds" {
+                        let kind = text(get(thing, "kind"));
+                        let id = node(&mut g, kind, 10);
+                        (kind, id.into())
+                    } else {
+                        let from = node(&mut g, text(&list(get(thing, "from"))[0]), 10);
+                        let to = node(&mut g, text(&list(get(thing, "to"))[0]), 11);
+                        let edge = text(get(thing, "edge"));
+                        let kind = EdgeKind::from_name(edge).unwrap();
+                        let id = g.insert_edge(kind, Ulid(12), from, to, prov()).unwrap();
+                        (edge, id.into())
+                    };
+                    let named = format!("{name}.{}", text(get(field, "name")));
+                    let key = list(get(&schema, "field_keys"))
+                        .iter()
+                        .find(|k| text(get(k, "name")) == named)
+                        .and_then(|k| match get(k, "key") {
+                            Json::Int(n) => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{named} has no key"));
+                    let key = fathom_ir::bag::FieldKey(key as _);
+                    let many = text(get(field, "card")).ends_with('n');
+                    let value = if many { Json::Arr(vec![value]) } else { value };
+                    let boxed = fathom_ir::generated::accessors::slot_from_canon(key, &value)
+                        .unwrap_or_else(|e| panic!("{named}: {e:?}"));
+                    g.set_field_boxed(element, key, boxed, prov()).unwrap();
+                    g.end_batch().unwrap();
+                    let found = addresses_of(&g.to_snapshot().unwrap());
+                    if ty == "Text" {
+                        assert!(found.is_empty(), "{named} is words: {found:?}");
+                        words += 1;
+                        continue;
+                    }
+                    assert!(
+                        found.contains("10.20.0.50".parse().unwrap()),
+                        "{named}: {found:?}"
+                    );
+                    covered.push(named);
+                }
+            }
+        }
+        assert!(words > 50, "the words were tried: {words}");
+        for wanted in [
+            "Device.management_address",
+            "Address.value",
+            "GuestNic.address",
+            "OverlayMember.address",
+            "LbPoolMember.address",
+            "VirtualServer.destination",
+            "AttachedTo.address",
+            "StaticRoute.next_hop",
+        ] {
+            assert!(covered.iter().any(|c| c == wanted), "{wanted}: {covered:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_found_however_it_is_written_and_anywhere_in_a_range() {
+        let drawn = |v: &str| {
+            let mut out = DrawnAddresses::default();
+            match v.split_once('-') {
+                Some((lo, hi)) => out.insert_range(lo.parse().unwrap(), hi.parse().unwrap()),
+                None => out.insert(v.parse().unwrap()),
+            }
+            out
+        };
+        let holds = |v: &str, ip: &str| drawn(v).contains(ip.parse().unwrap());
+        assert!(holds("::ffff:10.20.0.9", "10.20.0.9"));
+        assert!(holds("10.20.0.9", "::ffff:10.20.0.9"));
+        assert!(holds("2001:db8:0::9", "2001:db8::9"));
+        for (range, within, outside) in [
+            ("10.20.0.8-10.20.0.10", "10.20.0.9", "10.20.0.11"),
+            ("10.20.0.3-10.20.7.254", "10.20.3.9", "10.20.7.255"),
+            ("10.20.0.3-10.20.7.254", "10.20.0.3", "10.20.0.2"),
+            ("10.20.0.0-10.20.7.255", "10.20.7.255", "10.20.8.0"),
+            ("0.0.0.0-255.255.255.255", "10.0.0.1", "2001:db8::1"),
+            (
+                "2001:db8::1-2001:db8:0:ff::",
+                "2001:db8:0:9::7",
+                "2001:db8:0:ff::1",
+            ),
+            (
+                "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                "2001:db8::1",
+                "",
+            ),
+        ] {
+            assert!(holds(range, within), "{within} in {range}");
+            assert!(outside.is_empty() || !holds(range, outside), "{outside}");
+        }
+        // Ends the wrong way round, or of two families, are two addresses.
+        assert!(holds("10.20.0.9-10.20.0.1", "10.20.0.9"));
+        assert!(!holds("10.20.0.9-10.20.0.1", "10.20.0.5"));
+        assert!(!holds("10.20.0.9-2001:db8::1", "10.20.0.10"));
+    }
+
+    #[test]
+    fn a_range_is_exactly_the_blocks_that_make_it_up() {
+        // Every range in a small space, checked one address at a time.
+        let ip = |n: u32| IpAddr::V4((0x0A14_0000 + n).into());
+        for lo in 0..40 {
+            for hi in lo..40 {
+                let mut out = DrawnAddresses::default();
+                out.insert_range(ip(lo), ip(hi));
+                for n in 0..42 {
+                    assert_eq!(
+                        out.contains(ip(n)),
+                        (lo..=hi).contains(&n),
+                        "{lo}-{hi}: {n}"
+                    );
+                }
+            }
+        }
+    }
 
     /// A called-off plan is finished work on the Work tab, as a recorded one is.
     #[test]

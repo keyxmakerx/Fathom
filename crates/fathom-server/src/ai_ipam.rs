@@ -19,8 +19,9 @@
 //! Every string that leaves passes the redaction gate's bare check, as a design's reading does;
 //! a flagged one becomes `null` and is counted in `withheld`.
 //!
-//! An AI adds to the plan only as an idea a person accepts: `suggest_ip_plan_entry`, in
-//! `ai_ipam_ideas`, where the store's own refusals apply when it is sent and again on accept.
+//! An AI adds, changes or releases a record only as an idea a person accepts:
+//! `suggest_ip_plan_entry`, in `ai_ipam_ideas`, where the store's own refusals apply when it is
+//! sent and again on accept.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,9 +190,13 @@ pub async fn ai_ip_plan(
             paths.insert(row.get(0), row.get(1));
         }
     }
+    // The key's folders, less the folders an AI sees nothing in (audit 2026-12-21, item 1); a record
+    // with no folder follows the strictest rule, so it is hidden while any folder is.
     let reaches = |record: &Record| match record.folder() {
-        None => session.key.scopes.is_empty(),
-        Some(f) => paths.get(f).is_some_and(|p| covers(&session.key.scopes, p)),
+        None => session.key.scopes.is_empty() && !session.policy.hides_record(None),
+        Some(f) => paths
+            .get(f)
+            .is_some_and(|p| covers(&session.key.scopes, p) && !session.policy.hides(p)),
     };
 
     let today = ipam::today();
@@ -214,9 +219,12 @@ pub async fn ai_ip_plan(
             "The organisation's IP plan, kept beside the designs: a record names another by \
              its id here (a prefix its vrf and vlan, a VLAN its group), and meets a design \
              by value (an address in a design's Address.value). dns_name is text Fathom never \
-             resolves. To add to the plan, suggest_ip_plan_entry (POST /ai/v1/ip-plan/ideas) sends \
-             one record as an idea a person accepts or dismisses; it is refused now if the \
-             plan would refuse it, as an overlap where duplicates are refused would be."
+             resolves. To add, change or release a record, suggest_ip_plan_entry (POST \
+             /ai/v1/ip-plan/ideas) sends one idea a person accepts or dismisses; a change or \
+             release names the record's id and the version shown here. It is refused now if \
+             the plan would refuse it: a network already planned where duplicates are refused, \
+             or a range or reservation sharing addresses with another in a VRF that keeps its \
+             space unique."
                 .into(),
         ),
     );

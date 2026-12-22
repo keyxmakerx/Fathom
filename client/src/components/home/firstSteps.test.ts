@@ -119,6 +119,16 @@ describe('the five first steps', () => {
     }
   });
 
+  it('say on a phone that drawing is not done there, rather than hint at a drag', () => {
+    const [device, place, paste] = FIRST_STEPS;
+    for (const step of [device!, place!]) {
+      expect(howTo(step, 'new-design', true)).toMatch(/computer or a tablet/);
+      expect(howTo(step, 'new-design', true)).not.toMatch(/drag/i);
+      expect(howTo(step, 'new-design', true).length).toBeLessThanOrEqual(110);
+    }
+    expect(howTo(paste!, 'new-design', true)).toBe(paste!.how);
+  });
+
   it('name the button this Home really has for the first step', () => {
     const first = FIRST_STEPS[0]!;
     expect(howTo(first)).toBe(first.how);

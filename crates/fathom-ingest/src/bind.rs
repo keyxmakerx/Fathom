@@ -14,7 +14,7 @@ use fathom_ir::generated::ir_types::{
     AddressFamily, DnsServerRole, DnsServerSoftware, EdgeKind, EstablishTunnels, Family,
     HostProtocol, HostService, IkePolicyMode, IpsecProposalProtocol, IpsecVpnDfBit, NatPoolNatType,
     NatRuleSetNatType, NodeKind, PolicyAction, ProtocolAdjacencyNetworkType,
-    RoutingProtocolProtocol,
+    RoutingProtocolProtocol, VirtualServerSourceTranslation,
 };
 use fathom_ir::scalar::{self, Scalar};
 use fathom_ir::value::{self, PeerSpec};
@@ -172,6 +172,9 @@ pub enum BoundValue {
     // --- DNS servers (schema 0.47, MOD-12) ------------------------------------
     DnsServerSoftware(DnsServerSoftware),
     DnsServerRole(DnsServerRole),
+    // --- load balancers (schema 0.43, F5-4) ------------------------------------
+    IpProtocol(scalar::IpProtocol),
+    VirtualServerSourceTranslation(VirtualServerSourceTranslation),
     /// `DnsServer.forwarders`, in statement order.
     IpAddrs(Vec<scalar::IpAddr>),
     /// `NatRule.match_source` / `match_destination`, in statement order.
@@ -1188,6 +1191,20 @@ fn scalar_value(dict: &Dictionary, ty: ValueTy, raw: &str) -> Result<BoundValue,
             BoundValue::DnsServerRole(known(DnsServerRole::from_token(&neutral), |v| {
                 matches!(v, DnsServerRole::Unknown(_))
             })?)
+        }
+        ValueTy::IpProtocol => BoundValue::IpProtocol(parse(mapped)?),
+        ValueTy::VirtualServerSourceTranslation => BoundValue::VirtualServerSourceTranslation(
+            known(VirtualServerSourceTranslation::from_token(&neutral), |v| {
+                matches!(v, VirtualServerSourceTranslation::Unknown(_))
+            })?,
+        ),
+        ValueTy::FamilyOfAddress => {
+            let a: scalar::InterfaceAddress = parse(mapped)?;
+            BoundValue::AddressFamily(if a.addr.is_ipv4() {
+                AddressFamily::Inet
+            } else {
+                AddressFamily::Inet6
+            })
         }
         ValueTy::HostPrefix => {
             let ip: scalar::IpAddr = parse(mapped)?;

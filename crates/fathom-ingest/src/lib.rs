@@ -30,6 +30,7 @@
     clippy::indexing_slicing
 )]
 
+pub mod bigip;
 pub mod bind;
 pub mod blockcfg;
 pub mod csv;
@@ -82,20 +83,31 @@ pub fn ingest(paste: &[u8], dict: &dict::Dictionary) -> Result<IngestOutput, Ing
     // Stage 5 and 6: bind, then resolve deferred edges within the fragment.
     let bound = bind::bind(&tree, &shaped.stmts, &matches, dict, &mut outcomes);
 
+    let uses_groups = shape::uses_groups(&tree);
+    Ok(IngestOutput {
+        uses_groups,
+        truncated,
+        ..line_read(capture, &framed.lines, gated, &outcomes, bound)
+    })
+}
+
+/// The end every line-based front end shares once its gate and binder have run: the line
+/// ledger and its invariant, the residue list, and the sealed capture. One copy, so no
+/// reader can skip the ledger's check or count residue its own way (the table reader
+/// counts by cell and keeps its own, `csv::residue`).
+pub(crate) fn line_read(
+    capture: String,
+    lines: &[frame::LogicalLine],
+    gated: redact::Gated,
+    outcomes: &[frame::Outcome],
+    fragment: bind::Fragment,
+) -> IngestOutput {
     let mut ledger = frame::LineLedger {
         capture_len: 0,
         lines: Vec::new(),
     };
-    frame::build_ledger(
-        &mut ledger,
-        &capture,
-        &framed.lines,
-        &gated.spans,
-        &outcomes,
-    );
+    frame::build_ledger(&mut ledger, &capture, lines, &gated.spans, outcomes);
     frame::assert_invariant_l(&ledger);
-
-    let uses_groups = shape::uses_groups(&tree);
 
     let residue = ledger
         .lines
@@ -115,16 +127,16 @@ pub fn ingest(paste: &[u8], dict: &dict::Dictionary) -> Result<IngestOutput, Ing
         })
         .collect();
 
-    Ok(IngestOutput {
+    IngestOutput {
         capture: redact::RedactedCapture::seal(capture),
         ledger,
         residue,
         drops: gated.drops,
-        fragment: bound,
+        fragment,
         scope: CaptureScope::Fragment,
-        uses_groups,
-        truncated,
-    })
+        uses_groups: false,
+        truncated: false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -200,6 +200,8 @@ export interface ShellProps {
 
   /** r31-bar A: the four views as the bar's tabs. With no design open (Home, Admin) `value` is `null`
    * and the tabs go back to the design last open, `backTo`; without `mainView` there they are only named. */
+  /** The page's name for its one `main` landmark and hidden heading, where it is not a drawing (Home, Admin, Your account). */
+  pageName?: string;
   mainView?: { value: MainView | null; onChange: (view: MainView) => void; backTo?: string };
   /** Sign-off r74, UI review r1 (ui-r1-work): the Work tab, after the four views. In a design it is the design's
    * fifth view and lists that design's work; on Home it opens Home's Work tab, every site's. `on` while in view. */

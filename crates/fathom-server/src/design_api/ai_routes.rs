@@ -518,7 +518,7 @@ async fn list_ideas_handler(
     let found = ai::list_ideas(&tx, &auth, design_id).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(Json::Arr(
-        found.iter().map(ai::Idea::to_json).collect(),
+        found.iter().map(ai::Idea::to_person_json).collect(),
     )))
 }
 

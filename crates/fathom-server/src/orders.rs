@@ -1102,6 +1102,47 @@ async fn store_standing(
         ],
     )
     .await?;
+    index_holds(tx, auth, view).await
+}
+
+/// Rewrite the plain rows saying which account holds which job of this order (0304), from the
+/// order as it now stands. A job is held while it is ready and picked up.
+async fn index_holds(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    view: &OrderView,
+) -> Result<(), OrderError> {
+    let tenant = auth.ctx.tenant().to_string();
+    tx.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&tenant, &view.id],
+    )
+    .await?;
+    if view.order.status() == OrderStatus::Open {
+        for job in view.order.definition().jobs() {
+            let Some(js) = view.order.job(&job.id) else {
+                continue;
+            };
+            if js.status != JobStatus::Ready {
+                continue;
+            }
+            let Some(holder) = js.picked_by.as_deref() else {
+                continue;
+            };
+            tx.execute(
+                "INSERT INTO order_job_holds (organisation_id, order_id, job_id, holder) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+                &[&tenant, &view.id, &job.id, &holder],
+            )
+            .await?;
+        }
+    }
+    tx.execute(
+        "UPDATE orders SET holds_indexed = true \
+         WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+        &[&tenant, &view.id],
+    )
+    .await?;
     Ok(())
 }
 
@@ -1409,6 +1450,305 @@ pub async fn held(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<Vec<Held
         }
     }
     Ok(out)
+}
+
+/// The most orders an AI's `my_work` replays: orders the person holds a job on right now, found
+/// in SQL from the plain `order_job_holds` rows (0304), newest first. An order stored before
+/// 0304 is indexed, once, before the first answer; past the cap the reading says so with a notice rather than going quiet.
+const AI_ORDERS: i64 = 200;
+
+/// What an AI is shown of the order jobs: the jobs, and notices about what could not be read.
+pub struct AiJobs {
+    pub items: Vec<Json>,
+    pub notices: Vec<Json>,
+}
+
+fn notice(what: &str, extra: Vec<(&str, Json)>) -> Json {
+    let mut entries = vec![
+        ("kind", Json::Str("Notice".into())),
+        ("what", Json::Str(what.into())),
+    ];
+    entries.extend(extra);
+    obj(entries)
+}
+
+/// How many orders from before 0304 one AI read indexes. Each is locked and replayed, so a
+/// call stays short and a person's tick waits for at most this many; the rest follow on the next
+/// calls, and the answer says so.
+const INDEX_BATCH: i64 = 200;
+
+/// Index up to [`INDEX_BATCH`] open orders the person ever picked up a job on that are not
+/// indexed yet (orders from before 0304), newest first, before an AI's reading is answered. Each
+/// is locked first, in the order every act locks (the order's own row), and checked again under
+/// the lock, so it never races a person's tick nor a second first reader. An order that cannot
+/// be read is named in a notice and left out. When more remain, a `still_indexing` notice says
+/// how many, so the answer is never quietly short.
+async fn index_legacy_orders(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    owner: &str,
+    notices: &mut Vec<Json>,
+) -> Result<(), OrderError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let rows = tx
+        .query(
+            "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
+               AND NOT o.holds_indexed \
+               AND EXISTS (SELECT 1 FROM order_events e \
+                           WHERE e.organisation_id = o.organisation_id \
+                             AND e.order_id = o.id AND e.action = 'pick_up' \
+                             AND e.by_account = $2) \
+             ORDER BY o.number DESC LIMIT $3",
+            &[&tenant, &owner, &INDEX_BATCH],
+        )
+        .await?;
+    let mut skipped: Vec<String> = Vec::new();
+    for r in &rows {
+        let id: String = r.get(0);
+        match load(tx, auth, &id, true).await {
+            Ok(view) => {
+                let indexed: bool = tx
+                    .query_one(
+                        "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+                        &[&tenant, &id],
+                    )
+                    .await?
+                    .get(0);
+                if !indexed {
+                    index_holds(tx, auth, &view).await?;
+                }
+            }
+            Err(OrderError::Design(DesignError::Db(e))) => {
+                return Err(OrderError::Design(DesignError::Db(e)))
+            }
+            Err(OrderError::Design(DesignError::Pool(e))) => {
+                return Err(OrderError::Design(DesignError::Pool(e)))
+            }
+            Err(_) => {
+                tracing::error!(order = %id, "an order could not be read to index its holds");
+                notices.push(notice(
+                    "unreadable_order",
+                    vec![("order", Json::Str(id.clone()))],
+                ));
+                skipped.push(id);
+            }
+        }
+    }
+    if rows.len() as i64 == INDEX_BATCH {
+        let left: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM orders o WHERE o.organisation_id = $1 \
+                   AND o.status = 'open' AND NOT o.holds_indexed AND o.id <> ALL($3) \
+                   AND EXISTS (SELECT 1 FROM order_events e \
+                               WHERE e.organisation_id = o.organisation_id \
+                                 AND e.order_id = o.id AND e.action = 'pick_up' \
+                                 AND e.by_account = $2)",
+                &[&tenant, &owner, &skipped],
+            )
+            .await?
+            .get(0);
+        if left > 0 {
+            notices.push(notice(
+                "still_indexing",
+                vec![("orders_left", Json::Int(left))],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The order jobs picked up by `owner` and still in hand, as an AI may read them (ADR-0086
+/// decision 5; sign-off ai-drafts-2, tier A: the whole item is notes-tier, so the caller shows
+/// it only to a connection with the notes level and every folder). One item per job: the
+/// order's number, type and the job's name, status, due time, steps, ticks, the keys it asks
+/// for, the order's stage track (names and states only) and the order's answers of the kinds
+/// that carry no name, address or free text (number, yes/no, date, choice, choices). Every
+/// string is screened. Who picked up what, other people's names and every free-text answer stay
+/// out. `only` is one item's id (`order:<order>:<job>`): then just that order is read.
+/// An order that cannot be read is skipped, logged, and named in a notice, so one damaged order
+/// never takes the rest down and is never a silent gap; a database failure is still an error.
+pub async fn ai_jobs(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    owner: &str,
+    only: Option<&str>,
+) -> Result<AiJobs, OrderError> {
+    let mut notices = Vec::new();
+    if owner.is_empty() {
+        return Ok(AiJobs {
+            items: Vec::new(),
+            notices,
+        });
+    }
+    let tenant = auth.ctx.tenant().to_string();
+    let ids: Vec<String> = match only {
+        Some(w) => {
+            let Some((order, _)) = w.strip_prefix("order:").and_then(|r| r.split_once(':')) else {
+                return Ok(AiJobs {
+                    items: Vec::new(),
+                    notices,
+                });
+            };
+            tx.query(
+                "SELECT id FROM orders WHERE organisation_id = $1 AND id = $2 AND status = 'open'",
+                &[&tenant, &order],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+        }
+        None => {
+            index_legacy_orders(tx, auth, owner, &mut notices).await?;
+            tx.query(
+                "SELECT o.id FROM orders o WHERE o.organisation_id = $1 AND o.status = 'open' \
+                   AND EXISTS (SELECT 1 FROM order_job_holds h \
+                               WHERE h.organisation_id = o.organisation_id \
+                                 AND h.order_id = o.id AND h.holder = $2) \
+                 ORDER BY o.number DESC LIMIT $3",
+                &[&tenant, &owner, &(AI_ORDERS + 1)],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+        }
+    };
+    let mut ids = ids;
+    if ids.len() as i64 > AI_ORDERS {
+        ids.truncate(AI_ORDERS as usize);
+        notices.push(notice(
+            "more_orders_than_read",
+            vec![("read", Json::Int(AI_ORDERS))],
+        ));
+    }
+    let mut out = Vec::new();
+    for order_id in ids {
+        let view = match load(tx, auth, &order_id, false).await {
+            Ok(v) => v,
+            // A database or pool failure cannot be stepped over: the transaction is gone.
+            Err(OrderError::Design(DesignError::Db(e))) => {
+                return Err(OrderError::Design(DesignError::Db(e)))
+            }
+            Err(OrderError::Design(DesignError::Pool(e))) => {
+                return Err(OrderError::Design(DesignError::Pool(e)))
+            }
+            Err(e) => {
+                tracing::error!(order = %order_id, "an order could not be read for an AI");
+                let _ = e;
+                notices.push(notice(
+                    "unreadable_order",
+                    vec![("order", Json::Str(order_id.clone()))],
+                ));
+                continue;
+            }
+        };
+        let o = &view.order;
+        let def = o.definition();
+        for job in def.jobs() {
+            let Some(js) = o.job(&job.id) else { continue };
+            if js.status != JobStatus::Ready || js.picked_by.as_deref() != Some(owner) {
+                continue;
+            }
+            let id = format!("order:{}:{}", view.id, job.id);
+            if only.is_some_and(|w| w != id) {
+                continue;
+            }
+            let mut withheld = 0usize;
+            let mut left_out = 0i64;
+            let mut answers = std::collections::BTreeMap::new();
+            for f in &def.fields {
+                let plain = matches!(
+                    f.kind,
+                    FieldKind::Number
+                        | FieldKind::YesNo
+                        | FieldKind::Date
+                        | FieldKind::Choice
+                        | FieldKind::Choices
+                );
+                let Some(v) = o.answer(&f.key) else { continue };
+                if plain {
+                    answers.insert(f.key.clone(), value_to_json(v));
+                } else {
+                    left_out += 1;
+                }
+            }
+            let track = def
+                .lanes
+                .iter()
+                .flat_map(|l| l.stages.iter())
+                .map(|st| {
+                    let state = o
+                        .stage(&st.id)
+                        .map_or("not_started", |s| stage_status_word(s.status));
+                    obj(vec![
+                        ("name", Json::Str(st.name.clone())),
+                        ("status", Json::Str(state.into())),
+                        (
+                            "jobs",
+                            Json::Arr(
+                                st.jobs
+                                    .iter()
+                                    .map(|j| {
+                                        obj(vec![
+                                            ("name", Json::Str(j.name.clone())),
+                                            (
+                                                "status",
+                                                Json::Str(
+                                                    o.job(&j.id)
+                                                        .map_or("not_started", |s| {
+                                                            job_status_word(s.status)
+                                                        })
+                                                        .into(),
+                                                ),
+                                            ),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                    ])
+                })
+                .collect();
+            let item = obj(vec![
+                ("kind", Json::Str("OrderJob".into())),
+                ("number", Json::Int(view.number)),
+                ("order_type", Json::Str(def.name.clone())),
+                ("job", Json::Str(job.name.clone())),
+                ("status", Json::Str(job_status_word(js.status).into())),
+                (
+                    "due_at",
+                    int_or_null(o.due_at(job).and_then(|n| i64::try_from(n).ok())),
+                ),
+                (
+                    "steps",
+                    Json::Arr(job.steps.iter().cloned().map(Json::Str).collect()),
+                ),
+                (
+                    "ticks",
+                    Json::Arr(js.ticks.iter().map(|t| Json::Int(*t as i64)).collect()),
+                ),
+                (
+                    "asks",
+                    Json::Arr(job.asks.iter().cloned().map(Json::Str).collect()),
+                ),
+                ("stages", Json::Arr(track)),
+                ("answers", Json::Obj(answers)),
+                ("answers_left_out", Json::Int(left_out)),
+            ]);
+            let item = crate::ai_reading::screened(&item, &mut withheld);
+            let Json::Obj(mut m) = item else { continue };
+            // The id is the server's own (an order's ULID and a job's key from its definition),
+            // so it is added after the screening, which would take a ULID for a token.
+            m.insert("id".into(), Json::Str(id));
+            m.insert("withheld".into(), Json::Int(withheld as i64));
+            out.push(Json::Obj(m));
+        }
+    }
+    Ok(AiJobs {
+        items: out,
+        notices,
+    })
 }
 
 // ---------------------------------------------------------------------------

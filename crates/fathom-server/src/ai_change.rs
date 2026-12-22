@@ -160,14 +160,24 @@ fn take_name(o: &mut BTreeMap<String, Json>, index: usize) -> Result<Option<Stri
     }
 }
 
+/// A doc's title and text are prose and code of any length, which the whole-string check
+/// refuses half of ("rotate the admin password"). They are read line by line instead, as a
+/// pasted doc is, where the change is built (`Builder::set`), so this check leaves them to it.
+fn doc_text_field(field: &str) -> bool {
+    field == "title" || field == "body"
+}
+
 fn take_fields(
     o: &mut BTreeMap<String, Json>,
     index: usize,
+    doc: bool,
 ) -> Result<Vec<(String, Json)>, AiError> {
     match o.remove("fields") {
         None | Some(Json::Null) => Ok(Vec::new()),
         Some(Json::Obj(f)) => {
-            if f.values().any(carries_secret) {
+            if f.iter()
+                .any(|(k, v)| !(doc && doc_text_field(k)) && carries_secret(v))
+            {
                 return Err(op_refused(index, SECRET));
             }
             Ok(f.into_iter().collect())
@@ -245,7 +255,8 @@ pub fn read_ask(body: &[u8]) -> Result<Asked, AiError> {
                 let element = take_str(&mut o, "element").ok_or_else(missing)?;
                 let field = take_str(&mut o, "field").ok_or_else(missing)?;
                 let value = o.remove("value").ok_or_else(missing)?;
-                if carries_secret(&value) {
+                let doc = element.to_ascii_lowercase().starts_with("doc:");
+                if !(doc && doc_text_field(&field)) && carries_secret(&value) {
                     return Err(op_refused(index, SECRET));
                 }
                 Ask::Set {
@@ -254,17 +265,21 @@ pub fn read_ask(body: &[u8]) -> Result<Asked, AiError> {
                     value,
                 }
             }
-            "add_node" => Ask::AddNode {
-                kind: take_str(&mut o, "kind").ok_or_else(missing)?,
-                name: take_name(&mut o, index)?,
-                fields: take_fields(&mut o, index)?,
-            },
+            "add_node" => {
+                let kind = take_str(&mut o, "kind").ok_or_else(missing)?;
+                let doc = kind == "Doc";
+                Ask::AddNode {
+                    kind,
+                    name: take_name(&mut o, index)?,
+                    fields: take_fields(&mut o, index, doc)?,
+                }
+            }
             "add_edge" => Ask::AddEdge {
                 kind: take_str(&mut o, "kind").ok_or_else(missing)?,
                 from: take_str(&mut o, "from").ok_or_else(missing)?,
                 to: take_str(&mut o, "to").ok_or_else(missing)?,
                 name: take_name(&mut o, index)?,
-                fields: take_fields(&mut o, index)?,
+                fields: take_fields(&mut o, index, false)?,
             },
             _ => Ask::Remove {
                 element: take_str(&mut o, "element").ok_or_else(missing)?,
@@ -441,6 +456,16 @@ impl<F: FnMut() -> Ulid> Builder<'_, F> {
                 format!("sets {field:?} on a {kind}, which this organisation keeps from AI apps"),
             ));
         }
+        // `how: pasted` says the text passed the browser's gate; an AI's never did.
+        if matches!(element, ElementId::Node(n) if n.kind == NodeKind::Doc)
+            && field == "how"
+            && *value == Json::Str("pasted".into())
+        {
+            return Err(op_refused(
+                index,
+                "says the text was pasted; an AI's draft is typed",
+            ));
+        }
         let rec = self.record();
         if *value == Json::Null {
             return self
@@ -461,7 +486,18 @@ impl<F: FnMut() -> Ulid> Builder<'_, F> {
         self.values.push(value);
         self.graph
             .set_field_boxed(element, key, boxed, rec)
-            .map_err(|e| op_refused(index, format!("is refused by the design's rules: {e}")))
+            .map_err(|e| op_refused(index, format!("is refused by the design's rules: {e}")))?;
+        // A doc's title and text are prose of any length, which the whole-string check above
+        // reads poorly. Read them as the browser's gate and the save path do, line by line
+        // (`doc_text`), so an AI's draft is held to the same check a person's paste is.
+        if let ElementId::Node(n) = element {
+            if n.kind == NodeKind::Doc
+                && fathom_workspace::credential_in_node(&self.graph, n).is_some()
+            {
+                return Err(op_refused(index, SECRET));
+            }
+        }
+        Ok(())
     }
 
     fn name(
@@ -922,6 +958,101 @@ pub fn preview(asked: &Asked) -> Json {
     Json::Obj(m)
 }
 
+/// Whether a value, as a person would read it, looks like it holds a credential: any text in it, or any key.
+/// Checked again here, as the person is shown it, so a value the intake let through (a document's title and body
+/// are free text) is never put on a screen as a password or key.
+fn shows_a_secret(value: &Json) -> bool {
+    let text = |s: &str| {
+        fathom_ingest::redact::looks_like_credential(s)
+            || fathom_ingest::redact::looks_like_credential_bare(s)
+    };
+    match value {
+        Json::Str(s) => text(s),
+        Json::Arr(items) => items.iter().any(shows_a_secret),
+        Json::Obj(map) => map.iter().any(|(k, v)| text(k) || shows_a_secret(v)),
+        _ => false,
+    }
+}
+
+/// One value for a person to read: the value as the AI sent it, or nothing and `hidden` when it looks like a
+/// credential.
+fn shown_value(m: &mut BTreeMap<String, Json>, value: &Json) {
+    if shows_a_secret(value) {
+        m.insert("value".into(), Json::Null);
+        m.insert("hidden".into(), Json::Bool(true));
+    } else {
+        m.insert("value".into(), value.clone());
+    }
+}
+
+fn shown_fields(fields: &[(String, Json)]) -> Json {
+    Json::Arr(
+        fields
+            .iter()
+            .map(|(field, value)| {
+                let mut m = BTreeMap::new();
+                m.insert("field".into(), Json::Str(field.clone()));
+                shown_value(&mut m, value);
+                Json::Obj(m)
+            })
+            .collect(),
+    )
+}
+
+/// Every operation Accept makes, in order and in full, for the person deciding to read beside the Accept button
+/// (audit 2026-12-21 §2): each field set and to what, each element removed, each node or edge added with all its
+/// fields. Text is whole, a plan step or a document's body included. A value that looks like a credential is not
+/// sent: it is marked `hidden` instead. Only for someone who can read the design, never for the connection.
+pub fn shown_operations(asked: &Asked) -> Json {
+    let name_json = |n: &Option<String>| n.clone().map_or(Json::Null, Json::Str);
+    Json::Arr(
+        asked
+            .ops
+            .iter()
+            .map(|op| {
+                let mut m = BTreeMap::new();
+                match op {
+                    Ask::Set {
+                        element,
+                        field,
+                        value,
+                    } => {
+                        m.insert("op".into(), Json::Str("set".into()));
+                        m.insert("element".into(), Json::Str(element.clone()));
+                        m.insert("field".into(), Json::Str(field.clone()));
+                        shown_value(&mut m, value);
+                    }
+                    Ask::Remove { element } => {
+                        m.insert("op".into(), Json::Str("remove".into()));
+                        m.insert("element".into(), Json::Str(element.clone()));
+                    }
+                    Ask::AddNode { kind, name, fields } => {
+                        m.insert("op".into(), Json::Str("add_node".into()));
+                        m.insert("kind".into(), Json::Str(kind.clone()));
+                        m.insert("name".into(), name_json(name));
+                        m.insert("fields".into(), shown_fields(fields));
+                    }
+                    Ask::AddEdge {
+                        kind,
+                        from,
+                        to,
+                        name,
+                        fields,
+                    } => {
+                        m.insert("op".into(), Json::Str("add_edge".into()));
+                        m.insert("kind".into(), Json::Str(kind.clone()));
+                        m.insert("from".into(), Json::Str(from.clone()));
+                        m.insert("to".into(), Json::Str(to.clone()));
+                        m.insert("name".into(), name_json(name));
+                        m.insert("fields".into(), shown_fields(fields));
+                    }
+                }
+                Json::Obj(m)
+            })
+            .collect(),
+    )
+}
+
 /// `POST /ai/v1/designs/{d}/changes`: propose one change to a design. An AI never changes a
 /// design itself (owner, 2026-10-27): the change is checked as it would be made, then waits
 /// as an idea, drawn on the canvas in the plan colour, until a person accepts it, when it is
@@ -974,6 +1105,41 @@ mod tests {
         crate::json_in::parse(j.as_bytes())
             .expect("test JSON")
             .to_canonical_bytes()
+    }
+
+    #[test]
+    fn a_person_is_shown_every_operation_in_full_and_never_a_credential() {
+        // A document's body is free text the intake does not refuse, so the display holds it back.
+        let asked = read_ask(&body(
+            r#"{"version":3,"summary":"Tidy","operations":[
+              {"op":"set","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAV","field":"management_address","value":"10.9.9.9"},
+              {"op":"set","element":"doc:01ARZ3NDEKTSV4RRFFQ69G5FAW","field":"body","value":"line one\nline two\npassword: Winter2026!"},
+              {"op":"set","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAV","field":"name","value":null},
+              {"op":"remove","element":"device:01ARZ3NDEKTSV4RRFFQ69G5FAX"},
+              {"op":"add_node","kind":"MaintenancePlan","as":"p","fields":{"title":"Patch night","notes":"step one\nstep two\nstep three"}}
+            ]}"#,
+        ))
+        .unwrap();
+        let shown = shown_operations(&asked);
+        let Json::Arr(ops) = &shown else {
+            panic!("an array")
+        };
+        assert_eq!(ops.len(), 5);
+        let get = |i: usize, k: &str| match &ops[i] {
+            Json::Obj(m) => m.get(k).cloned(),
+            _ => None,
+        };
+        assert_eq!(get(0, "value"), Some(Json::Str("10.9.9.9".into())));
+        assert_eq!(get(1, "value"), Some(Json::Null));
+        assert_eq!(get(1, "hidden"), Some(Json::Bool(true)));
+        // A cleared field is a null that is not hidden.
+        assert_eq!(get(2, "value"), Some(Json::Null));
+        assert_eq!(get(2, "hidden"), None);
+        assert_eq!(get(3, "op"), Some(Json::Str("remove".into())));
+        let text = String::from_utf8(shown.to_canonical_bytes()).unwrap();
+        assert!(!text.contains("Winter2026"), "{text}");
+        // Text is whole, not its first line.
+        assert!(text.contains("step one\\nstep two\\nstep three"), "{text}");
     }
 
     #[test]
@@ -1186,7 +1352,13 @@ mod tests {
     #[test]
     fn a_kind_of_work_below_propose_is_refused_whatever_the_reading_allows() {
         let mut rules = Rules::open();
-        rules.levels = Levels([Level::Ideas, Level::Propose, Level::Propose, Level::Off]);
+        rules.levels = Levels([
+            Level::Ideas,
+            Level::Propose,
+            Level::Propose,
+            Level::Off,
+            Level::Propose,
+        ]);
         let why = refusal(&rules, r#"{"op":"add_node","kind":"Device"}"#);
         assert!(why.contains("editing the design"), "{why}");
         let rename = format!(
@@ -1196,6 +1368,106 @@ mod tests {
         assert!(refusal(&rules, &rename).contains("editing the design"));
         let remove = format!(r#"{{"op":"remove","element":{:?}}}"#, device(1));
         assert!(refusal(&rules, &remove).contains("editing the design"));
+    }
+
+    fn doc_ops(body: &str) -> String {
+        format!(
+            r#"{{"op":"add_node","kind":"Doc","as":"d","fields":{{"title":"Core switch reload","body":{body:?},"how":"typed","kind":"runbook"}}}}"#
+        )
+    }
+
+    fn notes() -> BTreeSet<Tier> {
+        BTreeSet::from([Tier::Layout, Tier::Notes])
+    }
+
+    fn try_build(rules: &Rules, tiers: &BTreeSet<Tier>, ops: &str) -> Result<Built, AiError> {
+        build(
+            &fixture(),
+            tiers,
+            rules,
+            IDEA_LABEL_PREFIX,
+            &ask(ops),
+            Ulid(9_999),
+            5,
+            ids(),
+        )
+    }
+
+    /// Sign-off ai-drafts: a runbook is its own kind of work (`docs`), drafted at notes, at
+    /// the level the three places leave it, and held to the doc text check line by line.
+    #[test]
+    fn a_runbook_draft_needs_docs_at_propose_and_notes_and_clean_text() {
+        let mut rules = Rules::open();
+        let text = "1. Back up the config.\n2. Reload core-sw1.\n3. Check the uplinks come back.";
+        // Proposing a doc: Propose, notes tier, clean text.
+        assert!(try_build(&rules, &notes(), &doc_ops(text)).is_ok());
+        // At layout alone the kind is not on the key's reading, and the refusal says why.
+        match try_build(&rules, &layout(), &doc_ops(text)) {
+            Err(AiError::Operation { why, .. }) => assert!(why.contains("Doc"), "{why}"),
+            other => panic!("a doc at layout was not refused: {:?}", other.map(|_| ())),
+        }
+        // Docs at Ideas is the default: a person gets steps only, never the doc itself.
+        rules.levels = Levels([Level::Propose; 5]);
+        rules.levels.0[4] = Level::Ideas;
+        match try_build(&rules, &notes(), &doc_ops(text)) {
+            Err(AiError::Operation { why, .. }) => {
+                assert!(why.contains("drafting documents"), "{why}");
+            }
+            other => panic!("docs at Ideas was proposed: {:?}", other.map(|_| ())),
+        }
+        // Editing the design does not open it, nor does it need it for a plan.
+        rules.levels = Levels([Level::Propose; 5]);
+        rules.levels.0[4] = Level::Off;
+        assert!(try_build(&rules, &notes(), &doc_ops(text)).is_err());
+    }
+
+    /// A draft is held to the doc text check a person's doc is held to, line by line. Each
+    /// real device line is refused (reading the request or building it) and never echoed.
+    /// The check's own recorded gap stands: a password that is an ordinary word in prose
+    /// (`doc_text.rs`, "A gap, recorded rather than claimed closed").
+    #[test]
+    fn a_runbook_draft_with_a_password_on_one_line_is_refused_and_never_echoed() {
+        let rules = Rules::open();
+        for line in [
+            "snmp-server community s3cr3tR0 RO",
+            "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0",
+            "pw Winter2026!",
+            "enable password Hunter2!",
+        ] {
+            let body = format!("1. Log in.\n2. Then run:\n{line}\n3. Done.");
+            let ops = doc_ops(&body);
+            let asked = read_ask(
+                &crate::json_in::parse(
+                    format!(r#"{{"version":1,"summary":"t","operations":[{ops}]}}"#).as_bytes(),
+                )
+                .expect("test JSON")
+                .to_canonical_bytes(),
+            );
+            let why = match asked {
+                Err(AiError::Operation { why, .. }) => why,
+                Err(other) => panic!("refused for the wrong reason: {other}"),
+                Ok(asked) => {
+                    match build(
+                        &fixture(),
+                        &notes(),
+                        &rules,
+                        IDEA_LABEL_PREFIX,
+                        &asked,
+                        Ulid(9_999),
+                        5,
+                        ids(),
+                    ) {
+                        Err(AiError::Operation { why, .. }) => why,
+                        other => panic!("{line} let through: {:?}", other.map(|_| ())),
+                    }
+                }
+            };
+            assert!(why.contains("password or key"), "{why}");
+            assert!(
+                !why.contains("s3cr3tR0") && !why.contains("Winter"),
+                "{why}"
+            );
+        }
     }
 
     #[test]

@@ -683,6 +683,47 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0302_correction_entry_types.sql",
         sql: include_str!("../migrations/0302_correction_entry_types.sql"),
     },
+    // A fifth kind of AI work, drafting documents (sign-off ai-drafts): the work check widens
+    // from four entries to four or five; a row from before reads `docs` as Ideas.
+    Migration {
+        version: 303,
+        name: "0303_ai_work_docs.sql",
+        sql: include_str!("../migrations/0303_ai_work_docs.sql"),
+    },
+    // Who holds which order job, in the clear, so an AI's my_work finds a person's held jobs in
+    // SQL instead of replaying every order they ever touched (issue #513).
+    Migration {
+        version: 304,
+        name: "0304_order_job_holds.sql",
+        sql: include_str!("../migrations/0304_order_job_holds.sql"),
+    },
+    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305;
+    // 0304 belongs to the orders work).
+    Migration {
+        version: 305,
+        name: "0305_ai_ipam_idea_changes.sql",
+        sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
+    },
+    // An AI may suggest a VLAN group to add (sign-off ai-ip-first-fill, Q1).
+    Migration {
+        version: 306,
+        name: "0306_ai_ipam_idea_vlan_group.sql",
+        sql: include_str!("../migrations/0306_ai_ipam_idea_vlan_group.sql"),
+    },
+    // A log server shipping no longer goes to still gets what waited for it, for a bounded time
+    // (security audit of 21 Dec 2026, finding 5), and the addresses each design draws are indexed
+    // (finding 3). 0307 belongs to the firmware work.
+    Migration {
+        version: 308,
+        name: "0308_security_audit_fixes.sql",
+        sql: include_str!("../migrations/0308_security_audit_fixes.sql"),
+    },
+    // A long drawn range is indexed as every address in it, so the index is built again.
+    Migration {
+        version: 309,
+        name: "0309_estate_ranges.sql",
+        sql: include_str!("../migrations/0309_estate_ranges.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

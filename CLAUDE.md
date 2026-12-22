@@ -7,7 +7,7 @@ it. Teaching and estate-of-record are co-equal goals.
 multi-user editing, thousands of devices per design.
 
 **Status: built and green, not yet usable** (2026-12-18). Engine, server and client are in and every
-gate passes. Main is at combined PR 7 (#480, 2026-12-13); migrations run through 0302; ADRs through 0108.
+gate passes. Main is at #531 (2026-12-20), after combined PR 14 (#528); migrations run through 0305; ADRs through 0108 (0109 is proposed).
 Work follows the owner's sign-off page rounds (ADR-0060, one canvas with detail added by degrees).
 Decisions are in `docs/decisions/`; what exists is in `docs/STATE.md`.
 **Before beta:** close security gaps #104 and #120 and decide the PDF reader review; the owner reads the
