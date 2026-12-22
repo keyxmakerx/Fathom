@@ -57,8 +57,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blockcfg::{
-    bare, destroy_line, joined_secret, logical_lines, node, secret_from, words_escaped as words,
-    wrappable, Seg, Word,
+    bare, destroy_line, joined_secret, logical_lines, node, secret_from, word_spans,
+    words_escaped as words, wrappable, Seg, Word,
 };
 use crate::dict::Dictionary;
 use crate::frame::{self, ByteSpan, LineClass, LineOrdinal, LineOutcome, Outcome};
@@ -788,8 +788,9 @@ const MAX_PATH_BYTES: usize = 2 * 1024;
 /// credential checks) in a release build. tmsh's multi-line form gives about one statement a
 /// line and a few words, so only a paste near the line cap full of one-line lists reaches either.
 /// Past either, nothing more is read, and every line is destroyed whole before its words are even
-/// split (fail closed). The worst case left is about 10 s in a release build, against about 6 s
-/// for a real-shaped paste of 240,000 lines.
+/// split (fail closed). What the caps still allow is slow, measured in release builds: a pool
+/// member list of 249,000 words takes about 18 s, nested in further blocks about 79 s and 679 MB,
+/// against about 6 s for a real-shaped paste of 240,000 lines (#551).
 const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
 const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
 
@@ -1024,6 +1025,7 @@ fn allowlist(
             &[m],
             dict,
             &mut scratch,
+            &mut BTreeSet::new(),
         );
         // A statement that says more than its entry models (`1.2 { tagged }`) binds what the
         // entry reads and leaves the rest: that rest is not kept.
@@ -1100,17 +1102,23 @@ fn allowlist(
     let mut joint: Vec<Outcome> = (0..line_count)
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
-    let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint);
+    let mut unread: BTreeSet<u32> = BTreeSet::new();
+    let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint, &mut unread);
     keep.retain(|at| {
         out.stmts
             .get(*at)
             .and_then(|s| joint.get(s.line.0 as usize).map(|o| (s, o)))
             .is_some_and(|(s, o)| {
-                // A line bind left unread together (a second edge where the schema allows one:
-                // a second self IP on a VLAN, a second traffic group on a self) is not kept,
-                // unless it says more than its entry reads and so was never read whole.
+                // A line bind left unread together, other than for being longer than its entry,
+                // is not kept.
+                // A line bind left unread for an edge past its bound (a second traffic group
+                // naming one the paste never defines) is destroyed whole, what its entry read
+                // included (the security round on #540: `traffic-group S3cretPw99 x` kept the
+                // name and destroyed only `x`).
                 let longer = matches.get(*at).is_some_and(|m| m.consumed < s.path.len());
-                o.diags.is_empty() && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
+                o.diags.is_empty()
+                    && !unread.contains(&s.line.0)
+                    && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
             })
     });
     for (at, m) in matches.iter().enumerate().take(original) {
@@ -1277,38 +1285,44 @@ fn wrapped_key(long: &str, next: &str, keys: &BTreeSet<String>) -> bool {
 /// follows the close is read as words. A quote that does not close on the line is the whole
 /// line's.
 fn line_words(capture: &str, span: ByteSpan, quoted: bool) -> Vec<Word> {
+    let mut ws = Vec::new();
+    line_word_spans(capture, span, quoted, |mut w| {
+        w.text = frame::slice(capture, w.span).to_owned();
+        ws.push(w);
+    });
+    ws
+}
+
+/// [`line_words`]' scan, each word in turn with its text left empty: what the word caps count,
+/// so the count is always the words the reader goes on to split.
+fn line_word_spans(capture: &str, span: ByteSpan, quoted: bool, mut each: impl FnMut(Word)) {
     if !quoted {
-        return words(capture, span);
+        word_spans(capture, span, true, &mut each);
+        return;
     }
     let text = frame::slice(capture, span);
     let sc = scan(true, text);
     let end = sc.close.map_or(span.end, |at| span.start + at as u32);
-    let mut ws = vec![Word {
+    each(Word {
         span: ByteSpan {
             start: span.start,
             end,
         },
         raw: span.start,
-        text: frame::slice(
-            capture,
-            ByteSpan {
-                start: span.start,
-                end,
-            },
-        )
-        .to_owned(),
+        text: String::new(),
         quoted: true,
-    }];
+    });
     if sc.close.is_some() && end < span.end {
-        ws.extend(words(
+        word_spans(
             capture,
             ByteSpan {
                 start: end + 1,
                 end: span.end,
             },
-        ));
+            true,
+            &mut each,
+        );
     }
-    ws
 }
 
 /// Whether a run opens a script object.
@@ -1397,15 +1411,18 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(Outcome::new(LineOutcome::Blank));
             continue;
         }
-        // A line gives at most a statement a word. Words are counted at every separator the
-        // tokenizer splits at, Unicode whitespace and control characters included (the
-        // security round on #540: `a\x01a\x01…`, NBSP or VT made 8 million words past an
-        // ASCII-only count, 43 s and 4.1 GB). A quoted word counts once per run inside it,
-        // which only counts more.
-        let n = frame::slice(&capture, span)
-            .split(crate::blockcfg::is_gap)
-            .filter(|w| !w.is_empty())
-            .count();
+        // The line's words, from the state the line before left (#524's seventh round): a line
+        // that begins inside a quote is that quote's to its close, and only what follows the
+        // close is words. One tracker, [`scan`], says where the close is; the tokenizer never
+        // guesses it from the line's start.
+        let began_in_quote = !(whole_depth > 0 && whole_tcl)
+            && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
+        // A line gives at most a statement a word. The words are counted by the very scan that
+        // splits them ([`line_word_spans`]), with nothing allocated, before a huge line is split
+        // (the security round on #540: a count of its own missed control characters, NBSP and
+        // VT, then glued quotes, `""""…` and `"a"b`).
+        let mut n = 0usize;
+        line_word_spans(&capture, span, began_in_quote, |_| n += 1);
         words_seen = words_seen.saturating_add(n);
         capped |= words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS;
         if capped {
@@ -1420,12 +1437,6 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             outcomes.push(Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }));
             continue;
         }
-        // The line's words, from the state the line before left (#524's seventh round): a line
-        // that begins inside a quote is that quote's to its close, and only what follows the
-        // close is words. One tracker, [`scan`], says where the close is; the tokenizer never
-        // guesses it from the line's start.
-        let began_in_quote = !(whole_depth > 0 && whole_tcl)
-            && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
         let ws = line_words(&capture, span, began_in_quote);
         // Every line goes to the sweep, read or not.
         if sweep {
@@ -1922,8 +1933,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         dict,
         &out.forced,
     );
-    let fragment =
-        crate::bind::bind_keep_first(&out.tree, &out.stmts, &matches, dict, &mut outcomes);
+    let fragment = crate::bind::bind_keep_first(
+        &out.tree,
+        &out.stmts,
+        &matches,
+        dict,
+        &mut outcomes,
+        &mut BTreeSet::new(),
+    );
     Ok(crate::line_read(
         capture, &lines, gated, &outcomes, fragment,
     ))

@@ -619,6 +619,10 @@ fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
     let unit = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
     let first = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
     assert!(edge(&out, EdgeKind::FloatsIn, unit, first));
+    // Nor with more after the name, which its entry does not read: the whole line is destroyed,
+    // the name too.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group traffic-group-1\n    traffic-group S3cretPw99 x\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
     // A second that names a group the paste never defines is not read either.
     let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group /Common/traffic-group-1\n    traffic-group S3cretPw99\n}\n");
     assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
@@ -2011,6 +2015,10 @@ fn past_every_limit_the_secret_after_it_is_destroyed() {
         format!("x {{ {}}}\n", "a\u{1}".repeat(249_985)),
         format!("{}\n", "a\u{a0}".repeat(999_985)),
         format!("{}\n", "a\u{b}".repeat(999_985)),
+        // And with quotes glued together: `""` is a word, and `"a"b` two.
+        format!("x {{ {}}}\n", "\"\"".repeat(249_985)),
+        format!("x {{ {}}}\n", "\"a\"b".repeat(125_000)),
+        format!("{}\n", "\"\"".repeat(999_985)),
         // A word over 255 bytes in a block's path.
         format!("net trunk {long} {{\n    a {{ \"open\n}}\n}}\n"),
         // More than 2 KB of names in a block's path.
@@ -2032,19 +2040,55 @@ fn past_every_limit_the_secret_after_it_is_destroyed() {
     assert!(!holds(&read(AFTER_A_LIMIT), "S3cretPw99"));
 }
 
+/// The security round on #540: a self IP naming a traffic group the paste never defines looked
+/// its group up by walking every node, so 20,000 of them took 46 s (3.4 s on main, which did not
+/// read the line). The lookup is a range over an index by name now.
+#[test]
+fn twenty_thousand_self_ips_naming_undefined_traffic_groups_read_quickly() {
+    let paste: String = (0..20_000)
+        .map(|i| format!("net self s{i} {{\n    traffic-group g{i}\n}}\n"))
+        .collect();
+    let started = std::time::Instant::now();
+    let out = read(&paste);
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    assert_eq!(out.fragment.pending.len(), 20_000);
+}
+
 /// #540's check: the line cap does not bound words, and a list on one line gives a statement per
 /// word. Past a million words, nothing more is read and each line is destroyed before its words
 /// are split.
 #[test]
 fn past_a_million_words_nothing_more_is_read() {
-    let mut paste = String::from("net vlan /Common/v1 {\n    tag 10\n}\n");
-    paste += &"a ".repeat(1_000_001);
-    paste += "\nnet vlan /Common/v2 {\n    tag 20\n}\n";
-    let started = std::time::Instant::now();
-    let out = read(&paste);
-    let took = started.elapsed();
-    let text = out.capture.text();
-    assert!(text.contains("tag 10"), "the paste before the cap reads");
-    assert!(!text.contains("tag 20"), "nothing after it does");
-    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    // Words as the tokenizer splits them: spaces, a control character, and quotes glued together
+    // (`""` is a word, `"a"b` two), which a count of its own once missed. The last two reach the
+    // statement cap instead, on one line of a list.
+    let lines = [
+        "a ".repeat(1_000_001),
+        "a\u{1}".repeat(1_000_001),
+        "\"\"".repeat(1_000_001),
+        format!("x {{ {}}}", "\"\"".repeat(250_001)),
+        format!("x {{ {}}}", "\"a\"b".repeat(125_001)),
+        // 16 million glued `""` words in 16 MB, inside a pool: the count is the tokenizer's own,
+        // so the line is stopped before it is split.
+        format!("ltm pool p {{\n    x {{ {}}}\n}}", "\"\"".repeat(8_000_000)),
+    ];
+    for (at, line) in lines.iter().enumerate() {
+        let paste = format!(
+            "net vlan /Common/v1 {{\n    tag 10\n}}\n{line}\nnet vlan /Common/v2 {{\n    tag 20\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let out = read(&paste);
+        let took = started.elapsed();
+        let text = out.capture.text();
+        assert!(
+            text.contains("tag 10"),
+            "{at}: the paste before the cap reads"
+        );
+        assert!(!text.contains("tag 20"), "{at}: nothing after it does");
+        assert!(
+            took < std::time::Duration::from_secs(20),
+            "{at}: took {took:?}"
+        );
+    }
 }

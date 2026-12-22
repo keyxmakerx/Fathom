@@ -413,9 +413,21 @@ pub(crate) fn words_escaped(capture: &str, span: ByteSpan) -> Vec<Word> {
 }
 
 fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
+    let mut out = Vec::new();
+    word_spans(capture, span, escapes, |mut w| {
+        w.text = frame::slice(capture, w.span).to_owned();
+        out.push(w);
+    });
+    out
+}
+
+/// The one scan [`words`] and [`words_escaped`] read by: each word in turn, as a [`Word`]
+/// whose text is filled only when the caller keeps it. BIG-IP's word caps count with it before
+/// a huge line is split, so the count is always the tokenizer's own (the security round on
+/// #540: a separate count missed glued quotes, `""""…` and `"a"b`).
+pub(crate) fn word_spans(capture: &str, span: ByteSpan, escapes: bool, mut each: impl FnMut(Word)) {
     let text = frame::slice(capture, span);
     let at = |i: usize| span.start + i as u32;
-    let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         if c == '\x1b' {
@@ -455,13 +467,13 @@ fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
             while chars.peek().is_some_and(|&(j, _)| j <= end) {
                 chars.next();
             }
-            out.push(Word {
+            each(Word {
                 span: ByteSpan {
                     start: at(inner),
                     end: at(end),
                 },
                 raw: at(i),
-                text: text.get(inner..end).unwrap_or_default().to_owned(),
+                text: String::new(),
                 quoted: true,
             });
             continue;
@@ -474,17 +486,16 @@ fn words_with(capture: &str, span: ByteSpan, escapes: bool) -> Vec<Word> {
             }
             chars.next();
         }
-        out.push(Word {
+        each(Word {
             span: ByteSpan {
                 start: at(i),
                 end: at(end),
             },
             raw: at(i),
-            text: text.get(i..end).unwrap_or_default().to_owned(),
+            text: String::new(),
             quoted: false,
         });
     }
-    out
 }
 
 /// One physical line per logical line. Whether a terminal hard-wraps a long

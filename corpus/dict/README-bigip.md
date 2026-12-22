@@ -120,8 +120,10 @@ What the reader loses by this, against the seventh round:
   either cap, and every line after it to the end of the paste, is destroyed unread: the cap
   latches, because a skipped line's quotes and braces are not tracked. tmsh's multi-line form gives
   about one statement a line, so only a paste near the 250,000-line cap that is full of one-line
-  lists reaches it. The worst case left is about 10 s in a release build, against about 6 s for a
-  real-shaped paste of 240,000 lines.
+  lists reaches it. What the caps still allow is slow (measured in the security round on #540,
+  release builds, 2026-12-22): a pool member list of 249,000 words just under the statement cap
+  takes about 18 s, and the same list nested in further blocks about 79 s and 679 MB, against
+  about 6 s for a real-shaped paste of 240,000 lines. That cost predates #540; #551 tracks it.
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still
