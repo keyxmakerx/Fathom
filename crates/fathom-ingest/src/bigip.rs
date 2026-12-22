@@ -233,6 +233,21 @@ impl Out {
         });
     }
 
+    /// A run of a line destroyed by [`allowlist`]: one forced statement whose one token is the
+    /// run.
+    fn destroy_part(&mut self, capture: &str, run: ByteSpan, line: LineOrdinal) {
+        let text = frame::slice(capture, run).to_owned();
+        let n = node(&mut self.tree, &mut self.intern, &text, run, line, true);
+        self.forced.push((self.stmts.len(), 0));
+        self.stmts.push(Stmt {
+            line,
+            span: run,
+            path: vec![n],
+            tokens: vec![bare(run)],
+            list_pos: 0,
+        });
+    }
+
     fn destroy(&mut self, capture: &str, span: ByteSpan, line: LineOrdinal) {
         destroy_line(
             capture,
@@ -709,6 +724,262 @@ fn scan(quoted: bool, text: &str) -> Scan {
 /// shared with this project could confirm: past it, a block fails closed, not open.
 const MAX_BLOCK_DEPTH: usize = 32;
 
+/// #524's eighth round: the F5 gate keeps only what the reader positively understands. A
+/// statement is kept when a dictionary entry that names no secret matched it, it binds alone with
+/// every value read as its type (an address, a name, a number, an enum), and neither of the
+/// generic credential checks fires on its words. Every other byte of the paste is destroyed:
+/// unknown objects and keys, free text, comments, prompts, and what the reader already destroyed.
+/// The words a kept statement was read from stay, with the braces, quotes, spaces and the
+/// `/Common/` or `:` between them; the rest of each line is destroyed in runs. Statements that are
+/// not kept bind nothing. Returns the matches the gate and the binder read, and the kept spans.
+/// Whether an entry binds any free-text value (`ValueTy::Text`), on a node or an edge.
+fn binds_text(entry: &crate::dict::Entry) -> bool {
+    let text = |f: &crate::dict::FieldSpec| {
+        matches!(
+            f.value,
+            crate::dict::ValueSpec::From {
+                ty: crate::dict::ValueTy::Text,
+                ..
+            } | crate::dict::ValueSpec::ConstEnum {
+                ty: crate::dict::ValueTy::Text,
+                ..
+            }
+        )
+    };
+    entry.nodes.iter().any(|n| n.fields.iter().any(text))
+        || entry.edges.iter().any(|e| e.fields.iter().any(text))
+}
+
+fn allowlist(
+    out: &mut Out,
+    capture: &str,
+    lines: &[frame::LogicalLine],
+    dict: &Dictionary,
+    line_count: usize,
+) -> (Vec<crate::dict::Match>, Vec<(u32, u32)>) {
+    let mut matches = dict.match_statements(&out.tree, &out.stmts);
+    let forced: BTreeSet<usize> = out.forced.iter().map(|(at, _)| *at).collect();
+    let mut scratch: Vec<Outcome> = (0..line_count)
+        .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+        .collect();
+    let original = out.stmts.len();
+    let mut kept: Vec<(u32, u32)> = Vec::new();
+    let mut keep: BTreeSet<usize> = BTreeSet::new();
+    for at in 0..original {
+        let (Some(stmt), Some(m)) = (out.stmts.get(at), matches.get(at).copied()) else {
+            continue;
+        };
+        if forced.contains(&at) {
+            continue;
+        }
+        let Some(entry) = m.entry.and_then(|e| dict.entry(e)) else {
+            continue;
+        };
+        if entry.secret.is_some() || (entry.nodes.is_empty() && entry.edges.is_empty()) {
+            continue;
+        }
+        // #524's ninth round: free text is never kept from a BIG-IP paste, whatever a dictionary
+        // later adds, because no check can tell a note from a password written in one.
+        if binds_text(entry) {
+            continue;
+        }
+        // Nor a quoted word, nor one that runs over a line break: a quoted word is free text, and
+        // one whose quote does not close where it opened holds text the checks never see whole.
+        // An object whose name is quoted is lost whole by this (#524's ninth round).
+        let quote_at = |at: u32| capture.as_bytes().get(at as usize) == Some(&b'"');
+        let whole = stmt.tokens.iter().take(m.consumed).all(|t| {
+            let text = frame::slice(capture, t.span);
+            t.kind != crate::lex::TokenKind::Quoted
+                && !text.contains(['\n', '\r', '"'])
+                && !quote_at(t.span.end)
+                && !t.span.start.checked_sub(1).is_some_and(quote_at)
+        });
+        if !whole {
+            continue;
+        }
+        // Bound alone, every value read as its type.
+        let slot = stmt.line.0 as usize;
+        let _ = crate::bind::bind(
+            &out.tree,
+            std::slice::from_ref(stmt),
+            &[m],
+            dict,
+            &mut scratch,
+        );
+        // A statement that says more than its entry models (`1.2 { tagged }`) binds what the
+        // entry reads and leaves the rest: that rest is not kept.
+        let longer = m.consumed < stmt.path.len();
+        let bound = scratch.get(slot).is_some_and(|o| {
+            o.diags.is_empty()
+                && match o.outcome {
+                    LineOutcome::Bound { .. } => true,
+                    LineOutcome::Unmapped { .. } => longer,
+                    _ => false,
+                }
+        });
+        if let Some(o) = scratch.get_mut(slot) {
+            *o = Outcome::new(LineOutcome::Unmapped { known_prefix: 0 });
+        }
+        if !bound {
+            continue;
+        }
+        let words: Vec<&str> = stmt
+            .path
+            .iter()
+            .map(|idx| crate::shape::seg_text(&out.tree, *idx))
+            .collect();
+        let text = words.join(" ");
+        if redact::looks_like_credential(&text) || redact::looks_like_credential_bare(&text) {
+            continue;
+        }
+        keep.insert(at);
+    }
+    // Bound together, a statement that asserts what an earlier one already did with another value
+    // (a second `hostname`, a second `tag`) is diagnosed, and the first value stands: the later
+    // one is not kept, since nothing of the design reads it (#524's ninth round).
+    let together: Vec<usize> = keep.iter().copied().collect();
+    let stmts: Vec<Stmt> = together
+        .iter()
+        .filter_map(|at| out.stmts.get(*at).cloned())
+        .collect();
+    let picked: Vec<crate::dict::Match> = together
+        .iter()
+        .filter_map(|at| matches.get(*at).copied())
+        .collect();
+    let mut joint: Vec<Outcome> = (0..line_count)
+        .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+        .collect();
+    let _ = crate::bind::bind(&out.tree, &stmts, &picked, dict, &mut joint);
+    keep.retain(|at| {
+        out.stmts
+            .get(*at)
+            .and_then(|s| joint.get(s.line.0 as usize))
+            .is_some_and(|o| o.diags.is_empty())
+    });
+    for (at, m) in matches.iter().enumerate().take(original) {
+        if let Some(stmt) = out.stmts.get(at).filter(|_| keep.contains(&at)) {
+            kept.extend(
+                stmt.tokens
+                    .iter()
+                    .take(m.consumed)
+                    .map(|t| (t.span.start, t.span.end)),
+            );
+        }
+    }
+    // What another edit already destroys under its own label (a credential the dictionary names,
+    // or a run the reader forced) is left to that edit, so the manifest still says what it was;
+    // the runs below are cut around it.
+    let mut taken = kept.clone();
+    for (at, pos) in &out.forced {
+        if let Some(t) = out.stmts.get(*at).and_then(|s| s.tokens.get(*pos)) {
+            taken.push((t.span.start, t.span.end));
+        }
+    }
+    for (stmt, m) in out.stmts.iter().zip(&matches).take(original) {
+        let secret = m
+            .entry
+            .and_then(|e| dict.entry(e))
+            .filter(|e| e.secret.is_some())
+            .and_then(|e| e.secret_pos());
+        if let Some(t) = secret.and_then(|p| stmt.tokens.get(p)) {
+            taken.push((t.span.start, t.span.end));
+        }
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    taken.sort_unstable();
+    // What stays between two kept words, or at a line's ends: space, braces and quotes, and the
+    // `/Common/` a name was read without or the `:` between an address and its port.
+    let starts: BTreeSet<u32> = kept.iter().map(|(s, _)| *s).collect();
+    let ends: BTreeSet<u32> = kept.iter().map(|(_, e)| *e).collect();
+    let is_kept = |at: u32, end: bool| {
+        if end {
+            ends.contains(&at)
+        } else {
+            starts.contains(&at)
+        }
+    };
+    // Space, braces and quotes stay anywhere; the `/Common/` a name was read without stays just
+    // before that name, and the `:` or `.` between an address and its port just between them.
+    let filler = |text: &str, gap: ByteSpan| {
+        let edge = |c: char| c.is_whitespace() || matches!(c, '{' | '}' | '"');
+        let after = is_kept(gap.end, false);
+        let before = is_kept(gap.start, true);
+        text.trim_matches(edge).is_empty()
+            || (after && text.trim_start_matches(edge) == "/Common/")
+            || (after && before && matches!(text, ":" | "."))
+    };
+    let mut cut: Vec<(ByteSpan, LineOrdinal)> = Vec::new();
+    for line in lines {
+        for piece in &line.pieces {
+            let mut at = piece.start;
+            let mut gaps: Vec<ByteSpan> = Vec::new();
+            // Spans lie within their line, so only the one before this piece can reach into it.
+            let from = taken
+                .partition_point(|(start, _)| *start < piece.start)
+                .saturating_sub(1);
+            for (start, end) in taken.get(from..).unwrap_or_default() {
+                if *end <= piece.start {
+                    continue;
+                }
+                if *start >= piece.end {
+                    break;
+                }
+                if *start > at {
+                    gaps.push(ByteSpan {
+                        start: at,
+                        end: *start,
+                    });
+                }
+                at = at.max(*end);
+            }
+            if at < piece.end {
+                gaps.push(ByteSpan {
+                    start: at,
+                    end: piece.end,
+                });
+            }
+            for gap in gaps {
+                let text = frame::slice(capture, gap);
+                if filler(text, gap) {
+                    continue;
+                }
+                // The run from its first byte that is not space or a brace to its last.
+                let edge = |c: char| c.is_whitespace() || matches!(c, '{' | '}');
+                let lead = text.len() - text.trim_start_matches(edge).len();
+                let core = text.trim_matches(edge);
+                if core.is_empty() {
+                    continue;
+                }
+                let span = ByteSpan {
+                    start: gap.start + lead as u32,
+                    end: gap.start + (lead + core.len()) as u32,
+                };
+                cut.push((span, line.ordinal));
+            }
+        }
+    }
+    for (span, line) in cut {
+        out.destroy_part(capture, span, line);
+    }
+    let mut matches_all = dict.match_statements(&out.tree, &out.stmts);
+    // Only a kept statement binds: the rest of what was read, and every destroyed run, is
+    // left unmatched.
+    for (at, m) in matches_all.iter_mut().enumerate() {
+        // A credential's own entry stays, so its edit carries the entry's label; such an entry
+        // binds nothing.
+        let secret = m
+            .entry
+            .and_then(|e| dict.entry(e))
+            .is_some_and(|e| e.secret.is_some() && e.nodes.is_empty() && e.edges.is_empty());
+        if !keep.contains(&at) && !secret {
+            m.entry = None;
+        }
+    }
+    matches = matches_all;
+    (matches, kept)
+}
+
 /// Every word that names a credential to the BIG-IP reader: the dictionary's own
 /// ([`Dictionary::secret_keywords`]) and those whose value [`value_from`] destroys.
 fn credential_keys(dict: &Dictionary) -> BTreeSet<String> {
@@ -909,7 +1180,11 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 Some(state) => state == Plain::Closed && after_close,
                 None => last == "}" || after_one_liner,
             };
-            let ends = closed && indent <= at && opens_object(&raw_text, &ws);
+            // #524's eighth round: after a state that is not certain, nothing more is read, to the
+            // end of the paste. The stretch still tracks its quote (the tests read that), but it
+            // never ends.
+            let _ = (closed, at);
+            let ends = false;
             if let Some(state) = plain_quote.as_mut().filter(|_| !ends) {
                 // Every line the stretch goes on through moves the tracker, a lone `}` read
                 // outside the quote included (#524's last check, A).
@@ -1064,7 +1339,16 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 outcomes.push(unmapped());
                 continue;
             }
-            blocks.clear();
+            if !blocks.is_empty() {
+                // #524's ninth round: tmsh prints every object at depth 0, so one that opens
+                // while a block is still open (`ltm profile http p {` then `net vlan v {`) is
+                // inside it, or after a paste cut it off; the reader cannot tell which. Fail
+                // closed, as for any state it is not certain of: nothing more is read.
+                out.destroy(&capture, span, line.ordinal);
+                unsettled = Some(margin);
+                outcomes.push(unmapped());
+                continue;
+            }
             in_quote = None;
         }
         // The words this line is read from: all of them, or what follows a prompt or the
@@ -1325,7 +1609,16 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         });
     }
 
-    let matches = dict.match_statements(&out.tree, &out.stmts);
+    let (matches, kept) = allowlist(&mut out, &capture, &lines, dict, outcomes.len());
+    // A line with nothing kept is destroyed whole by the allowlist's runs, so the sweep would
+    // only lay its shape sketch, which keeps two dictionary words, over them.
+    // `kept` is sorted and its spans do not overlap, so one search per line finds the first
+    // span that ends after the line starts.
+    noise.retain(|l| {
+        let (a, b) = (l.span.start, l.span.end);
+        let from = kept.partition_point(|(_, e)| *e <= a);
+        kept.get(from).is_some_and(|(s, _)| *s < b)
+    });
     let gated = redact::gate_with_forced(
         &mut capture,
         &lines,

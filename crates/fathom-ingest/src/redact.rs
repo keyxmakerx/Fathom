@@ -951,6 +951,71 @@ pub(crate) struct Gated {
     pub(crate) spans: Vec<ByteSpan>,
 }
 
+/// Sorts the edits and folds each one that overlaps the edit before into it. Returns the edits
+/// to write and the ones folded into them.
+fn fold(mut edits: Vec<Edit>) -> (Vec<Edit>, Vec<Edit>) {
+    edits.sort_by_key(|e| (e.start, e.end));
+    let mut kept: Vec<Edit> = Vec::new();
+    // Edits folded into another: their bytes are the other's, but the node each one marks and
+    // the line each one quarantines are still theirs (#524's ninth round).
+    let mut folded: Vec<Edit> = Vec::new();
+    for edit in edits {
+        // An edit that overlaps the one before is folded into it: its bytes past that one's end
+        // are destroyed too, under the first edit's marker, and its detectors join that marker's.
+        // Dropping it whole (the rule before #524's eighth round) left those bytes in clear.
+        if let Some(last) = kept.last_mut().filter(|k| k.end > edit.start) {
+            // A quarantine is the sweep's verdict on the bytes it covers. One wholly inside an
+            // edit that already destroys them (a dictionary-named secret the sweep also caught)
+            // leaves nothing on its line to judge, so it does not quarantine the line; one that
+            // reaches past it does.
+            let reaches = edit.end > last.end;
+            last.end = last.end.max(edit.end);
+            last.detectors |= edit.detectors;
+            folded.push(Edit {
+                quarantine: edit.quarantine && reaches,
+                ..edit
+            });
+            continue;
+        }
+        kept.push(edit);
+    }
+
+    (kept, folded)
+}
+
+/// The tree rewrite: a redacted position's segment is re-pointed at a fresh marker segment and
+/// flagged, for a folded edit too. Never rewritten in place — interning is shared, and a secret
+/// whose text collides with a literal segment used elsewhere would otherwise corrupt unrelated
+/// statements (§4.6 rule 1). A quarantine sets its line's outcome.
+fn mark(tree: &mut StmtTree, outcomes: &mut [Outcome], kept: &[Edit], folded: &[Edit]) {
+    let all = kept
+        .iter()
+        .map(|e| (e, false))
+        .chain(folded.iter().map(|e| (e, true)));
+    for (edit, was_folded) in all {
+        if let Some(StmtIdx(node)) = edit.node {
+            let seg = shape::SegId(tree.segs.len() as u32);
+            tree.segs.push(edit.text.clone());
+            if let Some(n) = tree.arena.get_mut(node as usize) {
+                n.seg = seg;
+                n.redacted = Some(edit.label);
+            }
+        }
+        if edit.quarantine {
+            // A folded edit's flag does not replace a quarantine its line already has.
+            if let Some(o) = outcomes
+                .get_mut(edit.ordinal.0 as usize)
+                .filter(|o| !(was_folded && matches!(o.outcome, LineOutcome::Quarantined { .. })))
+            {
+                o.outcome = LineOutcome::Quarantined {
+                    label: edit.label,
+                    orig_len: edit.end.saturating_sub(edit.start),
+                };
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gate(
     capture: &mut String,
@@ -1140,16 +1205,7 @@ pub(crate) fn gate_with_decoded(
     // Deterministic, non-overlapping edit order. A bracket list expands into
     // several statements sharing their head tokens, so the same position can
     // be proposed twice; the first proposal stands.
-    edits.sort_by_key(|e| (e.start, e.end));
-    edits.dedup_by_key(|e| e.start);
-    let mut kept: Vec<Edit> = Vec::new();
-    for edit in edits {
-        if kept.last().map(|k| k.end > edit.start).unwrap_or(false) {
-            continue;
-        }
-        kept.push(edit);
-    }
-
+    let (kept, folded) = fold(edits);
     // Rewrite the buffer, recording each marker's post-redaction span.
     let mut rebuilt = String::with_capacity(capture.len());
     let mut cursor = 0u32;
@@ -1204,28 +1260,7 @@ pub(crate) fn gate_with_decoded(
         })
         .collect();
 
-    // The tree rewrite: a redacted position's segment is re-pointed at a
-    // fresh marker segment and flagged. Never rewritten in place — interning
-    // is shared, and a secret whose text collides with a literal segment used
-    // elsewhere would otherwise corrupt unrelated statements (§4.6 rule 1).
-    for edit in &kept {
-        if let Some(StmtIdx(node)) = edit.node {
-            let seg = shape::SegId(tree.segs.len() as u32);
-            tree.segs.push(edit.text.clone());
-            if let Some(n) = tree.arena.get_mut(node as usize) {
-                n.seg = seg;
-                n.redacted = Some(edit.label);
-            }
-        }
-        if edit.quarantine {
-            if let Some(o) = outcomes.get_mut(edit.ordinal.0 as usize) {
-                o.outcome = LineOutcome::Quarantined {
-                    label: edit.label,
-                    orig_len: edit.end.saturating_sub(edit.start),
-                };
-            }
-        }
-    }
+    mark(tree, outcomes, &kept, &folded);
 
     Gated {
         drops: DropManifest {
@@ -4319,6 +4354,84 @@ pub(crate) fn placeholder_of(spec: &ValueSpec) -> Option<fathom_ir::scalar::Secr
 )]
 mod tests {
     use super::*;
+
+    /// #524's ninth round: an edit folded into one that overlaps it still marks its own node and
+    /// quarantines its own line, its detectors join the marker it is folded under, and a folded
+    /// flag does not replace the label a line's own quarantine gave it.
+    #[test]
+    fn a_folded_edit_keeps_its_node_mark_and_its_quarantine() {
+        let edit = |start, end, line, label, node: Option<u32>, quarantine, detectors| Edit {
+            start,
+            end,
+            text: "<REDACTED>".to_owned(),
+            ordinal: LineOrdinal(line),
+            label,
+            detectors,
+            node: node.map(StmtIdx),
+            quarantine,
+        };
+        let edits = vec![
+            // A sketch over line 0 and a value inside it, carrying a node.
+            edit(10, 20, 1, RedactLabel::Password, Some(1), false, 0b10),
+            edit(0, 15, 0, RedactLabel::Unknown, None, true, 0b01),
+            // Line 1's own quarantine first, then a folded one with another label.
+            edit(30, 40, 1, RedactLabel::Password, None, true, 0),
+            edit(35, 38, 1, RedactLabel::Unknown, Some(0), true, 0),
+            // A value the sweep also caught, the same bytes: the line is not quarantined.
+            edit(50, 60, 2, RedactLabel::CertKey, None, false, 0),
+            edit(50, 60, 2, RedactLabel::CertKey, None, true, 0),
+            // A quarantine reaching past the value it overlaps: the line is.
+            edit(70, 75, 3, RedactLabel::Password, None, false, 0),
+            edit(72, 80, 3, RedactLabel::Unknown, None, true, 0),
+        ];
+        let (kept, folded) = fold(edits);
+        assert_eq!(
+            kept.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(),
+            [(0, 20), (30, 40), (50, 60), (70, 80)]
+        );
+        assert_eq!(kept[0].detectors, 0b11);
+        assert_eq!(folded.len(), 4);
+        let node = |line| shape::StmtNode {
+            seg: shape::SegId(0),
+            parent: None,
+            children: Vec::new(),
+            span: ByteSpan { start: 0, end: 0 },
+            line: LineOrdinal(line),
+            terminal: true,
+            redacted: None,
+        };
+        let mut tree = StmtTree {
+            arena: vec![node(1), node(0)],
+            roots: Vec::new(),
+            segs: vec!["S3cretValue".to_owned()],
+        };
+        let mut outcomes: Vec<Outcome> = (0..4)
+            .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+            .collect();
+        mark(&mut tree, &mut outcomes, &kept, &folded);
+        assert_eq!(tree.arena[1].redacted, Some(RedactLabel::Password));
+        assert_eq!(tree.arena[0].redacted, Some(RedactLabel::Unknown));
+        assert!(tree
+            .arena
+            .iter()
+            .all(|n| tree.segs[n.seg.0 as usize] != "S3cretValue"));
+        assert!(matches!(
+            outcomes[0].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+        assert!(matches!(
+            outcomes[1].outcome,
+            LineOutcome::Quarantined {
+                label: RedactLabel::Password,
+                ..
+            }
+        ));
+        assert!(matches!(outcomes[2].outcome, LineOutcome::Unmapped { .. }));
+        assert!(matches!(
+            outcomes[3].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+    }
 
     #[test]
     fn crypt_prefix_detector() {
