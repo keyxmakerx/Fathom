@@ -708,6 +708,24 @@ impl Shell {
         let Some(graph) = self.estate.as_mut() else {
             return protocol::encode_error(ERR_NOT_INITIALISED, "no estate loaded");
         };
+        // A device that already carries a capture takes a second only as the next unit of
+        // its HA pair (#444 P2): the same gate ran on this text above, exactly as on the first.
+        let captured = graph
+            .out(device, fathom_ir::generated::ir_types::EdgeKind::HasCapture)
+            .any(|e| e.absent_since.is_none());
+        if captured {
+            return match fathom_weld::apply_as_unit(graph, &ingest, &manifest, device) {
+                Ok((weld, join)) => {
+                    let rows = join_rows(&join);
+                    paste_reply_with(graph, &ingest, &weld, &platform, &rows)
+                }
+                Err(fathom_weld::WeldError::NotSameGroup) => protocol::encode_error(
+                    ERR_WELD_REFUSED,
+                    &format!("{:?}", fathom_weld::WeldError::AlreadyCaptured),
+                ),
+                Err(e) => protocol::encode_error(ERR_WELD_REFUSED, &format!("{e:?}")),
+            };
+        }
         let weld = match fathom_weld::apply_into_device(graph, &ingest, &manifest, device) {
             Ok(w) => w,
             Err(e) => return protocol::encode_error(ERR_WELD_REFUSED, &format!("{e:?}")),
@@ -3102,6 +3120,7 @@ fn cable_reply(
         shape: "",
         lines: &[],
         drops: &[],
+        join: &[],
     })
 }
 
@@ -3531,6 +3550,32 @@ fn paste_reply(
     weld: &fathom_weld::WeldOutput,
     platform: &str,
 ) -> Vec<u8> {
+    paste_reply_with(graph, ingest, weld, platform, &[])
+}
+
+/// [`protocol::FACE_JOIN`]'s rows: how each object of a unit's paste stands against its pair
+/// (#444 P2). Names only, as the gated text gave them; never a value.
+fn join_rows(join: &fathom_weld::UnitJoin) -> Vec<[String; 4]> {
+    join.rows
+        .iter()
+        .map(|r| {
+            [
+                r.outcome.word().to_owned(),
+                r.kind.name().to_owned(),
+                r.name.clone(),
+                r.node.map(|n| n.to_string()).unwrap_or_default(),
+            ]
+        })
+        .collect()
+}
+
+fn paste_reply_with(
+    graph: &fathom_graph::Graph,
+    ingest: &fathom_ingest::IngestOutput,
+    weld: &fathom_weld::WeldOutput,
+    platform: &str,
+    join: &[[String; 4]],
+) -> Vec<u8> {
     let text = ingest.capture.text();
 
     let residue: Vec<[String; 3]> = ingest
@@ -3608,6 +3653,7 @@ fn paste_reply(
         shape: &shape,
         lines: &lines,
         drops: &drops,
+        join,
     })
 }
 
@@ -3730,6 +3776,7 @@ fn equip_reply_text(id: &str, written: &str) -> Vec<u8> {
         shape: "",
         lines: &[],
         drops: &[],
+        join: &[],
     })
 }
 
@@ -3749,6 +3796,7 @@ fn load_plain_reply(graph: &fathom_graph::Graph) -> Vec<u8> {
         shape: &shape,
         lines: &[],
         drops: &[],
+        join: &[],
     })
 }
 
