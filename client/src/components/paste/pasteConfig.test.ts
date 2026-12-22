@@ -12,9 +12,10 @@ import { PasteCard } from './PasteCard';
 
 import { captureOf } from '../../document/capture';
 import { changesOf } from '../../document/change';
-import { createFreeBox } from '../../document/freeform';
+import { BOX_W, createFreeBox, moveFree } from '../../document/freeform';
 import { edgesIn, emptyDocument, findNode, parseNodeId } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
+import { viewOf } from '../../document/view';
 import { writePlain } from '../../document/plain';
 import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
@@ -347,6 +348,24 @@ describe('previewPaste, a second unit of an HA pair', () => {
       expect(JSON.stringify(second)).not.toContain(s);
       expect(bytesInclude(writePlain(pair.joinDoc!), s)).toBe(false);
     }
+  });
+
+  it('draws the joined unit beside the first on the canvas, not placed yet, until it is moved (sign-off f5-ha-join-look)', () => {
+    const a = first();
+    const pair = previewPaste(mirror, a.addDoc, UNIT('bigip-b.example.net', '10.20.0.12', B), { x: 0, y: 0 }).pair!;
+    const view = viewOf(pair.joinDoc!, []);
+    const [one, two] = [view.free.find((f) => f.pairOf === undefined)!, view.free.find((f) => f.pairOf !== undefined)!];
+    expect(one.hostname).toBe('bigip-a.example.net');
+    expect(two.hostname).toBe('bigip-b.example.net');
+    expect(two.pairOf).toEqual({ id: one.id, name: 'bigip-a.example.net' });
+    expect(two.x).toBe(one.x + BOX_W + 96);
+    expect(two.y).toBe(one.y);
+    // It is still not placed: Inventory lists both units under Not placed.
+    expect(view.unplaced.map((c) => c.id).sort()).toEqual([one.id, two.id].sort());
+    // A move pins it, and it is a plain box from then on.
+    const moved = viewOf(moveFree(pair.joinDoc!, [{ id: two.id, x: 400, y: 200 }]), []);
+    const placed = moved.free.find((f) => f.id === two.id)!;
+    expect([placed.x, placed.y, placed.pairOf]).toEqual([400, 200, undefined]);
   });
 
   it('draws the join on the card: the pair, what agrees, what is the unit\'s own, and the gate line', () => {

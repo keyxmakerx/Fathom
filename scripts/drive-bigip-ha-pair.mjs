@@ -173,7 +173,38 @@ async function runProof(ctx, sent) {
   await settle(A, 2000);
   const note = (await A.getByTestId('live-note').allInnerTexts()).join(' | ');
   check('H5. Join stores it: the card closes and nothing is refused', (await A.getByTestId('paste-card').count()) === 0 && note === '', note);
+  // Join selects the new unit; the shots show the pair as it rests, with nothing selected.
+  await A.keyboard.press('Escape');
+  await settle(A, 300);
+  // Sign-off f5-ha-join-look, answer A: the second unit is drawn beside the first, tied as its pair,
+  // marked not placed yet by its outline and words as well as colour.
+  const unplaced = A.locator('.free-box--unplaced');
+  await unplaced.first().waitFor({ timeout: 10000 }).catch(() => {});
+  const boxes = await A.locator('.free-box').count();
+  const marked = (await unplaced.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  const ties = await A.locator('.free-line--pair').count();
+  const style = await unplaced.first().evaluate((el) => getComputedStyle(el).borderStyle).catch(() => '');
+  check('H9. after Join both units are on the canvas, the second beside the first, dashed, saying it is not placed yet, tied as a pair',
+    boxes === 2 && marked.length === 1 && /not placed yet/i.test(marked[0] ?? '') && /bigip-b\.example\.net/.test(marked[0] ?? '') && style === 'dashed' && ties === 1,
+    `${boxes} boxes, marked ${JSON.stringify(marked)}, border ${style}, ${ties} tie(s)`);
+  const near = async (name) => {
+    const rects = await A.locator('.free-box').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+    if (rects.length === 0) return shot(name);
+    const x = Math.min(...rects.map((r) => r.x)) - 120;
+    const y = Math.min(...rects.map((r) => r.y)) - 80;
+    const w = Math.max(...rects.map((r) => r.right)) + 120 - x;
+    const h = Math.max(...rects.map((r) => r.bottom)) + 80 - y;
+    await A.mouse.move(2, 2);
+    await settle(A, 300);
+    await A.screenshot({ path: `${SHOTS}${name}.png`, clip: { x: Math.max(0, x), y: Math.max(0, y), width: w, height: h } });
+    console.log('    wrote ' + SHOTS + name + '.png');
+  };
   await shot('bigip-ha-joined-canvas-light');
+  await near('bigip-ha-joined-pair-light');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await shot('bigip-ha-joined-canvas-dark');
+  await near('bigip-ha-joined-pair-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
 
   await settle(A, 2000);
   await A.reload({ waitUntil: 'domcontentloaded' });
@@ -187,6 +218,8 @@ async function runProof(ctx, sent) {
   const units = rows.filter((r) => /bigip-/.test(r));
   check('H6. after a reload, the pair lists both units, each by its own name',
     units.length === 2 && units.some((r) => r.startsWith('bigip-a.example.net')) && units.some((r) => r.startsWith('bigip-b.example.net')), rows.join(' | '));
+  const notPlaced = (await A.locator('.inventory-place button', { hasText: /^Not placed/ }).first().innerText()).replace(/\s+/g, ' ');
+  check('H10. both units are still listed under Not placed', /\b2$/.test(notPlaced.trim()), notPlaced);
 
   const carried = sent.filter((r) => leaks(r.body.toString('latin1')).length > 0).map((r) => r.url);
   check('H7. no request the page sent carries a credential from either paste', carried.length === 0, carried.join(' | '));

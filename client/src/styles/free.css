@@ -14,6 +14,20 @@
   cursor: grab;
 }
 .free-box--selected { border-width: 3px; }
+/* #444: a unit of an HA pair not placed yet. A dashed caution outline and wash, and the words "Not
+   placed yet" under it, so it does not lean on colour alone. A move or a rack makes it a plain box. */
+.free-box--unplaced { border-style: dashed; border-color: var(--caution); background: var(--caution-wash); }
+.free-box__tag {
+  position: absolute;
+  top: 100%;
+  left: -1px;
+  margin-top: 4px;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--caution);
+  white-space: nowrap;
+}
 .free-box__name { font-family: var(--mono); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .free-box__code { font-size: var(--t-micro); letter-spacing: var(--track-label); color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .free-handle { opacity: 0; pointer-events: none; width: 1px; height: 1px; min-width: 0; min-height: 0; border: 0; }
@@ -83,6 +97,8 @@
 .free-line__hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
 .free-line--selected .free-line__ink { stroke-width: 2.5; }
 .free-line__label { font-size: var(--t-micro); fill: var(--ink); paint-order: stroke; stroke: var(--page); stroke-width: 4px; }
+.free-line--pair .free-line__ink { stroke: var(--caution); stroke-dasharray: 6 4; }
+.free-line--pair .free-line__hit { pointer-events: none; cursor: default; }
 .free-line__proposed { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
 
 .free-guide { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 1 3; }

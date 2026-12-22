@@ -18,7 +18,7 @@ import { portSpeed } from './portSpeed';
 import { cableRunsOf, type CableRunView } from './cableRuns';
 import { cardOfPort, cardsOf, opticOf, type CardView, type Optic } from './cards';
 import { connectorTokenOf, isPortFace, type PortFace } from './compat';
-import { labelView, lineEnds, lineLabelOf, liveLabelNodes, liveLineNodes, pinOf } from './freeform';
+import { BOX_W, labelView, lineEnds, lineLabelOf, liveLabelNodes, liveLineNodes, pinOf } from './freeform';
 import type {
   CataloguePort,
   CatalogueFaceplate,
@@ -459,7 +459,13 @@ export interface FreeBoxView {
   x: number;
   y: number;
   portCount: number;
+  /** #444 (sign-off f5-ha-join-look, answer A): a unit of an HA pair that is not placed yet, drawn
+   * beside its pair's unit on the canvas until it is moved, or put in a rack. It has no pin. */
+  pairOf?: { id: string; name: string };
 }
+
+/** The space between a pair's unit on the canvas and its unit not placed yet. */
+const PAIR_GAP = 96;
 
 export interface FreeLineView {
   id: string;
@@ -1547,6 +1553,31 @@ function freeViews(doc: Document, unplaced: readonly ChassisView[]): Pick<Closet
   for (const c of unplaced) {
     const pin = pinOf(doc, c.id);
     if (pin) free.push({ id: c.id, hostname: c.hostname, role: c.role, model: c.model, x: pin.x, y: pin.y, portCount: c.ports.length });
+  }
+  // #444: a unit with no pin whose pair has a unit on the canvas is drawn beside it, one box along
+  // for each such unit, until a move pins it or a rack takes it. Inventory still lists it as not placed.
+  const pinned = new Map(free.map((f) => [f.id, f]));
+  const along = new Map<string, number>();
+  for (const c of unplaced) {
+    if (pinned.has(c.id)) continue;
+    const device = edgesIn(doc, c.id, 'HasChassis')[0]?.from;
+    if (!device) continue;
+    const pair = edgesOut(doc, device, 'HasChassis')
+      .map((e) => pinned.get(e.to))
+      .find((f) => f !== undefined);
+    if (!pair) continue;
+    const n = (along.get(pair.id) ?? 0) + 1;
+    along.set(pair.id, n);
+    free.push({
+      id: c.id,
+      hostname: c.hostname,
+      role: c.role,
+      model: c.model,
+      x: pair.x + n * (BOX_W + PAIR_GAP),
+      y: pair.y,
+      portCount: c.ports.length,
+      pairOf: { id: pair.id, name: pair.hostname },
+    });
   }
   const freeIds = new Set(free.map((f) => f.id));
   const lines: FreeLineView[] = [];
