@@ -1739,19 +1739,93 @@ async fn a_job_held_on_an_order_from_before_the_index_is_found_by_the_first_read
     )
     .await
     .unwrap();
-    // The very first read is complete: the oldest order's held job, and no "more orders" notice.
+    // One read indexes a batch of the newest orders and says plainly that it is not done; the
+    // next call finishes and finds the oldest order's held job.
     let owner = desk.to_string();
-    let found = as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
-        &tx, &auth, &owner, None
-    )
-    .await)
-    .expect("reads");
-    assert_eq!(found.items.len(), 1);
-    assert!(found.notices.is_empty(), "{:?}", found.notices);
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let one = read().await;
+    assert!(one.items.is_empty());
+    assert_eq!(one.notices.len(), 1, "{:?}", one.notices);
     assert_eq!(
-        field(&found.items[0], "id"),
+        field(&one.notices[0], "what"),
+        &Json::Str("still_indexing".into())
+    );
+    assert_eq!(field(&one.notices[0], "orders_left"), &Json::Int(2));
+    let two = read().await;
+    assert!(two.notices.is_empty(), "{:?}", two.notices);
+    assert_eq!(two.items.len(), 1);
+    assert_eq!(
+        field(&two.items[0], "id"),
         &Json::Str(format!("order:{}:check", first.id))
     );
+}
+
+#[tokio::test]
+async fn an_open_row_whose_history_was_cancelled_is_indexed_once_and_not_forever() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(56);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+        .await
+        .expect("picks up");
+    doing(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &v.id,
+        "cancel_order",
+        &[("reason", Json::Str("not needed".into()))],
+    )
+    .await
+    .expect("cancels");
+    // The row says open while the history says cancelled, and nothing is marked indexed.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE orders SET status = 'open', holds_indexed = false \
+         WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &v.id],
+    )
+    .await
+    .unwrap();
+    let owner = desk.to_string();
+    let read = || async {
+        as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+            &tx, &auth, &owner, None
+        )
+        .await)
+        .expect("reads")
+    };
+    let seen = read().await;
+    assert!(seen.items.is_empty());
+    assert!(seen.notices.is_empty(), "{:?}", seen.notices);
+    let marked: bool = su
+        .query_one(
+            "SELECT holds_indexed FROM orders WHERE organisation_id = $1 AND id = $2",
+            &[&org.id.to_string(), &v.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(marked);
 }
 
 #[tokio::test]
