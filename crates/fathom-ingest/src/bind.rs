@@ -76,7 +76,7 @@ pub struct PendingEdge {
     pub prov: BindProv,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PendingTarget {
     ByName {
         kind: NodeKind,
@@ -392,8 +392,9 @@ fn bind_with(
         edges.push(edge);
     }
     let mut pending: Vec<PendingEdge> = Vec::new();
-    // Which pending edges each (kind, from) has, so a duplicate is found among those alone.
-    let mut pending_from: BTreeMap<(usize, u32), Vec<usize>> = BTreeMap::new();
+    // Which pending edges each (kind, from, target) has, so a duplicate is found among those
+    // alone: one `from` with many targets (a self with many traffic groups) is not walked.
+    let mut pending_from: BTreeMap<(usize, u32, PendingTarget), Vec<usize>> = BTreeMap::new();
     let deferred_all = std::mem::take(&mut b.deferred);
     for deferred in &deferred_all {
         let found = resolve(&b, &deferred.target).or_else(|| {
@@ -463,12 +464,16 @@ fn bind_with(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
+                // Past a bound of one, a repeat is not folded into the edge it repeats: only the
+                // first stands below, so a repeat of a later one is not kept for being a repeat.
+                let bounded = keep_first && out_bound_one(edge.kind);
                 let from = pending_from
-                    .entry((edge.kind.index(), edge.from.0))
+                    .entry((edge.kind.index(), edge.from.0, edge.target.clone()))
                     .or_default();
-                if !from
-                    .iter()
-                    .any(|at| pending.get(*at).is_some_and(|e| same_pending(e, &edge)))
+                if bounded
+                    || !from
+                        .iter()
+                        .any(|at| pending.get(*at).is_some_and(|e| same_pending(e, &edge)))
                 {
                     from.push(pending.len());
                     pending.push(edge);
@@ -505,13 +510,13 @@ fn bind_with(
 
 /// The `from` and `to` ends the written edges already use, for each kind with a bound of one,
 /// so a bound is checked without a walk over every edge.
-/// It also holds which written edges each (kind, from) has, so a duplicate is found among those
-/// alone and not by a walk over every edge (as for pending ones).
+/// It also holds which written edges each (kind, from, to) has, so a duplicate is found among
+/// those alone and not by a walk over every edge (as for pending ones).
 #[derive(Default)]
 struct Bounds {
     out: BTreeSet<(usize, u32)>,
     inn: BTreeSet<(usize, u32)>,
-    from: BTreeMap<(usize, u32), Vec<usize>>,
+    from: BTreeMap<(usize, u32, u32), Vec<usize>>,
     written: usize,
 }
 
@@ -519,7 +524,7 @@ impl Bounds {
     /// Whether `edge` is already written, as [`same_edge`] says.
     fn said(&self, edges: &[FragEdge], edge: &FragEdge) -> bool {
         self.from
-            .get(&(edge.kind.index(), edge.from.0))
+            .get(&(edge.kind.index(), edge.from.0, edge.to.0))
             .is_some_and(|ats| {
                 ats.iter()
                     .any(|at| edges.get(*at).is_some_and(|e| same_edge(e, edge)))
@@ -539,7 +544,7 @@ impl Bounds {
     fn add(&mut self, edge: &FragEdge) {
         let k = edge.kind.index();
         self.from
-            .entry((k, edge.from.0))
+            .entry((k, edge.from.0, edge.to.0))
             .or_default()
             .push(self.written);
         self.written += 1;

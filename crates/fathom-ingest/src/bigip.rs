@@ -790,7 +790,9 @@ const MAX_PATH_BYTES: usize = 2 * 1024;
 /// Past either, nothing more is read, and every line is destroyed whole before its words are even
 /// split (fail closed). What the caps still allow is slow, measured in release builds: a pool
 /// member list of 249,000 words takes about 18 s, nested in further blocks about 79 s and 679 MB,
-/// against about 6 s for a real-shaped paste of 240,000 lines (#551).
+/// against about 6 s for a real-shaped paste of 240,000 lines (#551). One self IP of 240,000
+/// lines each naming an undefined traffic group took 435 s before #540's final check; about 11 s
+/// now.
 const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
 const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
 
@@ -898,6 +900,9 @@ fn allowlist(
         .collect();
     let mut kept: Vec<(u32, u32)> = Vec::new();
     let mut keep: BTreeSet<usize> = BTreeSet::new();
+    // Every statement a non-secret entry reads, kept or not: one not kept still holds its place
+    // against a bound of one.
+    let mut claims: Vec<usize> = Vec::new();
     for at in 0..original {
         let (Some(stmt), Some(m)) = (out.stmts.get(at), matches.get(at).copied()) else {
             continue;
@@ -911,6 +916,7 @@ fn allowlist(
         if entry.secret.is_some() || (entry.nodes.is_empty() && entry.edges.is_empty()) {
             continue;
         }
+        claims.push(at);
         // #524's ninth round: free text is never kept from a BIG-IP paste, whatever a dictionary
         // later adds, because no check can tell a note from a password written in one.
         // A capture no field types is a name only: it must read as one (printable ASCII, no
@@ -1104,6 +1110,29 @@ fn allowlist(
         .collect();
     let mut unread: BTreeSet<u32> = BTreeSet::new();
     let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint, &mut unread);
+    // Bound with the statements that were not kept too, a later edge past its bound is still
+    // past it: `traffic-group "traffic-group-1"` is not kept for its quotes, and the
+    // `traffic-group S3cretPw99 x` after it on the same self is not its first (the final check
+    // on #540). Only lines this leaves unread are taken from what is kept; nothing is added.
+    let claimed: Vec<Stmt> = claims
+        .iter()
+        .filter_map(|at| out.stmts.get(*at).cloned())
+        .collect();
+    let claimed_matches: Vec<crate::dict::Match> = claims
+        .iter()
+        .filter_map(|at| matches.get(*at).copied())
+        .collect();
+    let mut shadow: Vec<Outcome> = (0..line_count)
+        .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+        .collect();
+    let _ = crate::bind::bind_keep_first(
+        &out.tree,
+        &claimed,
+        &claimed_matches,
+        dict,
+        &mut shadow,
+        &mut unread,
+    );
     keep.retain(|at| {
         out.stmts
             .get(*at)
