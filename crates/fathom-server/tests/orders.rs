@@ -1489,22 +1489,22 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
         .await
         .expect("opens");
     let who = |a: AccountId| a.to_string();
-    let jobs = |owner: String, notes: bool, only: Option<String>| {
+    let jobs = |owner: String, only: Option<String>| {
         let (pool, ring) = (&pool, &ring);
         async move {
             as_who!(pool, ring, org, desk, |tx, auth| orders::ai_jobs(
                 &tx,
                 &auth,
                 &owner,
-                notes,
                 only.as_deref()
             )
             .await)
             .expect("reads")
+            .items
         }
     };
     // Nothing is picked up yet: nothing is shown, to anyone.
-    assert!(jobs(who(desk), true, None).await.is_empty());
+    assert!(jobs(who(desk), None).await.is_empty());
 
     doing(
         &pool,
@@ -1517,7 +1517,7 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
     )
     .await
     .expect("picks up");
-    let mine = jobs(who(desk), true, None).await;
+    let mine = jobs(who(desk), None).await;
     assert_eq!(mine.len(), 1);
     let text = String::from_utf8(mine[0].to_canonical_bytes()).unwrap();
     // The customer's name, contact and site are free text or a reference: none of them leave.
@@ -1533,18 +1533,445 @@ async fn an_ai_sees_only_the_order_jobs_its_person_picked_up_and_never_a_name_or
         field(&mine[0], "id"),
         &Json::Str(format!("order:{}:check", view.id))
     );
-    // Without the notes level there are no answers at all.
-    let bare = jobs(who(desk), false, None).await;
-    assert_eq!(field(&bare[0], "answers"), &Json::Obj(BTreeMap::new()));
     // Someone else sees nothing of it, and one item is found by its id alone.
-    assert!(jobs(who(steward), true, None).await.is_empty());
+    assert!(jobs(who(steward), None).await.is_empty());
     assert_eq!(
-        jobs(who(desk), true, Some(format!("order:{}:check", view.id)))
+        jobs(who(desk), Some(format!("order:{}:check", view.id)))
             .await
             .len(),
         1
     );
-    assert!(jobs(who(desk), true, Some("order:nothing:check".into()))
+    assert!(jobs(who(desk), Some("order:nothing:check".into()))
         .await
         .is_empty());
+}
+
+async fn seen(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    acting_as: AccountId,
+    owner: AccountId,
+    only: Option<String>,
+) -> Vec<Json> {
+    let owner = owner.to_string();
+    as_who!(pool, ring, org, acting_as, |tx, auth| orders::ai_jobs(
+        &tx,
+        &auth,
+        &owner,
+        only.as_deref()
+    )
+    .await)
+    .expect("reads")
+    .items
+}
+
+#[tokio::test]
+async fn an_ai_sees_a_job_only_while_its_person_holds_it_in_their_own_organisation() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(50);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let id = format!("order:{}:check", view.id);
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+
+    // Another organisation, asking for the first one's person and the first one's order by id,
+    // reads nothing of it.
+    let other = an_org(&pool, &ring, 2).await;
+    let outsider = other.stewards[0].account;
+    assert!(seen(&pool, &ring, &other, outsider, desk, None)
+        .await
+        .is_empty());
+    assert!(seen(&pool, &ring, &other, outsider, desk, Some(id.clone()))
+        .await
+        .is_empty());
+
+    // A colleague on the same team takes the job over: it leaves the first person's reading.
+    let desk2 = a_member(&pool, &ring, org, "desk-two").await;
+    add(
+        &pool,
+        &ring,
+        org,
+        &org.stewards[0],
+        teams::BY_STEWARD,
+        &e.teams["order-desk"],
+        desk2.account,
+    )
+    .await
+    .expect("a steward adds a member");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk2.account,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("takes it over");
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, Some(id.clone()))
+        .await
+        .is_empty());
+    assert_eq!(
+        seen(&pool, &ring, org, desk, desk2.account, None)
+            .await
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_job_held_on_the_oldest_order_is_not_hidden_behind_two_hundred_newer_ones() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(51);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let first = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &first.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    // Two hundred newer orders on which the person picked the job up and finished it: still
+    // open orders, so they are candidates, but nothing there is held.
+    for _ in 0..201 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("1G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        finish(&pool, &ring, org, desk, &v.id, "check").await;
+    }
+    let owner = desk.to_string();
+    let found = as_who!(&pool, &ring, org, desk, |tx, auth| orders::ai_jobs(
+        &tx, &auth, &owner, None
+    )
+    .await)
+    .expect("reads")
+    .items;
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        field(&found[0], "id"),
+        &Json::Str(format!("order:{}:check", first.id))
+    );
+}
+
+#[tokio::test]
+async fn order_jobs_are_shown_only_to_every_folder_notes_connections_and_a_damaged_order_is_named()
+{
+    use fathom_server::ai::order_jobs_for;
+    use fathom_server::ai_reading::Tier;
+    use std::collections::BTreeSet;
+    let pool = support::migrated_pool().await;
+    let ring = keyring(52);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let v = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+            .await
+            .expect("opens");
+        doing(&pool, &ring, org, desk, &v.id, "pick_up", &[job("check")])
+            .await
+            .expect("picks up");
+        ids.push(v.id);
+    }
+    let tiers = |t: &[Tier]| -> BTreeSet<Tier> { t.iter().copied().collect() };
+    let read = |scopes: Vec<String>, tiers: BTreeSet<Tier>, no_ai: Vec<String>| {
+        let (pool, ring) = (&pool, &ring);
+        let owner = desk.to_string();
+        async move {
+            as_who!(pool, ring, org, desk, |tx, auth| order_jobs_for(
+                &tx, &auth, &owner, &scopes, &tiers, &no_ai, None
+            )
+            .await)
+            .expect("reads")
+        }
+    };
+    let notes = tiers(&[Tier::Layout, Tier::Notes]);
+    assert_eq!(read(vec![], notes.clone(), vec![]).await.items.len(), 2);
+    // A connection limited to some folders, one below the notes level, and one in an
+    // organisation with a no-AI folder are each shown nothing, and no notice.
+    for (scopes, t, no_ai) in [
+        (vec!["place:a".to_string()], notes.clone(), vec![]),
+        (vec![], tiers(&[Tier::Layout]), vec![]),
+        (vec![], tiers(&[Tier::Layout, Tier::Addresses]), vec![]),
+        (vec![], notes.clone(), vec!["place:b".to_string()]),
+    ] {
+        let none = read(scopes, t, no_ai).await;
+        assert!(none.items.is_empty() && none.notices.is_empty());
+    }
+    // One damaged order is named, logged and skipped; the other is still read.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("SET session_replication_role = replica")
+        .await
+        .unwrap();
+    su.execute(
+        "UPDATE order_events SET ciphertext = decode(repeat('00', 40), 'hex') \
+         WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &ids[1]],
+    )
+    .await
+    .expect("damages one order");
+    let seen = read(vec![], notes, vec![]).await;
+    assert_eq!(seen.items.len(), 1);
+    assert_eq!(
+        field(&seen.items[0], "id"),
+        &Json::Str(format!("order:{}:check", ids[0]))
+    );
+    assert_eq!(seen.notices.len(), 1);
+    assert_eq!(
+        field(&seen.notices[0], "what"),
+        &Json::Str("unreadable_order".into())
+    );
+    assert_eq!(field(&seen.notices[0], "order"), &Json::Str(ids[1].clone()));
+}
+
+async fn rows(su: &tokio_postgres::Client, org: &Org, order: &str) -> Vec<(String, String)> {
+    su.query(
+        "SELECT job_id, holder FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &order],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+    .collect()
+}
+
+#[tokio::test]
+async fn an_order_from_before_the_holds_index_is_found_and_then_indexed() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(53);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    doing(
+        &pool,
+        &ring,
+        org,
+        desk,
+        &view.id,
+        "pick_up",
+        &[job("check")],
+    )
+    .await
+    .expect("picks up");
+    let su = support::superuser_client_on_test_database().await;
+    // Picking up wrote the plain row.
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Make it look as an order stored before the index: no row, not marked.
+    su.execute(
+        "DELETE FROM order_job_holds WHERE organisation_id = $1 AND order_id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    su.execute(
+        "UPDATE orders SET holds_indexed = false WHERE organisation_id = $1 AND id = $2",
+        &[&org.id.to_string(), &view.id],
+    )
+    .await
+    .unwrap();
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    // An AI reading still finds it, through the pick-up events, and indexes it.
+    assert_eq!(seen(&pool, &ring, org, desk, desk, None).await.len(), 1);
+    assert_eq!(
+        rows(&su, org, &view.id).await,
+        vec![("check".to_string(), desk.to_string())]
+    );
+    // Finishing the job takes the row away.
+    finish(&pool, &ring, org, desk, &view.id, "check").await;
+    assert!(rows(&su, org, &view.id).await.is_empty());
+    assert!(seen(&pool, &ring, org, desk, desk, None).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_ai_note_on_a_job_is_kept_sealed_read_only_by_its_person_and_dismissed_to_nothing() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(49);
+    let e = an_estate(&pool, &ring).await;
+    let org = &e.org;
+    let steward = org.stewards[0].account;
+    let ty = save(&pool, &ring, org, steward, dia(None))
+        .await
+        .expect("saves");
+    let desk = e.members["order-desk"].account;
+    let view = open(&pool, &ring, org, desk, &ty.id, answers("10G"))
+        .await
+        .expect("opens");
+    // A connection of the desk's: a key row, as the connector sign-in would have made.
+    let key_id = fathom_server::ids::new_ulid().to_string();
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "INSERT INTO ai_keys (organisation_id, id, owner, kind, client_id, label, scopes, sees, \
+             may_recommend, created_seq, expires_at, state, changed_seq, row_seal) \
+         VALUES ($1, $2, $3, 'connector', 'claude', 'Claude', '{}', '{layout,notes}', true, 1, \
+             now() + interval '30 days', 'on', 1, $4)",
+        &[&org.id.to_string(), &key_id, &desk.to_string(), &vec![7u8; 32]],
+    )
+    .await
+    .expect("a key row");
+    let work = format!("order:{}:check", view.id);
+    let keep = |who: AccountId, work: String, text: &'static str| {
+        let (pool, ring, key_id) = (&pool, &ring, key_id.clone());
+        async move {
+            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::keep(
+                &tx,
+                &auth,
+                &key_id,
+                (10, 300),
+                &work,
+                text
+            )
+            .await)
+        }
+    };
+    // Not picked up yet: the same answer as for a job that is not there.
+    assert!(matches!(
+        keep(desk, work.clone(), "Check the VLAN first.").await,
+        Err(fathom_server::ai::AiError::NotFound)
+    ));
+    doing(&pool, &ring, org, desk, &view.id, "pick_up", &[job("check")])
+        .await
+        .expect("picks up");
+    // Someone else who has not picked it up gets nothing either.
+    assert!(matches!(
+        keep(steward, work.clone(), "Check the VLAN first.").await,
+        Err(fathom_server::ai::AiError::NotFound)
+    ));
+    // A password-shaped note is refused whole.
+    assert!(matches!(
+        keep(desk, work.clone(), "enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0").await,
+        Err(fathom_server::ai::AiError::LooksSecret)
+    ));
+    let kept = keep(desk, work.clone(), "Check the VLAN first.")
+        .await
+        .expect("kept");
+    let Json::Obj(k) = &kept else { panic!() };
+    let note_id = match &k["id"] {
+        Json::Str(i) => i.clone(),
+        _ => panic!(),
+    };
+    // Sealed at rest: the words are not in the row.
+    let raw = su
+        .query_one(
+            "SELECT ciphertext FROM ai_order_notes WHERE id = $1",
+            &[&note_id],
+        )
+        .await
+        .unwrap()
+        .get::<_, Vec<u8>>(0);
+    assert!(!String::from_utf8_lossy(&raw).contains("VLAN"));
+    // Only its person reads it, and the desk's colleague on the same order sees none.
+    let read = |who: AccountId| {
+        let (pool, ring, order) = (&pool, &ring, view.id.clone());
+        async move {
+            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::for_order(
+                &tx, &auth, &order
+            )
+            .await)
+            .expect("reads")
+        }
+    };
+    let Json::Arr(mine) = read(desk).await else { panic!() };
+    assert_eq!(mine.len(), 1);
+    assert_eq!(field(&mine[0], "text"), &Json::Str("Check the VLAN first.".into()));
+    assert_eq!(field(&mine[0], "job"), &Json::Str("check".into()));
+    let Json::Arr(theirs) = read(steward).await else { panic!() };
+    assert!(theirs.is_empty());
+    // Five on one job, no more.
+    for _ in 0..4 {
+        keep(desk, work.clone(), "Another thing to look at.")
+            .await
+            .expect("kept");
+    }
+    assert!(matches!(
+        keep(desk, work.clone(), "One too many.").await,
+        Err(fathom_server::ai::AiError::NotAllowed(_))
+    ));
+    // Only its person dismisses; then nothing of what was written is kept.
+    let dismiss = |who: AccountId| {
+        let (pool, ring, order, id) = (&pool, &ring, view.id.clone(), note_id.clone());
+        async move {
+            as_who!(pool, ring, org, who, |tx, auth| fathom_server::ai_order_notes::dismiss(
+                &tx, &auth, &order, &id
+            )
+            .await)
+        }
+    };
+    assert!(matches!(
+        dismiss(steward).await,
+        Err(fathom_server::ai::AiError::NotFound)
+    ));
+    dismiss(desk).await.expect("dismissed");
+    let Json::Arr(left) = read(desk).await else { panic!() };
+    assert_eq!(left.len(), 4);
+    let (state, opened): (String, Vec<u8>) = {
+        let r = su
+            .query_one(
+                "SELECT state, ciphertext FROM ai_order_notes WHERE id = $1",
+                &[&note_id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    assert_eq!(state, "dismissed");
+    // An empty body sealed: 16 bytes of tag and nothing else.
+    assert_eq!(opened.len(), 16);
+    assert!(matches!(
+        dismiss(desk).await,
+        Err(fathom_server::ai::AiError::NotFound)
+    ));
 }

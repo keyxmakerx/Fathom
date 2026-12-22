@@ -690,12 +690,24 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0303_ai_work_docs.sql",
         sql: include_str!("../migrations/0303_ai_work_docs.sql"),
     },
-    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305;
-    // 0304 belongs to the orders work).
+    // Who holds which order job, in the clear, so an AI's my_work finds a person's held jobs in
+    // SQL instead of replaying every order they ever touched (issue #513).
+    Migration {
+        version: 304,
+        name: "0304_order_job_holds.sql",
+        sql: include_str!("../migrations/0304_order_job_holds.sql"),
+    },
+    // An AI's ideas for the IP plan can change or release a record (sign-off ai-ip-plan, 0305).
     Migration {
         version: 305,
         name: "0305_ai_ipam_idea_changes.sql",
         sql: include_str!("../migrations/0305_ai_ipam_idea_changes.sql"),
+    },
+    // An AI's note on an order job, words only (sign-off ai-drafts-2, order mode A).
+    Migration {
+        version: 310,
+        name: "0310_ai_order_notes.sql",
+        sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
 ];
 
