@@ -72,6 +72,7 @@ use crate::crypto::{self, Key32};
 use crate::grants::{self, AuthorityError};
 use crate::ids;
 use crate::keys::KeyRing;
+use crate::mail::notices::{self, CredentialChange};
 use crate::operators::{self, OperatorError};
 use crate::sessions::{self, PrincipalKind, SessionError, VerifiedSession};
 
@@ -1827,6 +1828,12 @@ impl CredentialStore {
         )
         .await?;
 
+        // Not for a first password: that is part of setting the account up.
+        if row.password_hash.is_some() {
+            notices::credential_changed(&tx, &self.ring, &account, CredentialChange::Password)
+                .await;
+        }
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(())
@@ -2113,6 +2120,10 @@ impl CredentialStore {
         )
         .await?;
 
+        let first = !row.totp_confirmed();
+        notices::credential_changed(&tx, &self.ring, &account, CredentialChange::App { first })
+            .await;
+
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(codes)
@@ -2311,8 +2322,23 @@ impl CredentialStore {
         let id = ids::new_ulid().to_string();
         let expires = now_unix() + self.reset_lifetime.as_secs() as i64;
 
-        if let Some(found) = found {
-            let account: String = found.get(0);
+        // The mail this will queue, if any, and its place in the day's count, taken in the
+        // transaction that queues it: a request that ends without a mail spends nothing. Over
+        // the limit there is no token either, so the newest link already mailed keeps working.
+        let link = self
+            .mail
+            .as_ref()
+            .and_then(|m| m.reset_link(&token))
+            .filter(|_| crate::mail::message::plausible_address(address));
+        let found: Option<String> = found.map(|r| r.get(0));
+        if let (Some(account), Some(_)) = (&found, &link) {
+            if !count_a_reset_mail(&tx, account).await? {
+                tracing::info!("a reset mail was not sent: its address has had the day's limit");
+                return Ok(None);
+            }
+        }
+
+        if let Some(account) = found {
             let appended = chains::append_site(
                 &tx,
                 &self.ring,
@@ -2363,18 +2389,16 @@ impl CredentialStore {
             // does. A sign-in name that is not an address (a Steward-invited person's) gets no
             // mail; they ask a Steward, as before. The worker sends it later, so the request
             // does not wait on the relay.
-            if let Some(link) = self.mail.as_ref().and_then(|m| m.reset_link(&token)) {
-                if crate::mail::message::plausible_address(address) {
-                    let draft = crate::mail::reset_draft(
-                        address,
-                        &link,
-                        expires,
-                        (self.reset_lifetime.as_secs() / 3600).max(1) as i64,
-                    );
-                    crate::mail::outbox::enqueue(&tx, &self.ring, &draft)
-                        .await
-                        .map_err(|_| CredentialError::Corrupt("reset mail"))?;
-                }
+            if let Some(link) = &link {
+                let draft = crate::mail::reset_draft(
+                    address,
+                    link,
+                    expires,
+                    (self.reset_lifetime.as_secs() / 3600).max(1) as i64,
+                );
+                crate::mail::outbox::enqueue(&tx, &self.ring, &draft)
+                    .await
+                    .map_err(|_| CredentialError::Corrupt("reset mail"))?;
             }
             issued = Some(token.to_vec());
         } else {
@@ -2664,6 +2688,14 @@ impl CredentialStore {
         }
 
         self.end_every_session_of(&tx, &account).await?;
+
+        notices::credential_changed(
+            &tx,
+            &self.ring,
+            &account,
+            CredentialChange::PasswordByResetLink,
+        )
+        .await;
 
         leave_custody(&tx).await?;
         tx.commit().await?;
@@ -3562,6 +3594,34 @@ pub(crate) async fn end_other_sessions_after_credential_change(
     // And its AI app connections, as disabling the account ends them.
     crate::ai::end_connections_of_disabled_account(tx, account).await?;
     Ok(())
+}
+
+/// How many reset mails one account is sent in a UTC day: the per-window budget
+/// (`SessionStore::check_reset_budget`) alone allows 288.
+const RESET_MAILS_A_DAY: i32 = 10;
+
+/// Take one of `account`'s reset mails for the day, or answer false when there are none left.
+/// Counted in `sign_in_attempts` under the END of the day, so the sweep, which deletes rows
+/// older than the current window, leaves it until the day is over.
+async fn count_a_reset_mail(tx: &Transaction<'_>, account: &str) -> Result<bool, CredentialError> {
+    const DAY: i64 = 24 * 60 * 60;
+    let day_ends = (now_unix().div_euclid(DAY) + 1) * DAY;
+    tx.execute("SELECT set_config('app.session_custody', 'yes', true)", &[])
+        .await?;
+    let taken = tx
+        .query_opt(
+            "INSERT INTO sign_in_attempts (bucket_kind, bucket_key, window_start, attempts) \
+             VALUES ('account', 'reset-day:' || $1, to_timestamp($2::bigint), 1) \
+             ON CONFLICT (bucket_kind, bucket_key, window_start) \
+             DO UPDATE SET attempts = sign_in_attempts.attempts + 1 \
+              WHERE sign_in_attempts.attempts < $3 \
+             RETURNING attempts",
+            &[&account, &day_ends, &RESET_MAILS_A_DAY],
+        )
+        .await?;
+    tx.execute("SELECT set_config('app.session_custody', 'no', true)", &[])
+        .await?;
+    Ok(taken.is_some())
 }
 
 /// `0018` §E's unauthenticated capability. **No `app.account_id`**: the reset

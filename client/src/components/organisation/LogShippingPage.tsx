@@ -407,7 +407,7 @@ export function LogShippingPage({ organisationId }: { organisationId: string }) 
         run(
           saveLogShipping(organisationId, req).then(({ changed, dropped }) => {
             setNotice(
-              !changed ? 'Nothing had changed.' : dropped > 0 ? `Saved, and recorded in the trail. ${droppedWords(dropped, req.on)}` : 'Saved, and recorded in the trail.',
+              !changed ? 'Nothing had changed.' : dropped > 0 ? `Saved, and recorded in the trail. ${droppedWords(dropped)}` : 'Saved, and recorded in the trail.',
             );
             // The form starts again from what the server now holds.
             return reload().then(() => setRound((r) => r + 1));

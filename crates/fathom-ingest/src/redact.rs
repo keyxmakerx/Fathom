@@ -951,6 +951,71 @@ pub(crate) struct Gated {
     pub(crate) spans: Vec<ByteSpan>,
 }
 
+/// Sorts the edits and folds each one that overlaps the edit before into it. Returns the edits
+/// to write and the ones folded into them.
+fn fold(mut edits: Vec<Edit>) -> (Vec<Edit>, Vec<Edit>) {
+    edits.sort_by_key(|e| (e.start, e.end));
+    let mut kept: Vec<Edit> = Vec::new();
+    // Edits folded into another: their bytes are the other's, but the node each one marks and
+    // the line each one quarantines are still theirs (#524's ninth round).
+    let mut folded: Vec<Edit> = Vec::new();
+    for edit in edits {
+        // An edit that overlaps the one before is folded into it: its bytes past that one's end
+        // are destroyed too, under the first edit's marker, and its detectors join that marker's.
+        // Dropping it whole (the rule before #524's eighth round) left those bytes in clear.
+        if let Some(last) = kept.last_mut().filter(|k| k.end > edit.start) {
+            // A quarantine is the sweep's verdict on the bytes it covers. One wholly inside an
+            // edit that already destroys them (a dictionary-named secret the sweep also caught)
+            // leaves nothing on its line to judge, so it does not quarantine the line; one that
+            // reaches past it does.
+            let reaches = edit.end > last.end;
+            last.end = last.end.max(edit.end);
+            last.detectors |= edit.detectors;
+            folded.push(Edit {
+                quarantine: edit.quarantine && reaches,
+                ..edit
+            });
+            continue;
+        }
+        kept.push(edit);
+    }
+
+    (kept, folded)
+}
+
+/// The tree rewrite: a redacted position's segment is re-pointed at a fresh marker segment and
+/// flagged, for a folded edit too. Never rewritten in place — interning is shared, and a secret
+/// whose text collides with a literal segment used elsewhere would otherwise corrupt unrelated
+/// statements (§4.6 rule 1). A quarantine sets its line's outcome.
+fn mark(tree: &mut StmtTree, outcomes: &mut [Outcome], kept: &[Edit], folded: &[Edit]) {
+    let all = kept
+        .iter()
+        .map(|e| (e, false))
+        .chain(folded.iter().map(|e| (e, true)));
+    for (edit, was_folded) in all {
+        if let Some(StmtIdx(node)) = edit.node {
+            let seg = shape::SegId(tree.segs.len() as u32);
+            tree.segs.push(edit.text.clone());
+            if let Some(n) = tree.arena.get_mut(node as usize) {
+                n.seg = seg;
+                n.redacted = Some(edit.label);
+            }
+        }
+        if edit.quarantine {
+            // A folded edit's flag does not replace a quarantine its line already has.
+            if let Some(o) = outcomes
+                .get_mut(edit.ordinal.0 as usize)
+                .filter(|o| !(was_folded && matches!(o.outcome, LineOutcome::Quarantined { .. })))
+            {
+                o.outcome = LineOutcome::Quarantined {
+                    label: edit.label,
+                    orig_len: edit.end.saturating_sub(edit.start),
+                };
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gate(
     capture: &mut String,
@@ -1140,16 +1205,7 @@ pub(crate) fn gate_with_decoded(
     // Deterministic, non-overlapping edit order. A bracket list expands into
     // several statements sharing their head tokens, so the same position can
     // be proposed twice; the first proposal stands.
-    edits.sort_by_key(|e| (e.start, e.end));
-    edits.dedup_by_key(|e| e.start);
-    let mut kept: Vec<Edit> = Vec::new();
-    for edit in edits {
-        if kept.last().map(|k| k.end > edit.start).unwrap_or(false) {
-            continue;
-        }
-        kept.push(edit);
-    }
-
+    let (kept, folded) = fold(edits);
     // Rewrite the buffer, recording each marker's post-redaction span.
     let mut rebuilt = String::with_capacity(capture.len());
     let mut cursor = 0u32;
@@ -1187,36 +1243,24 @@ pub(crate) fn gate_with_decoded(
 
     // Every span recorded from here on is in post-redaction coordinates
     // (`14` §9.5).
+    let shifts = shifts_before(&kept);
     let spans: Vec<ByteSpan> = lines
         .iter()
         .map(|line| ByteSpan {
-            start: remap(line.pieces.first().map(|p| p.start).unwrap_or(0), &kept),
-            end: remap(line.pieces.last().map(|p| p.end).unwrap_or(0), &kept),
+            start: remap(
+                line.pieces.first().map(|p| p.start).unwrap_or(0),
+                &kept,
+                &shifts,
+            ),
+            end: remap(
+                line.pieces.last().map(|p| p.end).unwrap_or(0),
+                &kept,
+                &shifts,
+            ),
         })
         .collect();
 
-    // The tree rewrite: a redacted position's segment is re-pointed at a
-    // fresh marker segment and flagged. Never rewritten in place — interning
-    // is shared, and a secret whose text collides with a literal segment used
-    // elsewhere would otherwise corrupt unrelated statements (§4.6 rule 1).
-    for edit in &kept {
-        if let Some(StmtIdx(node)) = edit.node {
-            let seg = shape::SegId(tree.segs.len() as u32);
-            tree.segs.push(edit.text.clone());
-            if let Some(n) = tree.arena.get_mut(node as usize) {
-                n.seg = seg;
-                n.redacted = Some(edit.label);
-            }
-        }
-        if edit.quarantine {
-            if let Some(o) = outcomes.get_mut(edit.ordinal.0 as usize) {
-                o.outcome = LineOutcome::Quarantined {
-                    label: edit.label,
-                    orig_len: edit.end.saturating_sub(edit.start),
-                };
-            }
-        }
-    }
+    mark(tree, outcomes, &kept, &folded);
 
     Gated {
         drops: DropManifest {
@@ -1287,16 +1331,26 @@ fn gate_wrapped_tails(
     }
 }
 
-/// Old offset -> new offset. `kept` is sorted and non-overlapping, so the
-/// shift at `pos` is the sum of the length changes strictly before it.
-fn remap(pos: u32, kept: &[Edit]) -> u32 {
+/// The length change of every edit before each one: `shifts[i]` is the sum over `kept[..i]`, so
+/// [`remap`] finds a shift with a binary search, not a walk (a paste of many lines, each with an
+/// edit, cost the product of the two: 2 MiB took up to 49 s in the browser, #524's last check).
+fn shifts_before(kept: &[Edit]) -> Vec<i64> {
+    let mut shifts = Vec::with_capacity(kept.len() + 1);
     let mut delta: i64 = 0;
+    shifts.push(delta);
     for edit in kept {
-        if edit.end > pos {
-            break;
-        }
         delta += edit.text.len() as i64 - i64::from(edit.end - edit.start);
+        shifts.push(delta);
     }
+    shifts
+}
+
+/// Old offset -> new offset. `kept` is sorted and non-overlapping, so the
+/// shift at `pos` is the sum of the length changes of the edits that end at or
+/// before it: those are a prefix of `kept`, found by a binary search.
+fn remap(pos: u32, kept: &[Edit], shifts: &[i64]) -> u32 {
+    let before = kept.partition_point(|edit| edit.end <= pos);
+    let delta = shifts.get(before).copied().unwrap_or_default();
     (i64::from(pos) + delta).max(0) as u32
 }
 
@@ -1937,72 +1991,370 @@ fn sweep_key_names_a_secret(lhs: &str) -> bool {
 /// prose alongside real credential shapes a device would actually accept.
 pub fn looks_like_credential(text: &str) -> bool {
     on_every_reading(text, hint)
+        || decoded_reading(text).is_some_and(|d| on_every_reading(&d, hint))
 }
 
-/// A key that names a credential in a request body or a query string: `password`, `passwd`,
-/// `pwd`, `passphrase`, `secret`, `token`, `apikey`, or any key whose last `_`/`-` part is one of
-/// them (`client_secret`, `admin_password`, `access_token`), or `api_key`/`api-key`. `pass` only
-/// after another part (`db_pass`): alone it is a test count (`pass=0 fail=0`, `{"pass": 12}`).
+/// A key that names a credential in a request body, a query string, a config file or a page.
+/// Its parts are split at `_`, `-`, `.` and a camelCase boundary ([`key_parts`]); it names one
+/// when its last part, or its last two or three parts joined with `-`, is a [`SECRET_WORD_LIST`]
+/// word (so the list stays the one place a credential's name is kept: `bindPassword`,
+/// `ldapBindPw` as `bind-pw`, `otpSeed` as `otp_seed`, `community`), or one of the few names
+/// only a request carries ([`KEYED_ONLY_NAMES`]: `pwd`, `pw`, `apikey`, `apitoken`, …), or ends
+/// in `password`, `passwd`, `secret`, `token` or `passphrase` run together (`newpassword`,
+/// `apitoken`). `key`, `keys`, `md5` and `hmac` name one only after `api`, `secret`, `private`
+/// or `access` (`api_key`, `privateKey`; `aws_secret_access_key`), because alone they are a
+/// JSON object's or a table's own words (`{"key": "name"}`, `sort_key`, `"md5": checksum`).
+/// `pass` only after another part (`db_pass`): alone it is a test count (`pass=0 fail=0`).
+/// Sources for the camelCase forms, read 2026-12-20: F5 Declarative Onboarding's
+/// authentication examples (`bindPassword`, `newPassword`, `privateKey`); the AWS CLI's
+/// credentials file (`aws_secret_access_key`).
 fn names_a_credential_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    let parts: Vec<&str> = lower.split(['_', '-']).filter(|p| !p.is_empty()).collect();
-    match parts.as_slice() {
-        [.., last]
-            if matches!(
-                *last,
-                "password" | "passwd" | "pwd" | "passphrase" | "secret" | "token" | "apikey"
-            ) =>
-        {
-            true
-        }
-        [_, .., "pass"] | [.., "api", "key"] => true,
-        _ => false,
-    }
-}
-
-/// A credential written as a key and its value the way a request carries one, anywhere in the
-/// text, escaped quotes read as quotes: a form or query string's `password=FormPw55&`,
-/// `?apikey=Ak9Qz7Lm2`, and JSON's `"password":"JsPw0rd77"` or `\"client_secret\": \"CsX8\"`.
-/// Found by the 2026-12-19 re-check of the BIG-IP reader: a monitor's request body held them
-/// inside a quoted string, where no word-level rule reads, and rule 4 has the server refuse a
-/// credential the browser's gate missed. The `=` form needs the value right after the `=`; the
-/// `:` form needs the key in quotes. A value that is empty, a gate marker or sketch (`<…`), all
-/// punctuation, or JSON's `null`/`true`/`false` is no credential. An escaped `\r`, `\n` or `\t`
-/// reads as a space, so `\r\n\r\npassword=` keeps its key apart. Linear in the text's length: a
-/// value is read for at most [`KEYED_VALUE_CHARS`] characters, so a writer cannot stall the
-/// check with a long run of keys (the 2026-12-19 final re-check: `apikey=<` 20,000 times).
-fn keyed_credential(text: &str) -> bool {
-    if !text.contains(['=', ':']) {
+    // The shortest name is two letters (`pw`): a one-letter key is none, and is not split.
+    if key.len() < 2 {
         return false;
     }
-    let t = text
-        .replace("\\r", " ")
-        .replace("\\n", " ")
-        .replace("\\t", " ")
-        .replace('\\', "");
+    let parts = key_parts(key);
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    // Compared in place, `_` and `-` alike, with nothing allocated per list word: this runs for
+    // every key in a line, and a line may hold tens of thousands (`a::` repeated).
+    let dash = |b: u8| matches!(b, b'_' | b'-');
+    let listed = |name: &str| {
+        SECRET_WORD_LIST.iter().any(|w| {
+            w.len() == name.len()
+                && w.bytes()
+                    .zip(name.bytes())
+                    .all(|(x, y)| x == y || (dash(x) && dash(y)))
+                && !KEYED_QUALIFIED.contains(w)
+        }) || KEYED_ONLY_NAMES
+            .iter()
+            .any(|k| name.bytes().filter(|b| *b != b'-').eq(k.bytes()))
+    };
+    let n = parts.len();
+    for take in 1..=3.min(n) {
+        if listed(&parts.get(n - take..).unwrap_or_default().join("-")) {
+            return true;
+        }
+    }
+    let run_together = parts.last().is_some_and(|last| {
+        ["password", "passwd", "secret", "token", "passphrase"]
+            .iter()
+            .any(|w| last.ends_with(w))
+    });
+    run_together
+        || matches!(
+            parts.as_slice(),
+            [_, .., "pass"] | [.., "api" | "secret" | "private" | "access", "key" | "keys"]
+        )
+}
+
+/// [`SECRET_WORD_LIST`] words that name a credential as a key's last part only after a
+/// qualifier (see [`names_a_credential_key`]).
+const KEYED_QUALIFIED: [&str; 4] = ["key", "keys", "md5", "hmac"];
+
+/// Names a request or a config file gives a credential that are not [`SECRET_WORD_LIST`] words,
+/// compared with `-` taken out: `pwd`, `pw` (`adminPW`, `rootPw`), `apikey`, `apitoken`,
+/// `secretkey`, `privatekey`, `accesstoken`, `clientsecret`.
+const KEYED_ONLY_NAMES: [&str; 8] = [
+    "pwd",
+    "pw",
+    "apikey",
+    "apitoken",
+    "secretkey",
+    "privatekey",
+    "accesstoken",
+    "clientsecret",
+];
+
+/// A key's parts, lower case: split at `_`, `-` and `.`, before a capital that follows a small
+/// letter or a digit (`accessToken`), and before the last capital of a run that a small letter
+/// follows (`APIKey` reads `api`, `key`). At most 64 characters are read: no key is longer.
+fn key_parts(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().take(64).collect();
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' || c == '-' || c == '.' {
+            if !cur.is_empty() {
+                parts.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let prev = i.checked_sub(1).and_then(|j| chars.get(j)).copied();
+        let next = chars.get(i + 1).copied();
+        let boundary = c.is_ascii_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
+            });
+        if boundary && !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+/// `text` with escaped line breaks and tabs read as spaces and other backslashes dropped, so
+/// `\"password\":\"x\"` reads as JSON and `\r\n\r\npassword=` keeps its key apart. Encodings are
+/// [`decoded_reading`]'s, read beside this, never instead of it.
+fn keyed_reading(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '\\' {
+            match rest.as_bytes().get(1) {
+                Some(b'r' | b'n' | b't') => {
+                    out.push(' ');
+                    rest = rest.get(2..).unwrap_or_default();
+                }
+                _ => rest = rest.get(1..).unwrap_or_default(),
+            }
+            continue;
+        }
+        out.push(c);
+        rest = rest.get(c.len_utf8()..).unwrap_or_default();
+    }
+    out
+}
+
+/// The named character references [`decode_once`] reads (HTML Living Standard, named character
+/// references, read 2026-12-20), each to the ASCII character it names.
+const NAMED_REFERENCES: [(&str, char); 14] = [
+    ("quot", '"'),
+    ("apos", '\''),
+    ("amp", '&'),
+    ("lt", '<'),
+    ("gt", '>'),
+    ("equals", '='),
+    ("colon", ':'),
+    ("sol", '/'),
+    ("num", '#'),
+    ("percnt", '%'),
+    ("plus", '+'),
+    ("semi", ';'),
+    ("comma", ','),
+    ("nbsp", ' '),
+];
+
+/// What `text` reads as once the encodings a form, a URL, a JSON string or a page put on it are
+/// taken off, two layers deep (`%2526` is `%26` is `&`; `&amp;quot;` is `&quot;` is `"`), or
+/// `None` when nothing in it is encoded. Every check reads this beside the text as written
+/// ([`looks_like_credential`], [`looks_like_credential_bare`]), never instead of it, so
+/// decoding can only add to what is refused (#524's security round: decoding `%26` alone read
+/// `password=%26Zq93Ap!k7` as an empty value). Linear: two passes, each a fixed amount of work
+/// per character.
+fn decoded_reading(text: &str) -> Option<String> {
+    let once = decode_once(text)?;
+    Some(decode_once(&once).unwrap_or(once))
+}
+
+/// One layer of [`decoded_reading`]: percent-encoding of any ASCII character (RFC 3986 §2.1),
+/// `+` as a space (the WHATWG URL Standard's `application/x-www-form-urlencoded`), a JSON string's
+/// `\uXXXX` below 128 and its escapes (RFC 8259 §7), numeric character references below 128 and
+/// [`NAMED_REFERENCES`] (HTML Living Standard §13.5), and typographic quotes as plain ones. All
+/// read 2026-12-20. A control character decodes to a space. `None` when nothing changed.
+fn decode_once(text: &str) -> Option<String> {
+    if !text.contains([
+        '%', '+', '\\', '&', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+    ]) {
+        return None;
+    }
+    let ascii = |v: u32| -> Option<char> {
+        let c = char::from_u32(v).filter(char::is_ascii)?;
+        Some(if c.is_ascii_control() { ' ' } else { c })
+    };
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let hex_at = |from: usize, len: usize| -> Option<char> {
+            rest.get(from..from + len)
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(hex)
+                .and_then(ascii)
+        };
+        let (decoded, used) = match c {
+            // `%u003d`, the old JavaScript `escape()` form (#524's second round, R2-6).
+            '%' if matches!(rest.as_bytes().get(1), Some(b'u' | b'U')) => (hex_at(2, 4), 6),
+            '%' => (hex_at(1, 2), 3),
+            '+' => (Some(' '), 1),
+            '\\' => match rest.as_bytes().get(1) {
+                Some(b'u') => (hex_at(2, 4), 6),
+                // `\x3d`, a C or JavaScript string's hex escape (R2-6).
+                Some(b'x' | b'X') => (hex_at(2, 2), 4),
+                Some(b'r' | b'n' | b't') => (Some(' '), 2),
+                Some(&b @ (b'"' | b'\'' | b'/' | b'\\')) => (Some(char::from(b)), 2),
+                _ => (None, 1),
+            },
+            '&' => {
+                let body: String = rest
+                    .get(1..)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(10)
+                    .take_while(|c| *c != ';')
+                    .collect();
+                let closed = rest
+                    .get(1 + body.len()..)
+                    .is_some_and(|r| r.starts_with(';'));
+                // HTML also reads a numeric reference, and `amp`, `lt`, `gt` and `quot`, with no
+                // `;` (`&#61Hunter22`): the digits, or the name, end it (R2-6).
+                if rest.as_bytes().get(1) == Some(&b'#') {
+                    // Any number of leading zeros (`&#0000061`, #524's third round), then at most
+                    // six digits.
+                    let hexed = rest.get(2..).is_some_and(|r| r.starts_with(['x', 'X']));
+                    let (radix, lead) = if hexed { (16, 3) } else { (10, 2) };
+                    let num = rest.get(lead..).unwrap_or_default();
+                    let zeros = num.len() - num.trim_start_matches('0').len();
+                    let sig: String = num
+                        .get(zeros..)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(6)
+                        .take_while(|c| c.is_digit(radix))
+                        .collect();
+                    let n = zeros + sig.len();
+                    let semi = usize::from(num.get(n..).is_some_and(|r| r.starts_with(';')));
+                    let v = (n > 0)
+                        .then(|| {
+                            u32::from_str_radix(if sig.is_empty() { "0" } else { &sig }, radix)
+                                .ok()
+                                .and_then(ascii)
+                        })
+                        .flatten();
+                    (v, lead + n + semi)
+                } else if closed {
+                    let v = NAMED_REFERENCES
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(&body))
+                        .map(|(_, c)| *c);
+                    (v, 2 + body.len())
+                } else {
+                    match ["amp", "lt", "gt", "quot"].iter().find(|n| {
+                        body.get(..n.len())
+                            .is_some_and(|h| h.eq_ignore_ascii_case(n))
+                    }) {
+                        Some(n) => (
+                            NAMED_REFERENCES
+                                .iter()
+                                .find(|(m, _)| m == n)
+                                .map(|(_, c)| *c),
+                            1 + n.len(),
+                        ),
+                        None => (None, 1),
+                    }
+                }
+            }
+            '\u{2018}' | '\u{2019}' => (Some('\''), c.len_utf8()),
+            '\u{201C}' | '\u{201D}' => (Some('"'), c.len_utf8()),
+            _ => (None, c.len_utf8()),
+        };
+        let step = match decoded {
+            Some(d) => {
+                out.push(d);
+                changed = true;
+                used
+            }
+            None => {
+                out.push(c);
+                c.len_utf8()
+            }
+        };
+        rest = rest.get(step..).unwrap_or_default();
+    }
+    changed.then_some(out)
+}
+
+/// A placeholder written where a value goes, `<secret>` or `<your password here>`: a `<`, words
+/// of letters, spaces, `_` and `-`, and a `>` (`14` §9.6's shape, as [`pre_redacted`] reads it).
+fn placeholder_at(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('<') else {
+        return false;
+    };
+    let inner: String = rest
+        .chars()
+        .take(KEYED_VALUE_CHARS)
+        .take_while(|c| *c != '>')
+        .collect();
+    !inner.is_empty()
+        && rest.get(inner.len()..).is_some_and(|r| r.starts_with('>'))
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, ' ' | '_' | '-'))
+}
+
+/// A credential written as a key and its value the way a request, a config file or a page
+/// carries one, anywhere in the text, escaped quotes read as quotes:
+///
+/// - a form, query string or INI file: `password=FormPw55&`, `?apikey=Ak9Qz7Lm2`, `password =
+///   Hunter22`, `<user password="Px77"/>`. The value right after the `=`, or with a space on both
+///   sides of it, so `password= is set below` reads as the sentence it is;
+/// - JSON and JavaScript: `"password":"JsPw0rd77"`, `\"client_secret\": \"CsX8\"`, and a key
+///   without quotes when its value has them, `{password: "Js77"}`;
+/// - XML: `<password>Px77</password>`, `<ns:Password><![CDATA[Px77]]></ns:Password>`;
+/// - any of these encoded, through the decoded reading every check reads beside the text
+///   ([`decoded_reading`]).
+///
+/// A quoted value is read to its closing quote, so one that starts with `&` or `,`
+/// (`"clientSecret":"&Zq93"`) is still read.
+/// Found by the 2026-12-19 re-checks of the BIG-IP reader: a monitor's request body held them
+/// inside a quoted string, where no word-level rule reads, and rule 4 has the server refuse a
+/// credential the browser's gate missed. A value that is empty, all punctuation, a gate marker
+/// ([`marker_len`]) or a placeholder ([`placeholder_at`]) is no credential; nor is JSON's bare
+/// `null`, `true` or `false`, though the same word in quotes is a password a device takes
+/// (`"password":"null"`, #519). A value that only starts with `<` (`<Hunter22`) is one. Linear
+/// in the text's length: a value is read for at most [`KEYED_VALUE_CHARS`] characters and an XML
+/// tag for at most [`KEYED_TAG_CHARS`], so a writer cannot stall the check with a long run of
+/// keys (the 2026-12-19 final re-check: `apikey=<` 20,000 times).
+fn keyed_credential(text: &str) -> bool {
+    if !text.contains(['=', ':', '>']) {
+        return false;
+    }
+    let t = keyed_reading(text);
     let bytes = t.as_bytes();
-    let is_key = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    let value_at = |from: usize, spaced: bool| -> bool {
+    // `.` too, for a dotted key in quotes (`{"db.password": "x"}`).
+    let is_key = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    // `spaced`: spaces before the value may be skipped. `need_quote`: the value must be quoted.
+    let value_at = |from: usize, spaced: bool, need_quote: bool| -> bool {
         let rest = t.get(from..).unwrap_or_default();
         let rest = if spaced { rest.trim_start() } else { rest };
-        let rest = rest.trim_start_matches(['"', '\'']);
-        if rest.starts_with('<') {
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let unquoted = rest.trim_start_matches(['"', '\'']);
+        let quoted = quote.is_some();
+        if need_quote && !quoted {
+            return false;
+        }
+        let rest = unquoted;
+        if marker_len(rest).is_some() || placeholder_at(rest) {
+            return false;
+        }
+        if shell_expansion(rest, quote) {
             return false;
         }
         let value: String = rest
             .chars()
             .take(KEYED_VALUE_CHARS)
-            .take_while(|c| {
-                !c.is_whitespace() && !matches!(c, '"' | '\'' | '&' | ',' | ';' | '}' | ')')
+            .take_while(|c| match quote {
+                Some(q) => *c != q && *c != '\n',
+                None => {
+                    !c.is_whitespace() && !matches!(c, '"' | '\'' | '&' | ',' | ';' | '}' | ')')
+                }
             })
             .collect();
         !value.is_empty()
-            && !value.starts_with('<')
             && value.chars().any(|c| c.is_alphanumeric())
-            && !matches!(value.as_str(), "null" | "true" | "false")
+            && (quoted || !matches!(value.as_str(), "null" | "true" | "false"))
     };
     let mut at = 0;
     while at < bytes.len() {
+        if bytes.get(at) == Some(&b'<') && xml_credential(&t, at) {
+            return true;
+        }
         if !bytes.get(at).copied().is_some_and(is_key) {
             at += 1;
             continue;
@@ -2016,20 +2368,90 @@ fn keyed_credential(text: &str) -> bool {
             continue;
         }
         let before = start.checked_sub(1).and_then(|i| bytes.get(i)).copied();
-        match bytes.get(at).copied() {
-            Some(b'=') if value_at(at + 1, false) => return true,
-            Some(q @ (b'"' | b'\'')) if before == Some(q) => {
+        let after = t.get(at..).unwrap_or_default();
+        let gap = after.len() - after.trim_start().len();
+        match (bytes.get(at).copied(), bytes.get(at + gap).copied()) {
+            (Some(b'='), _) if value_at(at + 1, false, false) => return true,
+            // `password = Hunter22`: a space on both sides of the `=`.
+            (Some(b' ' | b'\t'), Some(b'='))
+                if t.get(at + gap + 1..)
+                    .is_some_and(|r| r.starts_with([' ', '\t']))
+                    && value_at(at + gap + 1, true, false) =>
+            {
+                return true;
+            }
+            // `"password": "x"`, quotes on the key.
+            (Some(q @ (b'"' | b'\'')), _) if before == Some(q) => {
                 let after = t.get(at + 1..).unwrap_or_default();
                 let gap = after.len() - after.trim_start().len();
-                if after.trim_start().starts_with(':') && value_at(at + 1 + gap + 1, true) {
+                if after.trim_start().starts_with(':') && value_at(at + 1 + gap + 1, true, false) {
                     return true;
                 }
+            }
+            // `{password: "x"}`: no quotes on the key, so the value needs them.
+            (_, Some(b':'))
+                if !matches!(before, Some(b'"' | b'\'' | b':'))
+                    && value_at(at + gap + 1, true, true) =>
+            {
+                return true;
             }
             _ => {}
         }
     }
     false
 }
+
+/// Whether the `<` at `at` in `t` opens an XML element that names a credential and holds one:
+/// `<password>Px77</password>`, with a namespace prefix or attributes on the tag, its value
+/// perhaps in a CDATA section, and the element closing right after it. A self-closing tag
+/// (`<password/>`) holds none. Reads at most
+/// [`KEYED_TAG_CHARS`] of the tag and [`KEYED_VALUE_CHARS`] of the value.
+fn xml_credential(t: &str, at: usize) -> bool {
+    // The gate's own `<REDACTED:password>` is a marker, not an element.
+    if t.get(at..).and_then(marker_len).is_some() {
+        return false;
+    }
+    let tag: String = t
+        .get(at + 1..)
+        .unwrap_or_default()
+        .chars()
+        .take(KEYED_TAG_CHARS)
+        .take_while(|c| *c != '>' && *c != '<')
+        .collect();
+    let rest = t.get(at + 1 + tag.len()..).unwrap_or_default();
+    if !rest.starts_with('>') || tag.ends_with('/') {
+        return false;
+    }
+    let name = tag.split(char::is_whitespace).next().unwrap_or_default();
+    let local = name.rsplit(':').next().unwrap_or_default();
+    if local.is_empty()
+        || !local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || !names_a_credential_key(local)
+    {
+        return false;
+    }
+    let body = rest.get(1..).unwrap_or_default();
+    let body = body.strip_prefix("<![CDATA[").unwrap_or(body);
+    if marker_len(body).is_some() {
+        return false;
+    }
+    let value: String = body
+        .chars()
+        .take(KEYED_VALUE_CHARS)
+        .take_while(|c| *c != '<' && *c != ']')
+        .collect();
+    // The element must close right after its value, so a placeholder in a sentence (`set
+    // password <password> then commit`) is not read as one.
+    let after = body.get(value.len()..).unwrap_or_default();
+    let after = after.strip_prefix("]]>").unwrap_or(after);
+    let value = value.trim();
+    after.starts_with("</") && !value.is_empty() && value.chars().any(|c| c.is_alphanumeric())
+}
+
+/// How far [`xml_credential`] reads a tag for its `>`: a name and a few attributes.
+const KEYED_TAG_CHARS: usize = 256;
 
 /// How far [`keyed_credential`] reads a value: enough to tell any credential from a marker or a
 /// word, and a bound on its work.
@@ -2054,7 +2476,10 @@ fn hint(text: &str) -> bool {
             }
         }
     }
-    adjacent_secret_word(text) || secret_word_then_password(text) || keyed_credential(text)
+    adjacent_secret_word(text)
+        || secret_word_then_password(text)
+        || keyed_credential(text)
+        || basic_credential(text)
 }
 
 /// A word that names a secret with a password right after it and no `:`/`=` between: `enable
@@ -2233,9 +2658,22 @@ fn adjacent_secret_word(text: &str) -> bool {
             from += 1;
         }
         let before = text[from..idx].trim_end();
-        let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+        // The name is the word right before this separator, back to a space or the separator
+        // before it: in a run of `"token":` the name is `"token"`, never the run, so a long
+        // line of separators with no spaces costs each byte once (#519: `"token":` 20,000 times
+        // took 0.9 s unoptimised, reading 64 bytes of run at each `:`). Separators right before
+        // this one are part of it (`pass=:calvin` reads `pass`). Every part the longer reading
+        // saw is still read, at the separator after it; a code path's middle part is now read
+        // as a name too (`crate::keys::X` reads `keys`), which can only refuse more.
+        let named = before.trim_end_matches(['=', ':']);
+        let word = named
+            .rsplit(|c: char| c.is_whitespace() || c == '=' || c == ':')
+            .next()
+            .unwrap_or("");
         let after = text[idx + ch.len_utf8()..].trim_start();
-        if word.is_empty() || after.is_empty() {
+        // No name a rule below reads is shorter than two letters (`pw`), so a one-letter word
+        // stops here: a line of `a::` reaches this at every separator (#524's third round).
+        if word.len() < 2 || after.is_empty() {
             continue;
         }
         if key_names_a_secret(word) {
@@ -2365,6 +2803,7 @@ pub fn names_a_secret(word: &str) -> bool {
 /// closes named forms, not the class.
 pub fn looks_like_credential_bare(text: &str) -> bool {
     on_every_reading(text, bare)
+        || decoded_reading(text).is_some_and(|d| on_every_reading(&d, bare))
 }
 
 /// [`looks_like_credential_bare`] over one reading of the text (see [`on_every_reading`]).
@@ -3495,23 +3934,196 @@ fn vendor_key_prefix(text: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty())
 }
 
+/// Whether a keyed value is only a shell's expansion, which is where a value comes from, not the
+/// value (#524's second round, R2-FP, narrowed in its third and fourth, R3-3, R4-5 and R4-6):
+/// `${NAME}`, and unquoted `$NAME`, where NAME is upper snake case and names a credential itself
+/// ([`names_a_credential_key`]: `PG_PASS`, `DB_PASSWORD`, `API_TOKEN`), and unquoted `$(cat
+/// PATH)` or `$(< PATH)` with PATH a plain path. Each must be closed and the whole of the value.
+/// Everything else is read as a value: `$Zq93Apk7x`, `$SUPERADMIN`, `"$(cat f)"`, `$(sshpass -p
+/// …)`, and `"$ecret1"`, because a `$` in a value a device takes is literal.
+fn shell_expansion(rest: &str, quote: Option<char>) -> bool {
+    let Some(r) = rest.strip_prefix('$') else {
+        return false;
+    };
+    // The value ends where the expansion does: at its closing quote, or unquoted at a space,
+    // `;`, `&`, `|` or the end.
+    let ends = |after: &str| match quote {
+        Some(q) => after.starts_with(q),
+        None => after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|')),
+    };
+    // An upper snake case name that names a credential, and its length.
+    let named = |t: &str| -> Option<usize> {
+        let n = t
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        let name = t.get(..n)?;
+        (name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+            && names_a_credential_key(name))
+        .then_some(n)
+    };
+    if let Some(inner) = r.strip_prefix('{') {
+        return named(inner).is_some_and(|n| {
+            inner
+                .get(n..)
+                .and_then(|a| a.strip_prefix('}'))
+                .is_some_and(ends)
+        });
+    }
+    if quote.is_some() {
+        return false;
+    }
+    if let Some(inner) = r.strip_prefix('(') {
+        // `$(cat PATH)` or `$(< PATH)` and nothing else: a path of letters, digits and `/ . _ -
+        // ~`, with no space, argument or expansion in it. Read from the left and no further than
+        // the path runs, so a line of `$( ` costs its length and not its square (the final check
+        // of #524: 4 MiB took 85 s).
+        let inner = inner.trim_start_matches(' ');
+        let Some(command) = inner
+            .strip_prefix("cat ")
+            .or_else(|| inner.strip_prefix('<'))
+        else {
+            return false;
+        };
+        let path = command.trim_start_matches(' ');
+        let n = path
+            .bytes()
+            .take(KEYED_VALUE_CHARS)
+            .take_while(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'~')
+            })
+            .count();
+        return n > 0
+            && path
+                .get(n..)
+                .map(|a| a.trim_start_matches(' '))
+                .and_then(|a| a.strip_prefix(')'))
+                .is_some_and(ends);
+    }
+    named(r).is_some_and(|n| r.get(n..).is_some_and(ends))
+}
+
+/// Whether `word` is Basic credentials however short: base64 (RFC 4648 §4) of bytes with a `:`
+/// after a non-empty printable-ASCII user-id, the user-id, a colon and the password RFC 7617 §2 joins (both
+/// read 2026-12-20). `YTpi` is `a:b`. A word of letters that decodes to no such text (`Basic
+/// connectivity`) is not.
+pub(crate) fn basic_pair(word: &str) -> bool {
+    let body = word.trim_end_matches('=');
+    // Padding may be left off, as some writers do: only a length base64 never has is refused.
+    if body.len() < 4 || body.len() % 4 == 1 || word.len() - body.len() > 2 {
+        return false;
+    }
+    let mut bits: u32 = 0;
+    let mut held = 0;
+    let mut text: Vec<u8> = Vec::with_capacity(body.len());
+    for b in body.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return false,
+        };
+        bits = (bits << 6) | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            text.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    // A non-empty printable-ASCII user-id, a colon, then any bytes: RFC 7617 §2.1's own example,
+    // `test:123£`, is `dGVzdDoxMjPCow==` in UTF-8, and §2 "continues to leave the default encoding
+    // undefined, as long as it is compatible with US-ASCII" (read 2026-12-20), so Latin-1's
+    // `dGVzdDoxMjOj` is one too. The password's bytes are not checked: §2 forbids control
+    // characters in it, but a gate does not bet on a writer following that. An empty user-id is
+    // not taken: it made 144 of 16,873 words after `Basic ` read as credentials (`Options`,
+    // `Only`; #524's fourth round, R4-4).
+    text.iter().position(|b| *b == b':').is_some_and(|colon| {
+        colon > 0
+            && text
+                .get(..colon)
+                .unwrap_or_default()
+                .iter()
+                .all(|b| (0x20..0x7f).contains(b))
+    })
+}
+
+/// The word an HTTP scheme is followed by, as written in text: past any run of spaces (RFC 7235
+/// §2.1 allows `1*SP`, read 2026-12-20), cut at a literal escape (`YTpi\r\n`, `YTpi\"`), and
+/// with quotes, brackets and sentence punctuation taken off its ends (`(Basic YTpi).`).
+pub(crate) fn scheme_word(after: &str) -> &str {
+    let word = after
+        .trim_start()
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or("");
+    let word = word.split('\\').next().unwrap_or("");
+    word.trim_start_matches(['"', '\'', '(', '[', '<'])
+        .trim_end_matches(['"', '\'', ')', ']', '>', '.', ',', ';', ':', '!', '?', '}'])
+}
+
+/// Basic credentials anywhere in the text, however short: the word `Basic` (any case, glued to
+/// what is before it by punctuation, `Authorization:Basic`) and, after it, a word that
+/// [`basic_pair`] reads as a user-id and password. Every occurrence is read. Found by #524's
+/// security round: the server read Basic credentials only through [`base64ish`], which needs 24
+/// characters, so `Authorization: Basic YWRtaW46SHVudGVyMjI=` passed every check.
+fn basic_credential(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("basic").any(|(at, _)| {
+        let starts_word = lower[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let rest = text.get(at + 5..).unwrap_or_default();
+        starts_word && rest.starts_with(char::is_whitespace) && basic_pair(scheme_word(rest))
+    })
+}
+
 /// A URL that carries its own password: `scheme://user:password@host`. RFC 3986 §3.2.1 names
 /// the form (and deprecates it), and devices store it as typed: Junos takes
 /// `ftp://username<:password>@host` as an archive site ("Back Up Configurations to an Archive
 /// Site", Junos OS CLI User Guide, juniper.net, read 2026-11-12), and `| display set` prints
 /// it back. Anywhere in the token, so quotes around the URL do not hide it. A `:` inside an
 /// IPv6 literal or after the first `/` is not a password.
+///
+/// The user may be empty (`redis://:Pw77@cache`, a password with no user name: redis.io's
+/// connection URLs, read by #524's security round 2026-12-20). Linear in the token's length
+/// (#524: `://` repeated made the old reading, one search back from each, cost 32 s on 2 MB):
+/// the userinfo ends at the token's last `@`, found once, and the user at the first `:` after
+/// each `://`, and those spans do not overlap from one `://` to the next.
 fn url_password(text: &str) -> bool {
-    text.match_indices("://").any(|(at, _)| {
-        let Some(rest) = text.get(at + 3..) else {
-            return false;
+    let Some(last_at) = text.rfind('@') else {
+        return false;
+    };
+    let mut from = 0;
+    for (at, _) in text.match_indices("://") {
+        let start = at + 3;
+        if start >= last_at {
+            break;
+        }
+        // Each user is read from its own `://` to the first `:` after it, and never past the
+        // next `://`'s colon, so no character is read twice.
+        let scan_from = start.max(from);
+        let Some(colon) = text.get(scan_from..last_at).and_then(|t| t.find(':')) else {
+            break;
         };
-        rest.rsplit_once('@')
-            .and_then(|(userinfo, _)| userinfo.split_once(':'))
-            .is_some_and(|(user, password)| {
-                !user.is_empty() && !password.is_empty() && !user.contains(['/', '[', '@'])
-            })
-    })
+        let colon = scan_from + colon;
+        from = colon + 1;
+        let user = text.get(start..colon).unwrap_or_default();
+        let password = text.get(colon + 1..last_at).unwrap_or_default();
+        if !password.is_empty() && !user.contains(['/', '[', '@']) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `^[0-9a-fA-F]{32,}$` — 32 hex characters is 128 bits.
@@ -3603,6 +4215,84 @@ pub(crate) fn placeholder_of(spec: &ValueSpec) -> Option<fathom_ir::scalar::Secr
 )]
 mod tests {
     use super::*;
+
+    /// #524's ninth round: an edit folded into one that overlaps it still marks its own node and
+    /// quarantines its own line, its detectors join the marker it is folded under, and a folded
+    /// flag does not replace the label a line's own quarantine gave it.
+    #[test]
+    fn a_folded_edit_keeps_its_node_mark_and_its_quarantine() {
+        let edit = |start, end, line, label, node: Option<u32>, quarantine, detectors| Edit {
+            start,
+            end,
+            text: "<REDACTED>".to_owned(),
+            ordinal: LineOrdinal(line),
+            label,
+            detectors,
+            node: node.map(StmtIdx),
+            quarantine,
+        };
+        let edits = vec![
+            // A sketch over line 0 and a value inside it, carrying a node.
+            edit(10, 20, 1, RedactLabel::Password, Some(1), false, 0b10),
+            edit(0, 15, 0, RedactLabel::Unknown, None, true, 0b01),
+            // Line 1's own quarantine first, then a folded one with another label.
+            edit(30, 40, 1, RedactLabel::Password, None, true, 0),
+            edit(35, 38, 1, RedactLabel::Unknown, Some(0), true, 0),
+            // A value the sweep also caught, the same bytes: the line is not quarantined.
+            edit(50, 60, 2, RedactLabel::CertKey, None, false, 0),
+            edit(50, 60, 2, RedactLabel::CertKey, None, true, 0),
+            // A quarantine reaching past the value it overlaps: the line is.
+            edit(70, 75, 3, RedactLabel::Password, None, false, 0),
+            edit(72, 80, 3, RedactLabel::Unknown, None, true, 0),
+        ];
+        let (kept, folded) = fold(edits);
+        assert_eq!(
+            kept.iter().map(|e| (e.start, e.end)).collect::<Vec<_>>(),
+            [(0, 20), (30, 40), (50, 60), (70, 80)]
+        );
+        assert_eq!(kept[0].detectors, 0b11);
+        assert_eq!(folded.len(), 4);
+        let node = |line| shape::StmtNode {
+            seg: shape::SegId(0),
+            parent: None,
+            children: Vec::new(),
+            span: ByteSpan { start: 0, end: 0 },
+            line: LineOrdinal(line),
+            terminal: true,
+            redacted: None,
+        };
+        let mut tree = StmtTree {
+            arena: vec![node(1), node(0)],
+            roots: Vec::new(),
+            segs: vec!["S3cretValue".to_owned()],
+        };
+        let mut outcomes: Vec<Outcome> = (0..4)
+            .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+            .collect();
+        mark(&mut tree, &mut outcomes, &kept, &folded);
+        assert_eq!(tree.arena[1].redacted, Some(RedactLabel::Password));
+        assert_eq!(tree.arena[0].redacted, Some(RedactLabel::Unknown));
+        assert!(tree
+            .arena
+            .iter()
+            .all(|n| tree.segs[n.seg.0 as usize] != "S3cretValue"));
+        assert!(matches!(
+            outcomes[0].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+        assert!(matches!(
+            outcomes[1].outcome,
+            LineOutcome::Quarantined {
+                label: RedactLabel::Password,
+                ..
+            }
+        ));
+        assert!(matches!(outcomes[2].outcome, LineOutcome::Unmapped { .. }));
+        assert!(matches!(
+            outcomes[3].outcome,
+            LineOutcome::Quarantined { .. }
+        ));
+    }
 
     #[test]
     fn crypt_prefix_detector() {
@@ -3971,6 +4661,336 @@ mod tests {
             assert!(!looks_like_credential(line), "{line}");
             assert!(!looks_like_credential_bare(line), "{line}");
         }
+    }
+
+    /// Every check a credential must meet: the prose check, the server's bare check, and the
+    /// check the server runs again over gated text (#524's security round, L6).
+    fn refused_everywhere(line: &str) {
+        assert!(looks_like_credential(line), "prose: {line}");
+        assert!(looks_like_credential_bare(line), "bare: {line}");
+        assert!(looks_like_credential_after_gate(line), "after gate: {line}");
+    }
+
+    /// #519: the keyed shapes the final re-check of #517 left. Each value is short, as a person
+    /// sets one (CLAUDE.md rule 2), and each line is one every check must refuse. Sources, read
+    /// 2026-12-20: F5 Declarative Onboarding's authentication examples (`bindPassword`,
+    /// `newPassword`), the AWS CLI's credentials file (`aws_secret_access_key = …`), RFC 3986
+    /// §2.1 (percent-encoding), the HTML Living Standard's named character references, and RFC
+    /// 6749 §4.4 (`client_secret`, `access_token`).
+    #[test]
+    fn keyed_credentials_519_are_caught_by_every_check() {
+        for line in [
+            // camelCase and compound keys
+            r#"{"bindPassword": "pw1x"}"#,
+            r#"{"newPassword":"Np7x","oldPassword":"Op7x"}"#,
+            r#"{"accessToken":"At5x"}"#,
+            r#"{"clientSecret":"Cs8x"}"#,
+            r#"{"APIKey":"Ak9q"}"#,
+            "secret_key=Sk9x",
+            r#"{"private_key": "Pk9x"}"#,
+            "aws_secret_access_key=wJx9",
+            // spaces around `=`
+            "aws_secret_access_key = wJx9",
+            "password = Hunter22",
+            "password = hunter",
+            // percent and HTML encoding
+            "password%3DHunter22",
+            "username%3Dops%26password%3Dhunter",
+            "password&#61;Hunter22",
+            "password&#x3D;Hunter22",
+            "&quot;password&quot;:&quot;Js77&quot;",
+            "&lt;password&gt;Px77&lt;/password&gt;",
+            // JavaScript keys without quotes, XML attributes and elements
+            r#"{password: "Js77"}"#,
+            r#"const cfg = { apiKey: 'Ak9q' };"#,
+            r#"<user name="ops" password="Px77"/>"#,
+            r#"<user name="ops" password = "Px77"/>"#,
+            "<password>Px77</password>",
+            "<ns:Password>px</ns:Password>",
+            "<password><![CDATA[Px77]]></password>",
+            r#"    send "POST /x HTTP/1.1\r\n\r\n<login><password>Px77</password></login>""#,
+            // value rules
+            "password=<Hunter22",
+            r#"{"password":"<Hunter22"}"#,
+            r#"{"password":"null"}"#,
+            r#"{"password":"true"}"#,
+            r#"{"password":"false"}"#,
+        ] {
+            refused_everywhere(line);
+        }
+    }
+
+    /// #524's security round. Medium 1, a regression: reading `%26` as `&` made the value after
+    /// `password=` empty, so the decoded reading is read beside the text, never instead of it.
+    /// Medium 2: Basic credentials however short, on the server too. Medium 5: `+`, a JSON
+    /// string's `\uXXXX`, numeric references, two layers, typographic quotes. 6 and L1, L2: keys
+    /// the secret-word list names, dotted keys, an empty user, `pass=:calvin`, a value that starts
+    /// with `&`. Sources as above, and RFC 7617 §2 (Basic), RFC 7235 §2.1 (`1*SP`), RFC 8259 §7
+    /// (JSON escapes), the WHATWG URL Standard (`+` as a space), all read 2026-12-20.
+    #[test]
+    fn the_524_round_shapes_are_caught_by_every_check() {
+        for line in [
+            // 1
+            "a=1&password=%26Zq93Ap!k7",
+            "?password=%26Zq93Ap!k7",
+            "a=1&token=%26ab12cd34ef",
+            "a=1&apikey=%20abcdef012345",
+            // 2
+            "Authorization: Basic YWRtaW46SHVudGVyMjI=",
+            "Authorization:Basic YTpi",
+            "Basic  YTpi",
+            "the probe sends (Basic YTpi).",
+            r#"X-Auth: Basic b3A6UHc\r\n"#,
+            r#"a \"b\" Basic Zq93Ap1abcdefg Basic YTpi"#,
+            // 5
+            "password+%3D+Hunter22",
+            r#"{\u0022password\u0022:\u0022Js77\u0022}"#,
+            r"password\u003dHunter22",
+            "password%253DHunter22",
+            "user=ops%250Apassword%253DHunter22",
+            "&#60;password&#62;Px77&#60;/password&#62;",
+            "&#x3c;password&#x3e;Px77&#x3c;/password&#x3e;",
+            "&#039;password&#039;: &#039;Js77&#039;",
+            "&amp;quot;password&amp;quot;:&amp;quot;Js77&amp;quot;",
+            "\u{201C}password\u{201D}: \u{201C}Js77\u{201D}",
+            // 6, L1, L2
+            r#"{"db.password": "Dp77"}"#,
+            r#"{"adminPW": "Ap77"}"#,
+            r#"{"rootPw": "Rp77"}"#,
+            r#"{"ldapBindPw": "Lb77"}"#,
+            "bindpw=Bp77",
+            r#"{"otpSeed": "Os77"}"#,
+            "apitoken=At77",
+            r#"{"snmpCommunity": "Pub1ic"}"#,
+            "redis://:Pw77@cache.example.net:6379",
+            "pass=:calvin",
+            r#"{"clientSecret":"&Zq93"}"#,
+            r#"{"password":"$ecret1"}"#,
+            // The second round: R2-3, RFC 7617 §2.1's own UTF-8 example; R2-6, the prose check
+            // reads what the bare one does. Three layers of percent-encoding (`%25253D`) are left
+            // out: two is what a form inside a URL inside a form makes.
+            "Authorization: Basic dGVzdDoxMjPCow==",
+            r"password\x3dHunter22",
+            "password%u003dHunter22",
+            "password&#61Hunter22",
+            "&ltpassword&gtPx77&lt/password&gt",
+            // #524's third round: a `$` that only starts a value (R3-3), any number of leading
+            // zeros, and Basic in Latin-1, which RFC 7617 §2 leaves open.
+            "SMTP_PASS=$Zq93Apk7x",
+            "apikey=$Zq93Apk7x",
+            "db_pass=${Zq93Apk7x}",
+            r#"{"passphrase":"${Zq93Apk7x}"}"#,
+            r#"{"password":"$(echo Zq93Apk7x)"}"#,
+            r#"{"password":"$(cat /run/pw)"}"#,
+            "PGPASSWORD=$(printf Zq93Apk7x) psql",
+            // #524's fourth round: only `$(cat PATH)` and `$(< PATH)` (R4-5), and only a name that
+            // names a credential (R4-6).
+            "PGPASSWORD=$(sshpass -p Zq93Ap ssh h) psql",
+            "PGPASSWORD=$(/bin/echo Zq93Ap) psql",
+            "PGPASSWORD=$(command echo Zq93Ap) psql",
+            "PGPASSWORD=$(cat <<< Zq93Ap) psql",
+            "PGPASSWORD=$(vault kv get -field=pw secret/pg) psql",
+            "DB_PASS=$HUNTER_TWO_2024",
+            "apikey=$SUPERADMIN",
+            "apikey=${SUPERADMIN}",
+            "PGPASSWORD=$PG_PASSx7 psql",
+            "password&#0000061Hunter22",
+            "password&#x000003dHunter22",
+            "Authorization: Basic dGVzdDoxMjOj",
+        ] {
+            refused_everywhere(line);
+        }
+        // R2-FP: a shell expansion is where a value comes from, not the value (as before #519).
+        for line in [
+            "PGPASSWORD=$(cat /run/secrets/pg) pg_dump -h db fathom",
+            r#"export PGPASSWORD="${PG_PASS}""#,
+            "PGPASSWORD=$PG_PASS psql -h db",
+            "PGPASSWORD=${PG_PASS}; psql",
+            "PGPASSWORD=$(< /run/secrets/pg) psql",
+        ] {
+            assert!(!looks_like_credential(line), "prose: {line}");
+            assert!(!looks_like_credential_bare(line), "bare: {line}");
+        }
+    }
+
+    /// #519's widening and #524's leave the shapes that carry no credential: a key that only
+    /// mentions one, JSON's bare `null`/`true`/`false` and a flag's `true`, the gate's own
+    /// markers in every new form, a placeholder in a sentence, an empty or self-closing element,
+    /// a key alone that only a qualifier makes a credential's, and code.
+    #[test]
+    fn keyed_shapes_519_that_carry_no_credential_are_left() {
+        for line in [
+            r#"{"tokenType": "bearer", "passwordPolicy": "strict"}"#,
+            r#"{"password": null}"#,
+            r#"{"password": true}"#,
+            "save_password=true remember_token=false",
+            r#"{"password":""}"#,
+            "password= is set below",
+            "password=<REDACTED:password>",
+            "<password><REDACTED:password></password>",
+            "<password><![CDATA[<REDACTED:password>]]></password>",
+            "password = <REDACTED:password>",
+            r#"{password: <REDACTED:password>}"#,
+            r#"{password: "<REDACTED:password>"}"#,
+            "set the password to <your password here> then commit",
+            "set system login password <password> then commit",
+            "<password/>",
+            "<password></password>",
+            "<password>   </password>",
+            r#"{"key": "name", "md5": "d41d8cd9"}"#,
+            "api_key_id=5 expires_in=3600",
+            r#"let t = token::parse("x");"#,
+            r#"pin: Pin::At { x, y }"#,
+            r#"{"pass": 12, "fail": 0}"#,
+            "pass=0 fail=0 skip=2",
+        ] {
+            assert!(!keyed_credential(line), "{line}");
+        }
+        for line in [
+            "Basic auth only",
+            "Basic connectivity to core",
+            "C++ and C# are both taught",
+        ] {
+            assert!(!looks_like_credential(line), "prose: {line}");
+            assert!(!looks_like_credential_bare(line), "bare: {line}");
+        }
+        // #524's fourth round, R4-4: a word that decodes to an empty user-id (`:` first) or a
+        // user-id outside printable ASCII is not Basic credentials.
+        for word in ["Options", "Only", "Og==", "gDpi"] {
+            assert!(!basic_pair(word), "{word}");
+        }
+        for word in ["YTpi", "dGVzdDoxMjPCow==", "dGVzdDoxMjOj"] {
+            assert!(basic_pair(word), "{word}");
+        }
+    }
+
+    /// The final check of #524: `$( ` repeated made R4-5's search for the `)` read to the end of
+    /// the line at every key, so 4 MiB took 85 s in the after-gate check. Each check must cost
+    /// the line's length: four times the line may take at most eight times as long (a square
+    /// would take sixteen). A ratio, not a bound in seconds, because the after-gate check reads a
+    /// line in several forms and is slower per byte than a fixed bound allows on a busy runner.
+    /// The keyed rule is also timed alone at 512 KB and 2 MiB, since the regression only shows
+    /// at those sizes. Run from [`a_long_line_without_spaces_is_read_in_linear_time_by_both_checks`],
+    /// after its own timings, not as a test of its own: run beside them, its seconds of work
+    /// slowed theirs past their bound on CI.
+    fn a_line_of_shell_openers_costs_its_length_in_every_check() {
+        let once = |check: fn(&str) -> bool, text: &str| {
+            let started = std::time::Instant::now();
+            let _ = check(text);
+            started.elapsed()
+        };
+        // Read again, up to three times, keeping the fastest of each, only while the bound fails:
+        // on a machine running other tests, load that arrives during one run slowed it alone
+        // (the 2 MiB run once took 8.2 times the 512 KB one in the parallel suite, and 4.0 times
+        // alone), and the fastest run is the check's own cost. A square fails every time.
+        let time = |check: fn(&str) -> bool, short: &str, long: &str| {
+            let (mut a, mut b) = (once(check, short), once(check, long));
+            for _ in 1..3 {
+                if b < a * 8 {
+                    break;
+                }
+                a = a.min(once(check, short));
+                b = b.min(once(check, long));
+            }
+            (a, b)
+        };
+        let short = "PGPASSWORD=$( ".repeat(40_000 / 14);
+        let long = "PGPASSWORD=$( ".repeat(160_000 / 14);
+        for (name, check) in [
+            ("prose", looks_like_credential as fn(&str) -> bool),
+            ("bare", looks_like_credential_bare),
+            ("after_gate", looks_like_credential_after_gate),
+        ] {
+            let (a, b) = time(check, &short, &long);
+            assert!(
+                b < a * 8,
+                "{name}: 40 KB took {a:?} and 160 KB took {b:?}, more than linear"
+            );
+        }
+        // The keyed rule alone, where the search was, at the sizes where a search that a fast
+        // byte scan runs shows its square: 512 KB and 2 MiB.
+        let short = "PGPASSWORD=$( ".repeat(512 * 1024 / 14);
+        let long = "PGPASSWORD=$( ".repeat(2 * 1024 * 1024 / 14);
+        let (a, b) = time(keyed_credential, &short, &long);
+        assert!(
+            b < a * 8,
+            "keyed: 512 KB took {a:?} and 2 MiB took {b:?}, more than linear"
+        );
+    }
+
+    /// #519 and #524: a long line with no spaces, made of one short unit, cost the older rules
+    /// beside [`keyed_credential`] about a second unoptimised (`"token":` 20,000 times), and
+    /// [`url_password`] the square of its length (`://` repeated: 32 s on 2 MB). Each check must
+    /// cost a line's length: eight times the line (320 KB against 40 KB) may take at most sixteen
+    /// times as long, where a square takes sixty-four, with a tenth of a second for a busy
+    /// runner's noise. A ratio, not a bound in seconds: a bound of one second at 160 KB failed
+    /// three times on CI's shared runners, for lines read here in a third of that (#524's final
+    /// check), while it still tells the square from linear only by the margin a runner's load
+    /// leaves. A bound of ten seconds stays, for a rule that turns slow without turning square.
+    #[test]
+    fn a_long_line_without_spaces_is_read_in_linear_time_by_both_checks() {
+        let units = [
+            "\"token\":",
+            "apikey=<",
+            "password=x&",
+            "<password>",
+            "%3D",
+            "&#61;",
+            "\\x",
+            "a::",
+            "%2525",
+            "&amp;",
+            "+",
+            "\\u0026",
+            "basic ",
+            "://",
+            "a://",
+            "x@",
+            "://x",
+        ];
+        let line =
+            |unit: &str, len: usize, tail: &str| format!("{}{tail}", unit.repeat(len / unit.len()));
+        let mut lines: Vec<(&str, &str)> = units.iter().map(|u| (*u, "")).collect();
+        lines.push(("://", "a@b"));
+        lines.push(("a://", "@b"));
+        let once = |check: fn(&str) -> bool, text: &str| {
+            let started = std::time::Instant::now();
+            let _ = check(text);
+            started.elapsed()
+        };
+        // Read again, up to three times, keeping the fastest of each, only while the bound fails:
+        // in the parallel suite, load that arrived during one 320 KB run slowed it alone (`x@`:
+        // 38 ms against 728 ms), and the fastest run is the check's own cost. A square fails
+        // every time.
+        let linear = |a: std::time::Duration, b: std::time::Duration| {
+            b < a * 16 + std::time::Duration::from_millis(100)
+                && b < std::time::Duration::from_secs(10)
+        };
+        let time = |check: fn(&str) -> bool, short: &str, long: &str| {
+            let (mut a, mut b) = (once(check, short), once(check, long));
+            for _ in 1..3 {
+                if linear(a, b) {
+                    break;
+                }
+                a = a.min(once(check, short));
+                b = b.min(once(check, long));
+            }
+            (a, b)
+        };
+        for (unit, tail) in lines {
+            let (short, long) = (line(unit, 40_000, tail), line(unit, 320_000, tail));
+            for (name, check) in [
+                ("prose", looks_like_credential as fn(&str) -> bool),
+                ("bare", looks_like_credential_bare),
+            ] {
+                let (a, b) = time(check, &short, &long);
+                assert!(
+                    linear(a, b),
+                    "{name}: `{unit}{tail}` over 40 KB took {a:?} and over 320 KB {b:?}"
+                );
+            }
+        }
+        a_line_of_shell_openers_costs_its_length_in_every_check();
     }
 
     /// The final re-check of #517: an escaped line break glued to the key once its backslashes

@@ -6,6 +6,7 @@ import { addNote, notesOf as notesOfDoc, removeNote, type NoteHow } from '../../
 import { fieldForOwner, fieldsOf as fieldsOfDoc, setFieldValue, type FieldType } from '../../document/fields';
 import { useFieldDefinitions } from './useFieldDefinitions';
 import { asString, fieldValue, findNode, isNodeOfKind, type Document } from '../../document/model';
+import { oldFieldText } from '../ai/oldFieldText';
 import { WorkPlaceContext, type WorkPlace } from '../work/WorkFields';
 import { WorkPage } from '../work/WorkPage';
 import type { WorkAnswer } from '../../api/work';
@@ -1271,6 +1272,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         state={aiIdeas}
         canDraw={session.canDraw}
         nameOf={(id) => (findNode(doc, id) ? planNameOf(doc, buildCanon(doc), id) : null)}
+        oldValueOf={(element, field) => oldFieldText(doc, element, field)}
         onShow={(id) => {
           if (phone) setAiIdeasOpen(false);
           showIssue(id);

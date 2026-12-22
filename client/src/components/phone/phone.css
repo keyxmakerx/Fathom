@@ -147,7 +147,9 @@
 .phone-scan {
   position: fixed;
   inset: 0;
-  z-index: var(--z-modal);
+  /* Over the canvas's tool row (--z-modal + 2, `shell.css`), which lay across the top of the AI ideas sheet and
+     covered its first line. */
+  z-index: calc(var(--z-modal) + 3);
   display: flex;
   flex-direction: column;
   gap: var(--s3);

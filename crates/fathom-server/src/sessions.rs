@@ -297,6 +297,36 @@ pub const SETUP_STATE_MAX_PER_SOURCE: i32 = 600;
 /// trying many tokens, or many links, the setup-state way.
 pub const VIEW_LINK_OPENS_MAX_PER_SOURCE: i32 = 600;
 
+/// How many AI apps one source may register in a [`SignInLimits::window`] (`POST
+/// /oauth/register`). A person connecting an app registers it once. `oauth::register` keeps at most
+/// `oauth::MAX_UNUSED_REGISTRATIONS` nobody has signed in with, each for an hour, so one source
+/// going as fast as this allows cannot fill them and shut everybody else out.
+pub const APP_REGISTRATIONS_MAX_PER_SOURCE: i32 = 30;
+
+/// The per-source budget for `POST /oauth/register`, and nothing else of a [`SessionStore`]: the AI
+/// router is never given the store itself, so nothing on it can verify a session (ADR-0072).
+#[derive(Clone)]
+pub struct AppRegistrationBudget(Arc<SessionStore>);
+
+impl AppRegistrationBudget {
+    pub fn new(sessions: Arc<SessionStore>) -> Self {
+        Self(sessions)
+    }
+
+    /// Charge one registration to `source`, an IPv6 one to its `/64`, which is one person's to
+    /// pick addresses from.
+    pub async fn charge(&self, source: &str) -> Result<(), SessionError> {
+        let class = crate::client_address::address_class(source);
+        self.0
+            .check_page_budget(
+                "app-registration",
+                APP_REGISTRATIONS_MAX_PER_SOURCE,
+                class.as_deref().unwrap_or(source),
+            )
+            .await
+    }
+}
+
 /// §13 item 7's shape, which the design does not specify. See
 /// `migrations/0013_sessions.sql` §D for the argument and
 /// `migrations/0014_session_hardening.sql` §0 for the correction to it; this

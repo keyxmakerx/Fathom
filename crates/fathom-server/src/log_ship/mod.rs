@@ -141,6 +141,14 @@ impl Level {
             _ => None,
         }
     }
+    /// The one of the two that sends less.
+    fn lower(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Kinds, _) | (_, Self::Kinds) => Self::Kinds,
+            (Self::Names, _) | (_, Self::Names) => Self::Names,
+            (Self::Values, Self::Values) => Self::Values,
+        }
+    }
 }
 
 /// One organisation's settings, as stored.
@@ -207,6 +215,59 @@ pub async fn load(
         )
         .await?;
     row.as_ref().map(settings_from_row).transpose()
+}
+
+/// The longest a log server shipping no longer goes to is still sent what waited for it. The
+/// operator's `max_age` applies too when it is shorter.
+pub const LEAVING_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A log server shipping no longer goes to, and the entries still meant for it: those with a
+/// `spool_seq` above `after` and up to `last_seq`.
+pub(crate) struct Leaving {
+    pub after: i64,
+    pub last_seq: i64,
+    pub settings: Settings,
+}
+
+/// The organisation's [`Leaving`] log servers, the one tried longest ago first. The boundaries are
+/// `log_ship_leaving`'s (migration 0308).
+pub(crate) async fn leaving(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<Vec<Leaving>, InviteError> {
+    let rows = tx
+        .query(
+            "SELECT true, transport, host, port, path, level, pin_sha256, credential_id, set_by, \
+                    0::bigint, NULL::bigint, NULL::bigint, NULL::text, 0::bigint, last_seq, \
+                    COALESCE(lag(last_seq) OVER (ORDER BY last_seq), 0) \
+               FROM log_ship_leaving WHERE organisation_id = $1 \
+              ORDER BY last_try_at NULLS FIRST, last_seq",
+            &[&organisation],
+        )
+        .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(Leaving {
+                after: r.get(15),
+                last_seq: r.get(14),
+                settings: settings_from_row(r)?,
+            })
+        })
+        .collect()
+}
+
+/// The last `spool_seq` meant for a log server shipping has left, 0 when there is none.
+pub(crate) async fn last_leaving_seq(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<i64, tokio_postgres::Error> {
+    Ok(tx
+        .query_one(
+            "SELECT COALESCE(max(last_seq), 0) FROM log_ship_leaving WHERE organisation_id = $1",
+            &[&organisation],
+        )
+        .await?
+        .get(0))
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +445,7 @@ async fn insert(
     ring: &KeyRing,
     organisation: &str,
     body: &Json,
-) -> Result<(), InviteError> {
+) -> Result<i64, InviteError> {
     let seq: i64 = tx
         .query_one("SELECT nextval('log_ship_spool_spool_seq_seq')", &[])
         .await?
@@ -398,7 +459,7 @@ async fn insert(
         &[&seq, &organisation, &ct, &nonce.to_vec()],
     )
     .await?;
-    Ok(())
+    Ok(seq)
 }
 
 async fn display_name(
@@ -478,7 +539,7 @@ pub(crate) async fn spool_design_entry(
         },
         level,
     );
-    insert(tx, ring, &organisation, &body).await
+    insert(tx, ring, &organisation, &body).await.map(|_| ())
 }
 
 /// Queue an organisation-chain entry for shipping, when the organisation ships: its type and
@@ -513,6 +574,7 @@ pub async fn spool_org_entry(
     );
     insert(tx, ring, organisation, &body)
         .await
+        .map(|_| ())
         .map_err(|e| match e {
             InviteError::Db(d) => chains::ChainStoreError::Db(d),
             InviteError::Chain(c) => c,
@@ -623,8 +685,40 @@ pub async fn check_look(
     Ok(())
 }
 
-/// A Steward saves the settings. Answers `{"changed", "changed_seq"}`. Turning shipping on,
-/// off or pointing it elsewhere is a `log_shipping_set` entry. Turning it off clears what waits.
+/// Queue the `log_shipping_set` entry for one log server, with what it means for that server in
+/// `shipping`: `on`, `changed`, `off` or `moved`. Answers its `spool_seq`.
+async fn spool_set(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    actor: &str,
+    level: Level,
+    shipping: &str,
+) -> Result<i64, InviteError> {
+    let name = display_name(tx, actor).await?;
+    let mut body = entry_body(
+        &EntryFacts {
+            organisation,
+            chain: "org",
+            kind: EntryType::LogShippingSet.as_str(),
+            account: actor,
+            account_name: name.as_deref(),
+            design: None,
+            version: None,
+            change: None,
+        },
+        level,
+    );
+    if let Json::Obj(m) = &mut body {
+        m.insert("shipping".to_string(), Json::Str(shipping.to_string()));
+    }
+    insert(tx, ring, organisation, &body).await
+}
+
+/// A Steward saves the settings. Answers `{"changed", "changed_seq", "dropped"}`. Turning shipping
+/// on, off or pointing it elsewhere is a `log_shipping_set` entry. Turned off or pointed at another
+/// host, the log server that is left is still sent what waited for it, ending with that entry, for
+/// at most [`LEAVING_FOR`].
 pub async fn set(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -636,6 +730,12 @@ pub async fn set(
     let organisation = auth.ctx.tenant().to_string();
     check_request(&req, config, &organisation).map_err(InviteError::NotOpen)?;
     let actor = auth.ctx.actor().to_string();
+    // Held to the end, so two Stewards saving at once are taken one after the other.
+    tx.execute(
+        "SELECT 1 FROM organisation_log_shipping WHERE organisation_id = $1 FOR UPDATE",
+        &[&organisation],
+    )
+    .await?;
     let before = load(tx, &organisation).await?;
 
     // The HTTPS token is never copied out of the vault (director's check, finding 3): the worker
@@ -673,21 +773,6 @@ pub async fn set(
         answer.insert("changed_seq".to_string(), Json::Null);
         return Ok(Json::Obj(answer));
     }
-    // What waits was meant for one log server. Pointed at another host, it is not sent there, and
-    // what is dropped is counted and said (attack round, finding 8; director's check, finding 1).
-    // A renewed certificate, another port, path or transport on the same host, or another level,
-    // keeps it: the level is applied again at send ([`narrow`]).
-    let moved = before.as_ref().is_some_and(|b| b.host != req.host);
-    let mut dropped: u64 = 0;
-    if moved {
-        dropped = tx
-            .execute(
-                "DELETE FROM log_ship_spool WHERE organisation_id = $1",
-                &[&organisation],
-            )
-            .await?;
-    }
-
     let meta = Json::Obj(BTreeMap::from([
         ("actor".to_string(), Json::Str(actor.clone())),
         (
@@ -718,72 +803,72 @@ pub async fn set(
             req.credential.clone().map_or(Json::Null, Json::Str),
         ),
     ]));
-    let write_row = async {
-        let pin = req.pin.map(|p| p.to_vec());
-        let port = i32::from(req.port);
-        let transport = req.transport.as_str();
-        let level = req.level.as_str();
-        tx.execute(
-            "INSERT INTO organisation_log_shipping \
-                 (organisation_id, shipping_on, transport, host, port, path, level, pin_sha256, \
-                  credential_id, set_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             ON CONFLICT (organisation_id) DO UPDATE SET \
-                 shipping_on = EXCLUDED.shipping_on, transport = EXCLUDED.transport, \
-                 host = EXCLUDED.host, port = EXCLUDED.port, path = EXCLUDED.path, \
-                 level = EXCLUDED.level, pin_sha256 = EXCLUDED.pin_sha256, \
-                 credential_id = EXCLUDED.credential_id, \
-                 set_by = EXCLUDED.set_by, set_at = now(), last_error = NULL",
-            &[
-                &organisation,
-                &req.on,
-                &transport,
-                &req.host,
-                &port,
-                &req.path,
-                &level,
-                &pin,
-                &req.credential,
-                &actor,
-            ],
-        )
-        .await
-    };
-    // The entry is filed while shipping is on, so turning it on and turning it off both reach the
-    // log server: on, the row is written first; off, the entry is filed first.
-    let appended = if req.on {
-        write_row.await?;
-        chains::append_org(
-            tx,
-            auth.ring,
-            auth.ctx,
-            auth.tenant_key,
-            EntryType::LogShippingSet,
-            &meta.to_canonical_bytes(),
-        )
-        .await?
-    } else {
-        let a = chains::append_org(
-            tx,
-            auth.ring,
-            auth.ctx,
-            auth.tenant_key,
-            EntryType::LogShippingSet,
-            &meta.to_canonical_bytes(),
-        )
-        .await?;
-        write_row.await?;
-        a
-    };
-    if !req.on {
-        // Nothing waits for a log server nobody sends to: a later turn-on would send it out of its
-        // time. Counted and said, as a move to another host is.
-        dropped += tx
-            .execute(
-                "DELETE FROM log_ship_spool WHERE organisation_id = $1",
-                &[&organisation],
-            )
-            .await?;
+    let appended = chains::append_org_unshipped(
+        tx,
+        auth.ring,
+        auth.ctx,
+        auth.tenant_key,
+        EntryType::LogShippingSet,
+        &meta.to_canonical_bytes(),
+    )
+    .await?;
+
+    // What waits was meant for one log server and is never sent to another. The one shipping
+    // leaves is still sent it, ending with the entry that says which way shipping went: a log that
+    // only went quiet would say nothing (security audit of 21 Dec 2026, finding 5). A renewed
+    // certificate, another port, path or transport on the same host, or another level, keeps what
+    // waits for the settings now saved: the level is applied again at send ([`narrow`]).
+    let mut dropped: u64 = 0;
+    match before.as_ref().filter(|b| b.on) {
+        Some(b) if !req.on || b.host != req.host => {
+            let level = b.level.lower(req.level);
+            let way = if req.on { "moved" } else { "off" };
+            let last_seq = spool_set(tx, auth.ring, &organisation, &actor, level, way).await?;
+            leave(tx, config, &organisation, b, level, last_seq).await?;
+        }
+        Some(_) => {}
+        // Shipping was off: anything queued since by an act that had read it as on has no log
+        // server, and a later turn-on would send it out of its time.
+        None => {
+            let last = last_leaving_seq(tx, &organisation).await?;
+            dropped = tx
+                .execute(
+                    "DELETE FROM log_ship_spool WHERE organisation_id = $1 AND spool_seq > $2",
+                    &[&organisation, &last],
+                )
+                .await?;
+        }
+    }
+    let pin = req.pin.map(|p| p.to_vec());
+    tx.execute(
+        "INSERT INTO organisation_log_shipping \
+             (organisation_id, shipping_on, transport, host, port, path, level, pin_sha256, \
+              credential_id, set_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         ON CONFLICT (organisation_id) DO UPDATE SET \
+             shipping_on = EXCLUDED.shipping_on, transport = EXCLUDED.transport, \
+             host = EXCLUDED.host, port = EXCLUDED.port, path = EXCLUDED.path, \
+             level = EXCLUDED.level, pin_sha256 = EXCLUDED.pin_sha256, \
+             credential_id = EXCLUDED.credential_id, \
+             set_by = EXCLUDED.set_by, set_at = now(), last_error = NULL",
+        &[
+            &organisation,
+            &req.on,
+            &req.transport.as_str(),
+            &req.host,
+            &i32::from(req.port),
+            &req.path,
+            &req.level.as_str(),
+            &pin,
+            &req.credential,
+            &actor,
+        ],
+    )
+    .await?;
+    if req.on {
+        let stays = before.as_ref().is_some_and(|b| b.on && b.host == req.host);
+        let word = if stays { "changed" } else { "on" };
+        spool_set(tx, auth.ring, &organisation, &actor, req.level, word).await?;
     }
     if dropped > 0 {
         tx.execute(
@@ -796,6 +881,42 @@ pub async fn set(
     answer.insert("changed".to_string(), Json::Bool(true));
     answer.insert("changed_seq".to_string(), Json::Int(appended.seq));
     Ok(Json::Obj(answer))
+}
+
+/// Keep the settings shipping is leaving, for the entries up to `last_seq`.
+async fn leave(
+    tx: &Transaction<'_>,
+    config: &LogShipConfig,
+    organisation: &str,
+    left: &Settings,
+    level: Level,
+    last_seq: i64,
+) -> Result<(), InviteError> {
+    let pin = left
+        .pin
+        .ok_or(InviteError::Unverifiable("log shipping settings"))?;
+    let secs = LEAVING_FOR.min(config.max_age).as_secs() as f64;
+    tx.execute(
+        "INSERT INTO log_ship_leaving \
+             (last_seq, organisation_id, transport, host, port, path, level, pin_sha256, \
+              credential_id, set_by, until_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(secs => $11))",
+        &[
+            &last_seq,
+            &organisation,
+            &left.transport.as_str(),
+            &left.host,
+            &i32::from(left.port),
+            &left.path,
+            &level.as_str(),
+            &pin.to_vec(),
+            &left.credential,
+            &left.set_by,
+            &secs,
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 /// What a Steward's Test sends, read in one transaction so the network round holds none.

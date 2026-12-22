@@ -88,7 +88,7 @@ over this lock in `scripts/gate-reader.sh` and CI's `reader` job.
 | `crypto-primes` | `0.7.2` | Apache-2.0 OR MIT | transitive | no | no | Sun, 28 Jun 2026 16:07:19 GMT | https://github.com/entropyxyz/crypto-primes |
 | `ctr` | `0.10.1` | MIT OR Apache-2.0 | transitive | no | no | Sun, 28 Jun 2026 16:31:34 GMT | https://github.com/RustCrypto/block-modes |
 | `ctutils` | `0.4.6` | Apache-2.0 OR MIT | transitive | no | no | Sun, 25 Oct 2026 23:01:16 GMT | https://github.com/RustCrypto/utils |
-| `curve25519-dalek` | `5.0.0` | BSD-3-Clause | transitive | yes | no | Mon, 06 Jul 2026 16:22:49 GMT | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek |
+| `curve25519-dalek` | `5.1.0` | BSD-3-Clause | transitive | yes | no | Sun, 29 Nov 2026 06:38:12 GMT | https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek |
 | `curve25519-dalek-derive` | `0.1.1` | MIT/Apache-2.0 | transitive | no | yes | Sun, 28 Jun 2026 14:59:29 GMT | https://github.com/dalek-cryptography/curve25519-dalek |
 | `data-encoding` | `2.11.1` | MIT | transitive | no | no | Mon, 03 Aug 2026 10:39:54 GMT | https://github.com/ia0/data-encoding |
 | `delegate` | `0.13.5` | MIT OR Apache-2.0 | transitive | no | yes | Sun, 28 Jun 2026 16:02:52 GMT | https://github.com/kobzol/rust-delegate |
