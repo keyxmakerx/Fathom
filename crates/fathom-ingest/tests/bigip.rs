@@ -1868,3 +1868,56 @@ fn a_long_name_and_many_route_domain_addresses_read_quickly() {
     assert!(!out.capture.text().contains(&name[..300]));
     assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
 }
+
+/// #540's check: every line under a block is read with the block's whole path, so a long name cost
+/// its length again on each line (a 100,000-character trunk name over 150 KB of lines took 165 s
+/// and 2.47 GB). A block whose path holds a word over 255 bytes is read whole and destroyed;
+/// nothing under it could be kept. The check's four shapes, each at its size.
+#[test]
+fn a_long_named_block_over_many_lines_reads_quickly() {
+    let name = "a".repeat(100_000);
+    let lines = |each: &str| each.repeat(150_000 / each.len());
+    let shapes = [
+        format!("net trunk {name} {{\n{}}}\n", lines("    a\n")),
+        format!("ltm pool {name} {{\n{}}}\n", lines("    a\n")),
+        format!("{name} {{\n{}}}\n", lines("    a { b }\n")),
+        format!(
+            "net trunk {name} {{\n    x {{ {}}}\n}}\n",
+            "a ".repeat(75_000)
+        ),
+    ];
+    for paste in &shapes {
+        let started = std::time::Instant::now();
+        let out = read(paste);
+        let took = started.elapsed();
+        assert!(!out.capture.text().contains(&name[..300]));
+        assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    }
+    // A trunk named in 255 bytes is read as before, and a VLAN keeps it as a member. (A name of
+    // one letter repeated reads as a credential's shape and is destroyed whatever its length.)
+    let short: String = "core-uplink-".repeat(22).chars().take(255).collect();
+    let out = read(&format!("net trunk {short} {{\n    interfaces {{\n        1.1\n    }}\n}}\nnet vlan /Common/v {{\n    interfaces {{\n        {short} {{ }}\n    }}\n    tag 20\n}}\n"));
+    let text = out.capture.text();
+    assert!(text.contains("tag 20"), "{text}");
+    assert!(
+        text.contains(&format!("{short} {{ }}")),
+        "the trunk is a member: {text}"
+    );
+}
+
+/// #540's check: the line cap does not bound words, and a list on one line gives a statement per
+/// word. Past a million words, nothing more is read and each line is destroyed before its words
+/// are split.
+#[test]
+fn past_a_million_words_nothing_more_is_read() {
+    let mut paste = String::from("net vlan /Common/v1 {\n    tag 10\n}\n");
+    paste += &"a ".repeat(1_000_001);
+    paste += "\nnet vlan /Common/v2 {\n    tag 20\n}\n";
+    let started = std::time::Instant::now();
+    let out = read(&paste);
+    let took = started.elapsed();
+    let text = out.capture.text();
+    assert!(text.contains("tag 10"), "the paste before the cap reads");
+    assert!(!text.contains("tag 20"), "nothing after it does");
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+}

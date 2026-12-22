@@ -775,6 +775,24 @@ const MAX_BLOCK_DEPTH: usize = 32;
 /// limit on an object name was not established; 255 bytes is the cap the check asked for.
 const MAX_NAME: usize = 255;
 
+/// The most bytes of names a block's path may carry (#540's check). Every line under a block is
+/// read with the block's whole path, so a long name, or many nested ones, cost their length again
+/// on each line: a 100,000-character trunk name over 150 KB of lines took 165 s and 2.47 GB. A
+/// path past this is never kept (no word over [`MAX_NAME`] is), so its block is read whole and
+/// destroyed. Real paths are a few names deep: 32 levels of the longest name would be 8 KB.
+const MAX_PATH_BYTES: usize = 2 * 1024;
+
+/// The most words, and statements, a paste is read for (#540's check). A list on one line
+/// (`x { a a a … }`) gives a statement per word, and the line cap does not bound words: 32 MB of
+/// one-word list items is 16 million statements, at about 3 µs a word and 20 µs a statement (the
+/// credential checks) in a release build. tmsh's multi-line form gives about one statement a
+/// line and a few words, so only a paste near the line cap full of one-line lists reaches either.
+/// Past either, nothing more is read, and every line is destroyed whole before its words are even
+/// split (fail closed). The worst case left is about 10 s in a release build, against about 6 s
+/// for a real-shaped paste of 240,000 lines.
+const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
+const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
+
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
 fn interface_shaped(name: &str) -> bool {
@@ -1345,6 +1363,8 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let mut margin = 0usize;
     // Every word that names a credential here, for a wrap that splits one (#524's seventh round).
     let keys = credential_keys(dict);
+    // Words seen so far, for [`MAX_WORDS`].
+    let mut words_seen = 0usize;
 
     for line in &lines {
         let span = line
@@ -1356,6 +1376,23 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             may_continue = false;
             long_line = None;
             outcomes.push(Outcome::new(LineOutcome::Blank));
+            continue;
+        }
+        // A line gives at most a statement a word.
+        let n = frame::slice(&capture, span)
+            .split_ascii_whitespace()
+            .count();
+        words_seen = words_seen.saturating_add(n);
+        if words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS {
+            if sweep {
+                noise.push(UnshapedLine {
+                    line: line.ordinal,
+                    span,
+                    tokens: vec![bare(span)],
+                });
+            }
+            out.destroy(&capture, span, line.ordinal);
+            outcomes.push(Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }));
             continue;
         }
         // The line's words, from the state the line before left (#524's seventh round): a line
@@ -1716,7 +1753,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 // each level carries its whole path, so a paste nested 16,000 deep cost the
                 // square of its depth, 31 s in a release build (#525, L5).
                 let deep = blocks.len() >= MAX_BLOCK_DEPTH;
-                let secret = secret || deep;
+                // Nor is a block whose path holds a word over MAX_NAME or runs past
+                // MAX_PATH_BYTES (#540's check): nothing under it could be kept.
+                let bytes = |p: &[Seg]| p.iter().map(|(t, _)| t.len()).sum::<usize>();
+                let long = segs.iter().any(|(t, _)| t.len() > MAX_NAME)
+                    || bytes(&ctx).saturating_add(bytes(&segs)) > MAX_PATH_BYTES;
+                let secret = secret || deep || long;
                 if secret || script {
                     // A block read whole: what is left of this line counts toward its depth.
                     let mut path = ctx.clone();

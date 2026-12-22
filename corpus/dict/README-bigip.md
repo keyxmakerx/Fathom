@@ -109,6 +109,15 @@ What the reader loses by this, against the seventh round:
 - **Comments and prompt lines**, always.
 - **Everything after a state the scan cannot be certain of**, to the end of the paste (before: to
   the end of the object). A quote that never closes loses the rest of the paste.
+- **A block whose path is too long to keep** (#540's check, 2026-12-22): a word over 255 bytes in
+  its path, or more than 2 KB of names, and the block is read whole and destroyed, since nothing
+  under it could be kept. Every line under a block is read with the block's whole path, so a
+  100,000-character name over 150 KB of lines had cost 165 s.
+- **Everything past a million words or 250,000 statements** (#540's check): the line cap does not
+  bound a list on one line (`x { a a a … }`), which gives a statement per word. Past either,
+  nothing more is read. tmsh's multi-line form gives about one statement a line, so only a paste
+  near the 250,000-line cap that is full of one-line lists reaches it. The worst case left is
+  about 10 s in a release build, against about 6 s for a real-shaped paste of 240,000 lines.
 
 The gate change shared by every platform: overlapping edits now fold into one, where before the
 second was dropped and the bytes past the first one's end stayed in clear. A folded edit still

@@ -436,18 +436,11 @@ entries:
     versions: "*"
     reviewed_by: <named human>
 
-  # `destination 203.0.113.10%2:443`, a virtual server in a route domain (#445): not read yet,
-  # because a VirtualServer cannot say which table it is in, and its address read alone could
-  # meet another table's. This entry is here so the `%` never reaches the port's capture: the
-  # name binds and the line stays on the residue list.
-  - id: bigip/virtual.destination-route-domain
-    path: [ltm, virtual, "$v", destination, "$a", "%"]
-    partial: true
-    binds:
-      nodes:
-        - { as: n0, kind: VirtualServer, key: "$v", fields: [ { field: name, from: "$v", scalar: Identifier } ] }
-    versions: "*"
-    reviewed_by: <named human>
+  # `destination 203.0.113.10%2:443`, a virtual server in a route domain (#445), is not read: a
+  # VirtualServer cannot say which table it is in, and its address read alone could meet another
+  # table's. No entry reads the `%` form, so the line is destroyed and listed in the residue; the
+  # server's name and its other lines still read. (An entry for it was removed in #540: it bound the name only, and the
+  # allowlist never kept it, since a `%` statement is kept only with the id it names.)
 
   # `destination 203.0.113.10:any`: every port, which VirtualServer.port says by its absence.
   - id: bigip/virtual.destination-any-port
