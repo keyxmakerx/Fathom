@@ -4090,6 +4090,203 @@ async fn doc_files_are_checked_by_content_sealed_served_as_downloads_and_survive
     assert_eq!(stale, 0, "every file was re-sealed under the new epoch");
 }
 
+/// A real photo from an Apple iPhone 5 with a GPS position (`tests/photos/SOURCE.md`).
+const PHONE_PHOTO: &[u8] = include_bytes!("photos/apple-iphone-5-gps.jpg");
+
+fn png_with(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    // Pillow's one-pixel PNG, with one extra chunk before the picture.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    let chunk = |kind: &[u8; 4], data: &[u8]| {
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        let mut c = (data.len() as u32).to_be_bytes().to_vec();
+        c.extend_from_slice(&body);
+        c.extend_from_slice(&crc32(&body).to_be_bytes());
+        c
+    };
+    let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    p.extend(chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]));
+    p.extend(chunk(kind, data));
+    p.extend(chunk(
+        b"IDAT",
+        &[0x78, 1, 1, 2, 0, 0xfd, 0xff, 0, 0, 0, 2, 0, 1],
+    ));
+    p.extend(chunk(b"IEND", b""));
+    p
+}
+
+#[tokio::test]
+async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    designs::write_version(
+        &pool,
+        &ring,
+        estate.organisation,
+        estate.steward.account,
+        design,
+        b"already on file before the files",
+        1,
+    )
+    .await
+    .expect("seed a version");
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let files = format!(
+        "/organisations/{}/designs/{}/files",
+        estate.organisation, design
+    );
+    let v2 = format!("{files}/v2");
+    let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+
+    // The phone's own photo, as a browser that skipped its redraw would send it.
+    assert!(has(PHONE_PHOTO, b"Exif\0\0"), "the photo carries Exif");
+    let (status, body) = call(addr, &drawer, "POST", &v2, PHONE_PHOTO).await;
+    let answer = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, "200", "{answer}");
+    let parts: Vec<&str> = answer.split_whitespace().collect();
+    assert_eq!((parts.len(), parts[1]), (4, "image"), "{answer}");
+    let (id, hash, size) = (parts[0], parts[2], parts[3]);
+    let id0 = id.to_string();
+
+    // What is stored is the cleaned picture, and the answer names its hash and size.
+    let (status, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert_eq!(status, "200");
+    assert!(
+        got.len() + 10_000 < PHONE_PHOTO.len(),
+        "the thumbnail and the rest are gone"
+    );
+    assert!(got.len() < PHONE_PHOTO.len());
+    assert_eq!(size, got.len().to_string());
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(&got)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hash, digest);
+
+    // A PNG that carries Exif and text loses both; a TIFF is not a picture it will keep.
+    let exif = &PHONE_PHOTO[PHONE_PHOTO
+        .windows(6)
+        .position(|w| w == b"Exif\0\0")
+        .unwrap()
+        + 6..][..200];
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"eXIf", exif)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let id = String::from_utf8_lossy(&body)
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert!(
+        !has(&got, &exif[..32]),
+        "only the orientation is left of the Exif"
+    );
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"tEXt", b"GPS\0here")).await;
+    assert_eq!(status, "200");
+    let id = String::from_utf8_lossy(&body)
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert!(!has(&got, b"tEXt") && !has(&got, b"here"));
+    let (status, _) = call(addr, &drawer, "POST", &v2, b"II*\0\x08\0\0\0\0\0").await;
+    assert_eq!(status, "415", "a TIFF is not kept");
+    // A photo cut in half is refused rather than kept with whatever is left.
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &v2,
+        &PHONE_PHOTO[..PHONE_PHOTO.len() / 2],
+    )
+    .await;
+    assert_eq!(status, "415");
+
+    // The phone's orientation is kept (the photo was taken upside down), its GPS is not.
+    let (_, stored) = call(addr, &drawer, "GET", &format!("{files}/{id0}"), b"").await;
+    assert!(stored
+        .windows(26)
+        .any(|w| w.starts_with(b"MM\0*") && w[8..10] == [0, 1] && w[18..20] == [0, 3]));
+    assert!(
+        !stored.windows(4).any(|w| w == [0x88, 0x25, 0x00, 0x04]),
+        "no GPS tag"
+    );
+
+    // A page from before this change posts to the old route: a picture is refused with a reason
+    // (its recorded hash would be of the bytes it sent), and text and PDFs go on as they were.
+    let (status, body) = call(addr, &drawer, "POST", &files, PHONE_PHOTO).await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("reload"));
+    let (status, _) = call(addr, &drawer, "POST", &files, b"%PDF-1.7\nscan").await;
+    assert_eq!(status, "200");
+
+    // An SVG, whichever route, and a picture behind a PDF header are not kept.
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>";
+    for route in [&files, &v2] {
+        let (status, body) = call(addr, &drawer, "POST", route, svg).await;
+        assert_eq!(status, "415");
+        assert!(
+            String::from_utf8_lossy(&body).contains("SVG"),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let polyglot = [&b"%PDF-1.4\n"[..], PHONE_PHOTO].concat();
+        let (status, _) = call(addr, &drawer, "POST", route, &polyglot).await;
+        assert_eq!(status, "415");
+    }
+}
+
+#[tokio::test]
+async fn receive_keeps_a_jpeg_without_its_metadata_and_takes_no_other_picture() {
+    // Receive's photos are at most 1 MB, which a real phone photo is not once it is not redrawn
+    // by the phone, so the real photo is tried on the files route above; this checks Receive's own
+    // rule: a JPEG, cleaned, and no PNG even when it is clean.
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let entry = receive(addr, &ann, &path, "ZQX-9001-PHONE-BOX").await;
+    let entry = text_of(&entry, "id");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{entry}/photos"),
+        &a_jpeg("here"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, got) = call(addr, &ann, "GET", &format!("{path}/{entry}/photos/1"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(got, a_clean_jpeg("here"));
+    let png = png_with(b"tEXt", b"GPS\0here");
+    let (status, _) = call(addr, &ann, "POST", &format!("{path}/{entry}/photos"), &png).await;
+    assert_eq!(status, "400");
+}
+
 #[tokio::test]
 async fn deleting_a_file_for_good_erases_the_bytes_and_only_a_drawer_can() {
     let _site = support::lock_the_site_chain().await;

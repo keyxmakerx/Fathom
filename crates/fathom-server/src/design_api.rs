@@ -80,6 +80,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::Router;
 use deadpool_postgres::Transaction;
+use sha2::{Digest, Sha256};
 
 use fathom_canon::Json;
 use fathom_corpus::catalogue::{Catalogue, CatalogueError, Face, Model, Port, PsuSlot, Role, Row};
@@ -393,6 +394,10 @@ pub fn router(state: DesignApiState) -> Router {
             post(store_file_handler),
         )
         .route(
+            "/organisations/{organisation}/designs/{design}/files/v2",
+            post(store_file_v2_handler),
+        )
+        .route(
             "/organisations/{organisation}/designs/{design}/files/{file}",
             get(read_file_handler).delete(delete_file_handler),
         )
@@ -578,6 +583,14 @@ fn is_file_route(method: &str, path: &str) -> bool {
         && matches!(
             segments.as_slice(),
             ["organisations", _organisation, "designs", _design, "files"]
+                | [
+                    "organisations",
+                    _organisation,
+                    "designs",
+                    _design,
+                    "files",
+                    "v2"
+                ]
         )
 }
 
@@ -853,6 +866,16 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
         DesignError::FileTypeRefused => (
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "a doc file must be a PDF, an image or text\n",
+        )
+            .into_response(),
+        DesignError::FileSvgRefused => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "an SVG is not kept, because it can carry script and hidden metadata; save it as a PNG\n",
+        )
+            .into_response(),
+        DesignError::FilePageTooOld => (
+            StatusCode::CONFLICT,
+            "this page is older than the server and cannot record a picture's hash; reload Fathom and add it again\n",
         )
             .into_response(),
         DesignError::InvalidName => (
@@ -3189,6 +3212,27 @@ async fn store_file_handler(
     PathExtractor((organisation, design)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
+    store_file(state, organisation, design, signed, false).await
+}
+
+/// `POST .../files/v2`: the same, from a page that records the hash and size the server answers
+/// with for a picture. A page from before that change posts to `.../files`, which refuses a
+/// picture (its recorded hash would be of the bytes it sent, not the bytes kept) and says to reload.
+async fn store_file_v2_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    store_file(state, organisation, design, signed, true).await
+}
+
+async fn store_file(
+    state: DesignApiState,
+    organisation: String,
+    design: String,
+    signed: Signed,
+    records_kept_hash: bool,
+) -> Result<Response, RouteError> {
     let tenant = parse_organisation(&organisation)?;
     let design_id = parse_design(&design)?;
     if signed.body.len() > designs::MAX_FILE_BYTES {
@@ -3197,7 +3241,18 @@ async fn store_file_handler(
         }
         .into());
     }
-    let media = designs::sniff_file(&signed.body).ok_or(DesignError::FileTypeRefused)?;
+    let media = match designs::sniff_file(&signed.body) {
+        Some(media) => media,
+        None if core::str::from_utf8(&signed.body)
+            .is_ok_and(crate::image_clean::looks_like_svg) =>
+        {
+            return Err(DesignError::FileSvgRefused.into())
+        }
+        None => return Err(DesignError::FileTypeRefused.into()),
+    };
+    if media == designs::FileMedia::Image && !records_kept_hash {
+        return Err(DesignError::FilePageTooOld.into());
+    }
 
     let mut client = state
         .sessions
@@ -3246,12 +3301,32 @@ async fn store_file_handler(
             Ok(None) => {}
         }
     }
-    let id = designs::store_file_in_tx(&tx, &auth, design_id, scope, &signed.body).await?;
+    // A picture is rewritten with only what draws it (`image_clean`): no location, camera serial
+    // number or thumbnail is kept, whatever the browser sent. The bytes kept are not the bytes
+    // sent, so the answer carries their hash and size for the design to record.
+    let (stored, picture): (std::borrow::Cow<'_, [u8]>, Option<(String, usize)>) =
+        if media == designs::FileMedia::Image {
+            let body = signed.body.to_vec();
+            let cleaned = tokio::task::spawn_blocking(move || crate::image_clean::clean(&body))
+                .await
+                .map_err(|_| DesignError::FileTypeRefused)?
+                .map_err(|_| DesignError::FileTypeRefused)?;
+            let hash = hex(&Sha256::digest(&cleaned.bytes));
+            let size = cleaned.bytes.len();
+            (std::borrow::Cow::Owned(cleaned.bytes), Some((hash, size)))
+        } else {
+            (std::borrow::Cow::Borrowed(&signed.body[..]), None)
+        };
+    let id = designs::store_file_in_tx(&tx, &auth, design_id, scope, &stored).await?;
     tx.commit().await.map_err(SessionError::Db)?;
+    let answer = match picture {
+        Some((hash, size)) => format!("{id} {} {hash} {size}\n", media.as_str()),
+        None => format!("{id} {}\n", media.as_str()),
+    };
     Ok((
         StatusCode::OK,
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        format!("{id} {}\n", media.as_str()),
+        answer,
     )
         .into_response())
 }
