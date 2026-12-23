@@ -47,7 +47,8 @@
 #   - the run is from main's copy of this file (a branch's edited copy cannot
 #     tag anything);
 #   - the commit is on main (an ancestor of it, or main itself);
-#   - the tag does not exist yet (a release name is never moved).
+#   - the tag does not exist yet, or is already this lightweight tag on this commit
+#     (so a failed run can be dispatched again); a release name is never moved.
 # A tag made with GITHUB_TOKEN does not start the `push: tags` run (GitHub does
 # not start workflows from events the workflow token caused), so one dispatch
 # is one release run, never two. The promote and pinned-compose jobs then run
@@ -112,8 +113,15 @@ jobs:
             ahead|identical) ;;
             *) echo "::error::${SHA} is not on main (compared with main: ${status})."; exit 1 ;;
           esac
-          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1); then
-            echo "::error::The tag ${TAG} already exists; a release name is never moved."; exit 1
+          # A tag that is already there is fine only if it is the same lightweight tag on
+          # the same commit (a re-dispatch after a failed run); then there is nothing to make.
+          # Anywhere else, or an annotated tag, refuses: a release name is never moved.
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha' 2>&1); then
+            if [ "$out" = "commit ${SHA}" ]; then
+              echo "The tag ${TAG} is already on ${SHA}; nothing to make." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::The tag ${TAG} already exists and is not a lightweight tag on ${SHA} (it is: ${out}); a release name is never moved."; exit 1
           elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
             echo "::error::Could not check whether ${TAG} exists:"; echo "$out"; exit 1
           fi
@@ -197,7 +205,10 @@ jobs:
           DIGEST: ${{ steps.resolve.outputs.digest }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create --tag "${IMAGE}:${TAG}" "${IMAGE}@${DIGEST}"
+          # --prefer-index=false: with one source that is not an index, imagetools create
+          # otherwise wraps it in a new index, whose digest is not DIGEST (found on the
+          # first real release, v0.1.0-rc.1, 2026-12-23). This keeps the source as it is.
+          docker buildx imagetools create --prefer-index=false --tag "${IMAGE}:${TAG}" "${IMAGE}@${DIGEST}"
           got=$(docker buildx imagetools inspect "${IMAGE}:${TAG}" | awk '$1 == "Digest:" { print $2; exit }')
           if [ "$got" != "$DIGEST" ]; then
             echo "::error::${TAG} resolves to ${got}, not ${DIGEST}"; exit 1
