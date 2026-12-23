@@ -26,9 +26,9 @@
 #   flags read from `gh attestation verify --help`, gh 2.89.0, 2026-10-25.
 # - A tag name Docker would not accept as an image tag.
 #
-# There are three images per commit: the server, the backup service (ADR-0070)
-# and the optional Passbolt helper (ADR-0071 part four). A release names all
-# three: `FATHOM_TAG` picks the tag of each, so naming only some would leave a
+# There are four images per commit: the server, the backup service (ADR-0070),
+# the optional Passbolt helper (ADR-0071 part four) and the device reader.
+# A release names all four: `FATHOM_TAG` picks the tag of each, so naming only some would leave a
 # pinned host unable to pull the others.
 # One matrix leg per image; each leg refuses on its own terms.
 #
@@ -152,6 +152,12 @@ jobs:
           # for a tag that was never made.
           - image: ghcr.io/keyxmakerx/fathom-passbolt-helper
             digest_var: FATHOM_PASSBOLT_DIGEST
+          # Missing until 2026-12-23, found by the first real release
+          # (v0.1.0-rc.1): publish.yml builds and attests the device reader,
+          # and compose.yaml names it at FATHOM_TAG, so a release without it
+          # left compose.pinned.yaml with an unpinned image line.
+          - image: ghcr.io/keyxmakerx/fathom-reader
+            digest_var: FATHOM_READER_DIGEST
     env:
       IMAGE: ${{ matrix.image }}
       TAG: ${{ inputs.tag || github.ref_name }}
@@ -239,7 +245,7 @@ jobs:
   # A COMPOSE FILE WITH EVERY IMAGE HASHED, attached to the GitHub release.
   # -------------------------------------------------------------------------
   # Added 2026-11-02. compose.yaml pins every image somebody else builds by
-  # digest, and names Fathom's own three by tag (`latest` unless FATHOM_TAG
+  # digest, and names Fathom's own four by tag (`latest` unless FATHOM_TAG
   # says otherwise) so a host that pulls it follows `main`. A compose front end
   # (Cosmos, Portainer, Unraid) then shows postgres and rclone as
   # `name@sha256:...` and Fathom as `name:latest`. For a release that is the
