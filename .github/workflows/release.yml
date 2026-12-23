@@ -34,21 +34,97 @@
 #
 # Actions are pinned to the same commit SHAs as publish.yml, for the reason
 # given there.
+#
+# ---------------------------------------------------------------------------
+# WHY THERE IS A MANUAL TRIGGER (added 2026-12-23)
+# ---------------------------------------------------------------------------
+# A release used to start only from a tag somebody pushed from their own
+# machine. Some places that work on this repository cannot push a tag (an
+# agent's proxy refuses it), but can start a workflow. So `workflow_dispatch`
+# takes the tag name and the commit, and the `tag` job below makes the tag with
+# the workflow's own token, after checking what a person pushing a tag would
+# have had to check by hand:
+#   - the run is from main's copy of this file (a branch's edited copy cannot
+#     tag anything);
+#   - the commit is on main (an ancestor of it, or main itself);
+#   - the tag does not exist yet (a release name is never moved).
+# A tag made with GITHUB_TOKEN does not start the `push: tags` run (GitHub does
+# not start workflows from events the workflow token caused), so one dispatch
+# is one release run, never two. The promote and pinned-compose jobs then run
+# as they always did, on `inputs.sha`/`inputs.tag` in place of `github.sha`/
+# `github.ref_name`. A tag pushed by hand still works exactly as before.
+# If promote refuses because main has not published the commit yet, re-run the
+# failed jobs of the same run once publish is green: the tag job is not repeated.
 name: release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release tag to make, e.g. v0.1.0-beta.1 (must not exist yet)'
+        required: true
+        type: string
+      sha:
+        description: 'The full 40-character commit to tag; must be on main, and main must have published it'
+        required: true
+        type: string
 
 # The workflow grants nothing; each job asks for what it needs below.
 permissions: {}
 
+# One run per release name, whether a tag push or a dispatch started it.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # Only for a manual run. Inputs reach the script through the environment, never
+  # spliced into it, and are checked before anything is made.
+  tag:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # make the tag
+    steps:
+      - name: Make the tag, on a commit that is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.sha }}
+          RUN_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this from main (it was run from ${RUN_REF}); a branch's copy of this file may not tag a release."; exit 1
+          fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::'$TAG' is not a release tag like v1.2.3 or v1.2.3-beta.1"; exit 1
+          fi
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::'$SHA' is not a full 40-character commit"; exit 1
+          fi
+          # `compare SHA...main`: "ahead" means main is ahead of SHA, so SHA is an ancestor of main;
+          # "identical" means SHA is main. Anything else, or a commit GitHub does not know, refuses.
+          status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${SHA}...main" --jq .status)
+          case "$status" in
+            ahead|identical) ;;
+            *) echo "::error::${SHA} is not on main (compared with main: ${status})."; exit 1 ;;
+          esac
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>&1); then
+            echo "::error::The tag ${TAG} already exists; a release name is never moved."; exit 1
+          elif ! printf '%s' "$out" | grep -q 'HTTP 404'; then
+            echo "::error::Could not check whether ${TAG} exists:"; echo "$out"; exit 1
+          fi
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${SHA}" --silent
+          echo "Made the tag ${TAG} on ${SHA}." >> "$GITHUB_STEP_SUMMARY"
+
   promote:
+    # A tag push runs this alone. A dispatch runs it after the tag job made the tag;
+    # `!cancelled()` is needed because the tag job is skipped on a tag push.
+    needs: tag
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.tag.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -70,6 +146,8 @@ jobs:
             digest_var: FATHOM_PASSBOLT_DIGEST
     env:
       IMAGE: ${{ matrix.image }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      SHA: ${{ inputs.sha || github.sha }}
     steps:
       - name: Set up buildx (for imagetools)
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
@@ -83,20 +161,21 @@ jobs:
 
       - name: Find the image main published for this commit
         id: resolve
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if ! printf '%s' "$TAG" | grep -Eq '^v[A-Za-z0-9_.-]{1,127}$'; then
             echo "::error::'$TAG' is not a usable image tag"; exit 1
           fi
-          if ! out=$(docker buildx imagetools inspect "${IMAGE}:sha-${GITHUB_SHA}" 2>&1); then
-            echo "::error::No ${IMAGE}:sha-${GITHUB_SHA}. Main has not published this commit; tag a commit after its publish run is green."
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::'$SHA' is not a full 40-character commit"; exit 1
+          fi
+          if ! out=$(docker buildx imagetools inspect "${IMAGE}:sha-${SHA}" 2>&1); then
+            echo "::error::No ${IMAGE}:sha-${SHA}. Main has not published this commit; tag a commit after its publish run is green."
             echo "$out"; exit 1
           fi
           digest=$(printf '%s\n' "$out" | awk '$1 == "Digest:" { print $2; exit }')
           if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
-            echo "::error::Could not read a digest for sha-${GITHUB_SHA}"; echo "$out"; exit 1
+            echo "::error::Could not read a digest for sha-${SHA}"; echo "$out"; exit 1
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
@@ -109,13 +188,12 @@ jobs:
           gh attestation verify "oci://${IMAGE}@${DIGEST}" \
             --repo "${GITHUB_REPOSITORY}" \
             --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/publish.yml" \
-            --source-digest "${GITHUB_SHA}" \
+            --source-digest "${SHA}" \
             --source-ref refs/heads/main \
             --deny-self-hosted-runners
 
       - name: Add the release tag to that digest
         env:
-          TAG: ${{ github.ref_name }}
           DIGEST: ${{ steps.resolve.outputs.digest }}
         run: |
           set -euo pipefail
@@ -127,7 +205,6 @@ jobs:
 
       - name: Record what was named
         env:
-          TAG: ${{ github.ref_name }}
           DIGEST: ${{ steps.resolve.outputs.digest }}
         run: |
           set -euo pipefail
@@ -136,7 +213,7 @@ jobs:
             echo
             echo '```'
             echo "image   ${IMAGE}:${TAG}@${DIGEST}"
-            echo "commit  ${GITHUB_SHA}"
+            echo "commit  ${SHA}"
             echo '```'
             echo
             echo "To pin a host to it, in \`.env\` (docs/OPERATING.md, \"Pinning a host to one build\"):"
@@ -169,9 +246,15 @@ jobs:
     permissions:
       contents: write      # create the release and attach the file
       packages: read       # read the digests back
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      SHA: ${{ inputs.sha || github.sha }}
     steps:
       - name: Checkout the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A tag push checks out the tag; a dispatch starts on main, so name the commit.
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up buildx (for imagetools)
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
@@ -184,14 +267,11 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Write compose.pinned.yaml
-        env:
-          TAG: ${{ github.ref_name }}
-        run: ./scripts/release/pin-compose.sh "$TAG" "$GITHUB_SHA" compose.yaml > compose.pinned.yaml
+        run: ./scripts/release/pin-compose.sh "$TAG" "$SHA" compose.yaml > compose.pinned.yaml
 
       - name: Attach it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           # A tag with a hyphen (v0.1.0-alpha.1) is a pre-release by semver's
