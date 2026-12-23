@@ -42,7 +42,7 @@ fathom_annotate_line() {
 #   4. Mounts. A mount POINT is never trusted by its name alone: each standard one must also be what the kernel
 #      says it is (proc is proc, /dev/mqueue is mqueue, /dev/pts is devpts, /sys/fs/cgroup is cgroup2 and read-only,
 #      /sys is sysfs, /dev and /dev/shm are tmpfs, the masks under /proc and /sys are the kernel's own or empty
-#      tmpfs), Docker's /etc/hosts, hostname and resolv.conf must be small regular files, no mount point anywhere may
+#      tmpfs), Docker's /etc/hosts, hostname and resolv.conf must be small regular files that Docker made (source /containers/<64 hex>/<name>), no mount point anywhere may
 #      be a socket or a block device (the Docker socket is one), and each of the four declared volumes must be the
 #      named volume of that name (never the host's `/`, never another volume such as the keys).
 # Sources (read 2026-12-22): proc_pid_status(5), man-pages 6.20 (2026-02-08): "CapInh, CapPrm, CapEff: Masks
@@ -111,6 +111,9 @@ fathom_selfcheck() {
       /dev/console)
         [[ $fstype == devpts && $root =~ ^/[0-9]+$ ]] || { echo "/dev/console is not a pty ($fstype, source $root)"; return 1; } ;;
       /etc/hosts | /etc/hostname | /etc/resolv.conf)
+        # Docker's own files live in the container's folder: /var/lib/docker/containers/<64 hex>/<name>. A host file
+        # bound here (the host's /etc/hosts, say) has another source.
+        [[ $root =~ /containers/[0-9a-f]{64}/${mp##*/}$ ]] || { echo "$mp is not Docker's own file for this container (source $root)"; return 1; }
         size=$(stat -c %s "$path" 2>/dev/null || echo)
         [[ -f $path && ! -L $path && $size =~ ^[0-9]+$ ]] && ((size <= 65536)) || { echo "$mp is not a small regular file (source $root)"; return 1; } ;;
       /spool | /run/fathom-info | /etc/ssh/hostkeys | /srv/images)

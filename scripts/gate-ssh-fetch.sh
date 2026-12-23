@@ -189,18 +189,24 @@ render() { # label, then NAME=value pairs
   return 0
 }
 checked=
+# FATHOM_GATE_TESTING_SKIP_RENDER is for the gate's own test script only (its cases that do not touch compose files need
+# not wait for the renders). CI never skips: with CI set it is a failure to set it.
+if [ -n "${FATHOM_GATE_TESTING_SKIP_RENDER:-}" ] && [ -n "${CI:-}" ]; then
+  bad "FATHOM_GATE_TESTING_SKIP_RENDER is set in CI: the compose renders are not optional there"
+fi
 if [ -f compose.yaml ] && [ -z "${FATHOM_GATE_TESTING_SKIP_RENDER:-}" ]; then
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     base="FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid"
     # EVERY name the project interpolates, not only FATHOM_ ones: an override's `${SSH_X:+keys:/dev/mqueue}` is harmless
     # until SSH_X is set. Names come from Compose (`config --variables`, which reads every spelling and every file it
     # includes) and, as a second reader, from the text of every compose file and .env at the root (names only, no rule
-    # about what they are used for). PATH and the DOCKER_/COMPOSE_ names are Compose's own settings and are left as they are.
+    # about what they are used for). Only PATH is left alone (changing it stops the check from running); DOCKER_ and COMPOSE_ names are set like any other,
+    # and one that makes Compose refuse to render at all (DOCKER_HOST=x) is a render that cannot hide anything, so it is not a failure.
     names=$( { env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR $base docker compose --profile '*' config --variables --format json 2>/dev/null \
         | python3 -I -c 'import json, sys; print("\n".join(json.load(sys.stdin)))' ; \
       cat ./*.yaml ./*.yml ./.env ./.env.* 2>/dev/null | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | sed 's/^\$//; s/^{//' ; \
       cat ./.env ./.env.* 2>/dev/null | sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2/p' ; } \
-      | grep -vE '^(PATH|DOCKER_.*|COMPOSE_.*|FATHOM_OPERATOR_NOTICE_ADDRESS)$' | sort -u | tr '\n' ' ') \
+      | grep -vE '^(PATH|FATHOM_OPERATOR_NOTICE_ADDRESS)$' | sort -u | tr '\n' ' ') \
       || { bad "docker compose could not list the project's variables"; names=; }
     [ -n "$names" ] || bad "no variable names were found in the project"
     render "every variable unset" "$base" || bad "docker compose could not render the project with every variable unset"
@@ -225,7 +231,9 @@ if [ -f compose.yaml ] && [ -z "${FATHOM_GATE_TESTING_SKIP_RENDER:-}" ]; then
     for n in $names; do
       read -r f used usedro <"$tmp/$n" || { bad "no result for $n"; continue; }
       [ "$f" = 0 ] || fail=1
-      if [ "$used" = - ]; then bad "docker compose renders the project with no sentinel for $n set"; else all="$all $n=$used"; allro="$allro $n=$([ "$usedro" = - ] && echo "$used" || echo "$usedro")"; fi
+      if [ "$used" = - ]; then
+        case $n in DOCKER_* | COMPOSE_*) ;; *) bad "docker compose renders the project with no sentinel for $n set" ;; esac
+      else all="$all $n=$used"; allro="$allro $n=$([ "$usedro" = - ] && echo "$used" || echo "$usedro")"; fi
     done
     rm -rf "${tmp:?}"
     # shellcheck disable=SC2086

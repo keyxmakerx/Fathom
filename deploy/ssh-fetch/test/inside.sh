@@ -413,6 +413,7 @@ mkdir -p "$fake/hk"; ssh-keygen -q -t ed25519 -N '' -f "$fake/hk/ssh_host_ed2551
 status_with() { # CapEff CapPrm CapBnd NoNewPrivs
   printf 'Name:\tentry\nCapInh:\t0000000000000000\nCapPrm:\t%s\nCapEff:\t%s\nCapBnd:\t%s\nCapAmb:\t0000000000000000\nNoNewPrivs:\t%s\nSeccomp:\t2\n' "$2" "$1" "$3" "$4"
 }
+HEX64=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 GOODCAP=00000000000400e0
 mounts_good() {
   printf '%s\n' \
@@ -428,9 +429,9 @@ mounts_good() {
     '19 5 0:17 / /sys/firmware ro - tmpfs tmpfs ro' \
     '5 1 0:8 / /sys ro - sysfs sysfs ro' \
     '6 5 0:9 / /sys/fs/cgroup ro - cgroup2 cgroup rw' \
-    '7 1 8:1 /var/lib/docker/containers/abc/hostname /etc/hostname rw - ext4 /dev/sda1 rw' \
-    '8 1 8:1 /var/lib/docker/containers/abc/hosts /etc/hosts rw - ext4 /dev/sda1 rw' \
-    '9 1 8:1 /var/lib/docker/containers/abc/resolv.conf /etc/resolv.conf rw - ext4 /dev/sda1 rw' \
+    '7 1 8:1 /var/lib/docker/containers/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/hostname /etc/hostname rw - ext4 /dev/sda1 rw' \
+    '8 1 8:1 /var/lib/docker/containers/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/hosts /etc/hosts rw - ext4 /dev/sda1 rw' \
+    '9 1 8:1 /var/lib/docker/containers/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/resolv.conf /etc/resolv.conf rw - ext4 /dev/sda1 rw' \
     '10 1 8:1 /var/lib/docker/volumes/fathom_ssh-spool/_data /spool ro - ext4 /dev/sda1 rw' \
     '11 1 8:1 /var/lib/docker/volumes/fathom_ssh-info/_data /run/fathom-info rw - ext4 /dev/sda1 rw' \
     '12 1 8:1 /var/lib/docker/volumes/fathom_ssh-hostkey/_data /etc/ssh/hostkeys rw - ext4 /dev/sda1 rw' \
@@ -515,12 +516,17 @@ for kind in socket dir big link blockdev; do
     dir) mkdir "$fake/fsroot/etc/hosts" ;;
     big) head -c 70000 /dev/zero >"$fake/fsroot/etc/hosts" ;;
     link) ln -s /etc/passwd "$fake/fsroot/etc/hosts" ;;
-    blockdev) mknod "$fake/fsroot/etc/hosts" b 7 0 2>/dev/null || continue ;;   # a container without CAP_MKNOD cannot make one
+    blockdev) mknod "$fake/fsroot/etc/hosts" b 7 0 2>/dev/null || { echo "SKIPPED /etc/hosts is a block device: this container cannot mknod (no CAP_MKNOD), so the case cannot be built; the socket, directory, big-file and link cases above and below still ran"; continue; } ;;
   esac
   case $kind in socket | blockdev) why="socket or a block device" ;; *) why="not a small regular file" ;; esac
   refuse_case "/etc/hosts is a $kind" "$fake/status.good" "$fake/mountinfo.good" "$why"
 done
 echo 127.0.0.1 localhost >"$fake/fsroot/etc/hosts" 2>/dev/null || { rm -f "$fake/fsroot/etc/hosts"; echo 127.0.0.1 localhost >"$fake/fsroot/etc/hosts"; }
+# A host file bound at /etc/hostname (the source is not in the container's own folder): refused.
+sed 's#/var/lib/docker/containers/'"$HEX64"'/hostname /etc/hostname#/etc/hostname /etc/hostname#' "$fake/mountinfo.good" >"$fake/mountinfo.hosthn"
+refuse_case "the host's own /etc/hostname bound in" "$fake/status.good" "$fake/mountinfo.hosthn" "not Docker's own file"
+sed 's#/var/lib/docker/containers/'"$HEX64"'/hosts /etc/hosts#/containers/short/hosts /etc/hosts#' "$fake/mountinfo.good" >"$fake/mountinfo.shorthash"
+refuse_case "a source that is not <64 hex>/hosts" "$fake/status.good" "$fake/mountinfo.shorthash" "not Docker's own file"
 # A socket as a declared volume's mount point, anywhere: refused too.
 rm -rf "$fake/fsroot/srv"; mkdir -p "$fake/fsroot/srv"; mksock "$fake/fsroot/srv/images"
 refuse_case "a socket at /srv/images" "$fake/status.good" "$fake/mountinfo.good" "socket or a block device"

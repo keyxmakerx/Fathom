@@ -16,7 +16,7 @@ run_case() { # name, expected (pass|fail), file, sed-expression (or ''), and 're
   # The compose renders take half a minute; a case that does not touch compose files does not need them (the one
   # case "compose renders" below runs them on the untouched tree).
   skip=1; case $file in compose.yaml) skip= ;; esac
-  if (cd "$work/r" && FATHOM_GATE_TESTING_SKIP_RENDER=$skip ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then got=pass; else got=fail; fi
+  if (cd "$work/r" && env ${skip:+-u CI} FATHOM_GATE_TESTING_SKIP_RENDER=$skip ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then got=pass; else got=fail; fi
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (wanted $want, got $got)"; fails=1; fi
 }
 
@@ -162,5 +162,12 @@ run_extra "a config with an external source" fail compose.override.yaml 'configs
 run_extra "a non-FATHOM_ variable that stays harmless passes" pass compose.override.yaml 'services:
   db:
     restart: "${SOME_RESTART:-always}"'
+# The skip is for this script only: in CI it is a failure.
+rm -rf "$work/r"; mkdir -p "$work/r/deploy" "$work/r/scripts"; cp "$here/compose.yaml" "$work/r/"; cp -R "$here/deploy/ssh-fetch" "$work/r/deploy/ssh-fetch"; cp "$here/scripts/gate-ssh-fetch.sh" "$work/r/scripts/"
+if (cd "$work/r" && CI=1 FATHOM_GATE_TESTING_SKIP_RENDER=1 ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then echo "FAIL the render skip is honoured in CI"; fails=1; else echo "ok   the render skip is a failure when CI is set"; fi
+run_extra "a DOCKER_ variable builds the keys volume at /dev/mqueue" fail compose.override.yaml 'services:
+  ssh-fetch:
+    volumes:
+      - "${DOCKER_X:+keys:/dev/mqueue}${DOCKER_X:-ssh-info:/run/fathom-info}"'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"
