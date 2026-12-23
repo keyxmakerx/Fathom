@@ -13,7 +13,10 @@ run_case() { # name, expected (pass|fail), file, sed-expression (or ''), and 're
   cp -R "$here/deploy/ssh-fetch" "$work/r/deploy/ssh-fetch"; cp "$here/scripts/gate-ssh-fetch.sh" "$work/r/scripts/"
   if [ -n "$expr" ]; then sed -i "$expr" "$work/r/$file"; fi
   if [ "$repin" = repin ]; then (cd "$work/r" && ./scripts/gate-ssh-fetch.sh --repin >/dev/null); fi
-  if (cd "$work/r" && ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then got=pass; else got=fail; fi
+  # The compose renders take half a minute; a case that does not touch compose files does not need them (the one
+  # case "compose renders" below runs them on the untouched tree).
+  skip=1; case $file in compose.yaml) skip= ;; esac
+  if (cd "$work/r" && FATHOM_GATE_TESTING_SKIP_RENDER=$skip ./scripts/gate-ssh-fetch.sh >/dev/null 2>&1); then got=pass; else got=fail; fi
   if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (wanted $want, got $got)"; fails=1; fi
 }
 
@@ -28,6 +31,7 @@ run_extra() {
 }
 
 run_case "untouched" pass deploy/ssh-fetch/Dockerfile ''
+run_case "compose renders pass on the untouched tree" pass compose.yaml ''
 # Changed without re-pinning: the hashes catch every one of these, whatever the line says.
 run_case "base digest moved in the Dockerfile" fail deploy/ssh-fetch/Dockerfile 's/^FROM \(.*\)@sha256:faa19/FROM \1@sha256:0aa19/'
 run_case "OpenSSH version moved" fail deploy/ssh-fetch/Dockerfile 's/^ARG OPENSSH_VERSION=.*/ARG OPENSSH_VERSION=1:10.0p1-7+deb13u5/'
@@ -131,5 +135,32 @@ run_extra "ssh-info mounted as the keys volume" fail compose.override.yaml 'serv
 run_extra "interpolation in ANOTHER service that stays harmless in every render passes" pass compose.override.yaml 'services:
   db:
     restart: "${DB_RESTART:-always}"'
+# Round 9: a variable that is not a FATHOM_ one, a sentinel with a mode, and the configs.
+run_extra "the reviewer's override: a non-FATHOM_ variable builds the keys volume at /dev/mqueue (:ro)" fail compose.override.yaml 'services:
+  ssh-fetch:
+    volumes:
+      - "${SSH_X:+keys:/dev/mqueue}${SSH_X:-ssh-info:/run/fathom-info}"'
+run_extra "a server config that is a file: / on the host" fail compose.override.yaml 'configs:
+  evil:
+    file: /
+services:
+  server:
+    configs:
+      - source: evil
+        target: /evil'
+run_extra "a config attached to ssh-fetch (inline content)" fail compose.override.yaml 'configs:
+  harmless:
+    content: hi
+services:
+  ssh-fetch:
+    configs:
+      - source: harmless
+        target: /x'
+run_extra "a config with an external source" fail compose.override.yaml 'configs:
+  db_start:
+    external: true'
+run_extra "a non-FATHOM_ variable that stays harmless passes" pass compose.override.yaml 'services:
+  db:
+    restart: "${SOME_RESTART:-always}"'
 run_case "a harmless change that is re-pinned passes (the pin is a tripwire, not a lock)" pass deploy/ssh-fetch/entrypoint.sh '$a # a comment' repin
 exit "$fails"

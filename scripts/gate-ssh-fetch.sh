@@ -122,6 +122,21 @@ for name, svc in services.items():
     for v in svc.get("volumes", []):
         if v.get("type") != "volume" or v.get("source") not in tops or set(v) - {"type", "source", "target", "read_only", "volume"} or v.get("volume"):
             bad.append("%s has a volume that is not one of the declared named volumes: %r" % (name, v))
+# Top-level configs: the three Fathom ones, each only a name and inline content. A `file:` config mounts a path of the
+# host (a `file: /` one mounts the whole of it), an `external` or `environment` one points elsewhere; none is allowed.
+CONFIGS = ["backup_offsite", "db_init", "db_start"]
+cfgs = project.get("configs", {})
+if sorted(cfgs) != CONFIGS:
+    bad.append("the top-level configs are %r, not %r" % (sorted(cfgs), CONFIGS))
+for name, spec in cfgs.items():
+    if set(spec) - {"name", "content"} or "content" not in spec or spec.get("name") != "fathom_" + name:
+        bad.append("top-level config %s is %r, not inline content" % (name, sorted(spec)))
+for name, svc in services.items():
+    for c in svc.get("configs", []):
+        if name == "ssh-fetch":
+            bad.append("ssh-fetch has a config attached: it is cleared for none")
+        elif not isinstance(c, dict) or c.get("source") not in cfgs or set(c) - {"source", "target"}:
+            bad.append("%s has a config that is not one of the declared inline ones: %r" % (name, c))
 svc = services.get("ssh-fetch")
 if svc is None:
     bad.append("Compose has no ssh-fetch service")
@@ -166,29 +181,57 @@ PYEOF
 render() { # label, then NAME=value pairs
   label=$1; shift
   json=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR "$@" docker compose --profile '*' config --format json 2>/dev/null) || return 2
+  # Most variables change nothing in the render: a render already held to the allowlist is not checked again.
+  sum=$(printf '%s' "$json" | sha256sum | cut -d' ' -f1)
+  case " $checked " in *" $sum "*) return 0 ;; esac
+  checked="$checked $sum"
   printf '%s' "$json" | python3 -I -c "$CHECK_PY" "$label" || fail=1
   return 0
 }
-if [ -f compose.yaml ]; then
+checked=
+if [ -f compose.yaml ] && [ -z "${FATHOM_GATE_TESTING_SKIP_RENDER:-}" ]; then
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     base="FATHOM_OPERATOR_NOTICE_ADDRESS=gate@example.invalid"
-    names=$(env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR $base docker compose --profile '*' config --variables --format json 2>/dev/null \
-      | python3 -I -c 'import json, sys; print(" ".join(sorted(k for k in json.load(sys.stdin) if k.startswith("FATHOM_") and k != "FATHOM_OPERATOR_NOTICE_ADDRESS")))') \
+    # EVERY name the project interpolates, not only FATHOM_ ones: an override's `${SSH_X:+keys:/dev/mqueue}` is harmless
+    # until SSH_X is set. Names come from Compose (`config --variables`, which reads every spelling and every file it
+    # includes) and, as a second reader, from the text of every compose file and .env at the root (names only, no rule
+    # about what they are used for). PATH and the DOCKER_/COMPOSE_ names are Compose's own settings and are left as they are.
+    names=$( { env -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_PATH_SEPARATOR $base docker compose --profile '*' config --variables --format json 2>/dev/null \
+        | python3 -I -c 'import json, sys; print("\n".join(json.load(sys.stdin)))' ; \
+      cat ./*.yaml ./*.yml ./.env ./.env.* 2>/dev/null | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | sed 's/^\$//; s/^{//' ; \
+      cat ./.env ./.env.* 2>/dev/null | sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2/p' ; } \
+      | grep -vE '^(PATH|DOCKER_.*|COMPOSE_.*|FATHOM_OPERATOR_NOTICE_ADDRESS)$' | sort -u | tr '\n' ' ') \
       || { bad "docker compose could not list the project's variables"; names=; }
-    render "every FATHOM_ variable unset" "$base" || bad "docker compose could not render the project with every variable unset"
-    # Each variable alone, with the first sentinel Compose accepts (an address, a number, a word): a harmless
-    # `${VAR:+/}` becomes "/" only when VAR is set, and this sets it.
-    all=$base
-    for n in $names; do
-      used=
-      for sv in 127.0.0.1 1 x; do
-        rc=0; render "only $n set (to $sv)" "$base" "$n=$sv" || rc=$?
-        if [ "$rc" -ne 2 ]; then used=$sv; break; fi
+    [ -n "$names" ] || bad "no variable names were found in the project"
+    render "every variable unset" "$base" || bad "docker compose could not render the project with every variable unset"
+    # Each variable alone, with EACH sentinel Compose accepts (an address, a number, a word, and ":ro", which turns
+    # `${V:+a:/x}${V:-b:/y}` into a volume spec with a mode): a harmless `${VAR:+/}` becomes "/" only when VAR is set.
+    all=$base; allro=$base
+    tmp=$(mktemp -d)
+    probe() { # one variable, every sentinel; says what it learnt in $tmp/<name>, in a subshell of its own
+      fail=0; used=; usedro=
+      for sv in 127.0.0.1 1 x :ro; do
+        rc=0; render "only $1 set (to $sv)" "$base" "$1=$sv" || rc=$?
+        if [ "$rc" -ne 2 ]; then [ -n "$used" ] || used=$sv; [ "$sv" != :ro ] || usedro=$sv; fi
       done
-      if [ -z "$used" ]; then bad "docker compose renders the project with no sentinel for $n set"; else all="$all $n=$used"; fi
+      printf '%s %s %s\n' "$fail" "${used:--}" "${usedro:--}" >"$tmp/$1"
+    }
+    running=0
+    for n in $names; do
+      probe "$n" &
+      running=$((running + 1)); if [ "$running" -ge 4 ]; then wait; running=0; fi
     done
+    wait
+    for n in $names; do
+      read -r f used usedro <"$tmp/$n" || { bad "no result for $n"; continue; }
+      [ "$f" = 0 ] || fail=1
+      if [ "$used" = - ]; then bad "docker compose renders the project with no sentinel for $n set"; else all="$all $n=$used"; allro="$allro $n=$([ "$usedro" = - ] && echo "$used" || echo "$usedro")"; fi
+    done
+    rm -rf "${tmp:?}"
     # shellcheck disable=SC2086
-    render "every FATHOM_ variable set" $all || bad "docker compose could not render the project with every variable set"
+    render "every variable set" $all || bad "docker compose could not render the project with every variable set"
+    # shellcheck disable=SC2086
+    render "every variable set, to :ro where that renders" $allro || bad "docker compose could not render the project with every variable set to :ro"
   elif [ -n "${CI:-}" ]; then
     bad "CI needs docker compose and python3 for the compose allowlist check"
   else
@@ -219,4 +262,22 @@ if [ "${1:-}" = "--build" ]; then
   # With exactly the capabilities compose.yaml gives the container, so a missing one fails here, not on a host.
   docker run --rm --cap-drop ALL --security-opt no-new-privileges:true --group-add 42 --group-add 65532 --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
     -v "$PWD/$D/test:/t:ro" --entrypoint /bin/bash fathom-ssh-fetch:ci /t/inside.sh
+  # The real layout. The runtime self-check (lib.sh) judges what Docker actually mounts, which no fixture can prove:
+  # run it in a container made the way compose.yaml makes this one (host network, the four capabilities, no-new-privileges,
+  # the four named volumes at their points, a pid namespace of its own), and again with the keys volume where the spool
+  # should be, which must be refused. A runtime that lays its mounts out differently fails HERE, in CI, not on a host.
+  for v in ssh-spool ssh-info ssh-hostkey firmware keys; do docker volume create "fathom_$v" >/dev/null; done
+  selfcheck() { # name of the volume to mount at /spool
+    docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true --group-add 42 --group-add 65532 \
+      --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
+      -v "fathom_$1:/spool:ro" -v fathom_ssh-info:/run/fathom-info -v fathom_ssh-hostkey:/etc/ssh/hostkeys -v fathom_firmware:/srv/images:ro \
+      --entrypoint /bin/bash fathom-ssh-fetch:ci -c '. /usr/local/lib/fathom-ssh-lib.sh; why=$(fathom_selfcheck) || { echo "$why"; cat /proc/self/mountinfo; exit 1; }'
+  }
+  selfcheck ssh-spool || { echo "FAIL: the self-check refuses the container compose.yaml describes (the mounts above are what Docker made)" >&2; exit 1; }
+  if selfcheck keys >/dev/null 2>&1; then echo "FAIL: the self-check let the keys volume stand in for the spool" >&2; exit 1; fi
+  if docker run --rm --pid host --network host --cap-drop ALL --security-opt no-new-privileges:true --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --cap-add KILL \
+      -v fathom_ssh-spool:/spool:ro -v fathom_ssh-info:/run/fathom-info -v fathom_ssh-hostkey:/etc/ssh/hostkeys -v fathom_firmware:/srv/images:ro \
+      --entrypoint /bin/bash fathom-ssh-fetch:ci -c '. /usr/local/lib/fathom-ssh-lib.sh; fathom_selfcheck' >/dev/null 2>&1; then
+    echo "FAIL: the self-check let --pid host through" >&2; exit 1
+  fi
 fi

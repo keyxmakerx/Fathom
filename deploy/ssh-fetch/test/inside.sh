@@ -420,6 +420,12 @@ mounts_good() {
     '2 1 0:5 / /proc rw - proc proc rw' \
     '3 1 0:6 / /dev rw - tmpfs tmpfs rw' \
     '4 3 0:7 / /dev/pts rw - devpts devpts rw' \
+    '14 3 0:15 / /dev/shm rw - tmpfs shm rw' \
+    '15 3 0:16 / /dev/mqueue rw - mqueue mqueue rw' \
+    '16 3 0:7 /0 /dev/console rw - devpts devpts rw' \
+    '17 2 0:5 /bus /proc/bus ro - proc proc rw' \
+    '18 2 0:6 /null /proc/kcore rw - devtmpfs devtmpfs rw' \
+    '19 5 0:17 / /sys/firmware ro - tmpfs tmpfs ro' \
     '5 1 0:8 / /sys ro - sysfs sysfs ro' \
     '6 5 0:9 / /sys/fs/cgroup ro - cgroup2 cgroup rw' \
     '7 1 8:1 /var/lib/docker/containers/abc/hostname /etc/hostname rw - ext4 /dev/sda1 rw' \
@@ -431,7 +437,10 @@ mounts_good() {
     '13 1 8:1 /var/lib/docker/volumes/fathom_firmware/_data /srv/images ro - ext4 /dev/sda1 rw'
 }
 status_with $GOODCAP $GOODCAP $GOODCAP 1 >"$fake/status.good"; mounts_good >"$fake/mountinfo.good"
-export FATHOM_PROC_STATUS=$fake/status.good FATHOM_PROC_MOUNTINFO=$fake/mountinfo.good
+# The mount points are stat-ed under a prefix in the test (the real /etc/hosts is not the fixture's), and the
+# entrypoint is not PID 1 here, so the test says what it would be.
+mkdir -p "$fake/fsroot/etc" "$fake/fsroot/dev"; for f in hosts hostname resolv.conf; do echo 127.0.0.1 localhost >"$fake/fsroot/etc/$f"; done
+export FATHOM_PROC_STATUS=$fake/status.good FATHOM_PROC_MOUNTINFO=$fake/mountinfo.good FATHOM_FS_PREFIX=$fake/fsroot FATHOM_SELF_PID=1
 entry_dies() { # which: helper | sshd
   if [[ $1 != custom ]]; then
   printf '#!/bin/bash\n[[ $1 == loop ]] || exit 0\necho $$ >%s/helper.pid\n%s\n' "$fake" "$([[ $1 == helper ]] && echo 'sleep 1; exit 3' || echo 'exec sleep 60')" >"$fake/grants"
@@ -476,6 +485,48 @@ sed '/ \/srv\/images /d' "$fake/mountinfo.good" >"$fake/mountinfo.missing"
 refuse_case "a declared volume missing" "$fake/status.good" "$fake/mountinfo.missing" "not mounted"
 sed 's#fathom_ssh-spool/_data /spool#fathom_firmware/_data /spool#' "$fake/mountinfo.good" >"$fake/mountinfo.swap"
 refuse_case "the firmware volume mounted as the spool" "$fake/status.good" "$fake/mountinfo.swap" "fathom_firmware"
+# Round 9: a standard mount POINT is not trusted by its name; what is mounted there must be what the kernel says.
+mksock() { perl -MSocket -e 'socket(S, PF_UNIX, SOCK_STREAM, 0); bind(S, sockaddr_un($ARGV[0])) or die "bind: $!"' "$1"; }
+mnt_swap() { # file, mount point, new root, new fstype, new source  (replaces that point's line)
+  awk -v mp="$2" -v root="$3" -v ft="$4" -v src="$5" '$5 == mp {$4 = root; for (i = 7; i <= NF; i++) if ($i == "-") {$(i+1) = ft; $(i+2) = src}} {print}' "$fake/mountinfo.good" >"$1"
+}
+mnt_swap "$fake/mi.mq" /dev/mqueue /var/lib/docker/volumes/fathom_keys/_data ext4 /dev/sda1
+refuse_case "the keys volume at /dev/mqueue" "$fake/status.good" "$fake/mi.mq" "/dev/mqueue is not mqueue"
+mnt_swap "$fake/mi.pts" /dev/pts /var/lib/docker/volumes/fathom_keys/_data ext4 /dev/sda1
+refuse_case "the keys volume at /dev/pts" "$fake/status.good" "$fake/mi.pts" "/dev/pts is not devpts"
+mnt_swap "$fake/mi.cg" /sys/fs/cgroup / ext4 /dev/sda1
+refuse_case "the host's / at /sys/fs/cgroup" "$fake/status.good" "$fake/mi.cg" "/sys/fs/cgroup is not cgroup2"
+mnt_swap "$fake/mi.proc" /proc / ext4 /dev/sda1
+refuse_case "the host's / at /proc" "$fake/status.good" "$fake/mi.proc" "/proc is not the kernel's proc"
+mnt_swap "$fake/mi.sys" /sys / ext4 /dev/sda1
+refuse_case "the host's / at /sys" "$fake/status.good" "$fake/mi.sys" "/sys is not the kernel's sysfs"
+mnt_swap "$fake/mi.cons" /dev/console /docker.sock ext4 /dev/sda1
+refuse_case "the Docker socket's mount at /dev/console" "$fake/status.good" "$fake/mi.cons" "/dev/console is not a pty"
+mnt_swap "$fake/mi.mask" /proc/kcore /run/docker.sock tmpfs tmpfs
+refuse_case "a tmpfs file (the Docker socket's) as a /proc mask" "$fake/status.good" "$fake/mi.mask" "not one of the kernel's masks"
+mnt_swap "$fake/mi.shm" /dev/shm /srv tmpfs tmpfs
+refuse_case "a tmpfs that is a subdirectory at /dev/shm" "$fake/status.good" "$fake/mi.shm" "/dev/shm is not a tmpfs of its own"
+# /etc/hosts must be a small regular file: a socket, a directory, a big file and a link are refused. The same line
+# in mountinfo (a bind from the container's own folder) is what Docker writes, so only the node tells.
+for kind in socket dir big link blockdev; do
+  rm -rf "$fake/fsroot/etc/hosts"
+  case $kind in
+    socket) mksock "$fake/fsroot/etc/hosts" ;;
+    dir) mkdir "$fake/fsroot/etc/hosts" ;;
+    big) head -c 70000 /dev/zero >"$fake/fsroot/etc/hosts" ;;
+    link) ln -s /etc/passwd "$fake/fsroot/etc/hosts" ;;
+    blockdev) mknod "$fake/fsroot/etc/hosts" b 7 0 2>/dev/null || continue ;;   # a container without CAP_MKNOD cannot make one
+  esac
+  case $kind in socket | blockdev) why="socket or a block device" ;; *) why="not a small regular file" ;; esac
+  refuse_case "/etc/hosts is a $kind" "$fake/status.good" "$fake/mountinfo.good" "$why"
+done
+echo 127.0.0.1 localhost >"$fake/fsroot/etc/hosts" 2>/dev/null || { rm -f "$fake/fsroot/etc/hosts"; echo 127.0.0.1 localhost >"$fake/fsroot/etc/hosts"; }
+# A socket as a declared volume's mount point, anywhere: refused too.
+rm -rf "$fake/fsroot/srv"; mkdir -p "$fake/fsroot/srv"; mksock "$fake/fsroot/srv/images"
+refuse_case "a socket at /srv/images" "$fake/status.good" "$fake/mountinfo.good" "socket or a block device"
+rm -rf "$fake/fsroot/srv"
+# --pid host: this would be some other process number.
+FATHOM_SELF_PID=4242 refuse_case "not PID 1 (the pid namespace is shared)" "$fake/status.good" "$fake/mountinfo.good" "not PID 1"
 # The mask is right for the real thing: in the CI container (the four capabilities, no_new_privs from the gate's
 # `docker run`) the real /proc/self/status passes; on a host it is not run.
 if [[ -z ${FATHOM_TEST_HOST:-} ]]; then
