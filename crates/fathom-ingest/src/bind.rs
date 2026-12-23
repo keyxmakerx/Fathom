@@ -215,6 +215,8 @@ pub enum BoundNextHop {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Deferred {
+    /// The statement, by its place in the slice bound, that asked for the edge.
+    stmt: usize,
     kind: EdgeKind,
     from: FragNodeId,
     target: PendingTarget,
@@ -252,6 +254,13 @@ struct Builder {
     /// Edges between two nodes the same statement bound (`to: { node: n0 }`):
     /// nothing to resolve, so they skip the deferred pass.
     local_edges: Vec<FragEdge>,
+    /// The statement each of `local_edges` came from.
+    local_stmts: Vec<usize>,
+    /// The statement being bound, by its place in the slice.
+    at: usize,
+    /// The statements that wrote something: a node made, a field it did not have, an edge
+    /// written or kept pending (#540's final check: only these are kept from a BIG-IP paste).
+    used: BTreeSet<usize>,
 }
 
 pub(crate) fn bind(
@@ -261,7 +270,7 @@ pub(crate) fn bind(
     dict: &Dictionary,
     outcomes: &mut [Outcome],
 ) -> Fragment {
-    bind_with(tree, stmts, matches, dict, outcomes, None)
+    bind_with(tree, stmts, matches, dict, outcomes, None).0
 }
 
 /// [`bind`] for BIG-IP, where a second edge past a bound of one keeps the first. An HA unit
@@ -279,6 +288,20 @@ pub(crate) fn bind_keep_first(
     outcomes: &mut [Outcome],
     unread: &mut BTreeSet<u32>,
 ) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, Some(unread)).0
+}
+
+/// [`bind_keep_first`], and which statements, by their place in `stmts`, wrote something: a
+/// node made, a field the node did not have, an edge written or kept pending. A statement that
+/// repeats a value, conflicts with one, or asks for an edge past a bound wrote nothing.
+pub(crate) fn bind_keep_first_used(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    unread: &mut BTreeSet<u32>,
+) -> (Fragment, BTreeSet<usize>) {
     bind_with(tree, stmts, matches, dict, outcomes, Some(unread))
 }
 
@@ -289,7 +312,7 @@ fn bind_with(
     dict: &Dictionary,
     outcomes: &mut [Outcome],
     mut unread: Option<&mut BTreeSet<u32>>,
-) -> Fragment {
+) -> (Fragment, BTreeSet<usize>) {
     let keep_first = unread.is_some();
     let mut b = Builder {
         nodes: vec![FragNode {
@@ -302,6 +325,9 @@ fn bind_with(
         deferred: Vec::new(),
         hops: Vec::new(),
         local_edges: Vec::new(),
+        local_stmts: Vec::new(),
+        at: 0,
+        used: BTreeSet::new(),
     };
     b.index.insert(
         (NodeKind::Device.index(), None, String::new()),
@@ -350,6 +376,7 @@ fn bind_with(
         if quarantined {
             continue;
         }
+        b.at = idx;
         bind_statement(&mut b, tree, dict, stmt, m, outcomes);
     }
 
@@ -384,13 +411,25 @@ fn bind_with(
     // pinned `Fragment`, so unresolved is always Pending, never Broken.
     let mut edges: Vec<FragEdge> = Vec::new();
     let mut bounds = Bounds::default();
-    for edge in std::mem::take(&mut b.local_edges) {
-        if bounds.said(&edges, &edge) || keep_first && bounds.over(&edge) {
+    let local_stmts = std::mem::take(&mut b.local_stmts);
+    for (edge, at) in std::mem::take(&mut b.local_edges)
+        .into_iter()
+        .zip(local_stmts)
+    {
+        let said = bounds.said(&edges, &edge);
+        if said || keep_first && bounds.over(&edge) {
+            if !said {
+                // Past a bound, between nodes the statements made: every name in it is a node's
+                // (an HA unit's floating self IP names its VLAN as the unit's own does).
+                b.used.insert(at);
+            }
             continue;
         }
         bounds.add(&edge);
         edges.push(edge);
+        b.used.insert(at);
     }
+    let mut pending_stmts: Vec<usize> = Vec::new();
     let mut pending: Vec<PendingEdge> = Vec::new();
     // Which pending edges each (kind, from, target) has, so a duplicate is found among those
     // alone: one `from` with many targets (a self with many traffic groups) is not walked.
@@ -417,6 +456,12 @@ fn bind_with(
                 if !(said || keep_first && bounds.over(&edge)) {
                     bounds.add(&edge);
                     edges.push(edge);
+                    b.used.insert(deferred.stmt);
+                } else if !said {
+                    // Past a bound, to a node the bound statements define: the name is one the
+                    // paste gives an object, so the line says nothing that is not read elsewhere
+                    // (an HA unit's floating self IP names its VLAN as the unit's own does).
+                    b.used.insert(deferred.stmt);
                 }
             }
             None if deferred.also == Some(NodeKind::AddressSet) => {
@@ -451,6 +496,7 @@ fn bind_with(
                         bounds.add(&edge);
                         edges.push(edge);
                     }
+                    b.used.insert(deferred.stmt);
                     if let Some(o) = outcomes.get_mut(deferred.prov.line.0 as usize) {
                         o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
                     }
@@ -477,6 +523,7 @@ fn bind_with(
                 {
                     from.push(pending.len());
                     pending.push(edge);
+                    pending_stmts.push(deferred.stmt);
                 }
             }
         }
@@ -486,7 +533,8 @@ fn bind_with(
         // resolved edge was written above. Past a bound of one, a pending edge is not kept when
         // its `from` already has a resolved one, or an earlier pending one; its line is unread.
         let mut kept: Vec<PendingEdge> = Vec::new();
-        for edge in pending {
+        let mut kept_stmts: Vec<usize> = Vec::new();
+        for (edge, at) in pending.into_iter().zip(std::mem::take(&mut pending_stmts)) {
             if out_bound_one(edge.kind) && !bounds.out.insert((edge.kind.index(), edge.from.0)) {
                 if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
                     o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
@@ -497,15 +545,21 @@ fn bind_with(
                 continue;
             }
             kept.push(edge);
+            kept_stmts.push(at);
         }
         pending = kept;
+        pending_stmts = kept_stmts;
     }
+    b.used.extend(pending_stmts);
 
-    Fragment {
-        nodes: b.nodes,
-        edges,
-        pending,
-    }
+    (
+        Fragment {
+            nodes: b.nodes,
+            edges,
+            pending,
+        },
+        b.used,
+    )
 }
 
 /// The `from` and `to` ends the written edges already use, for each kind with a bound of one,
@@ -697,6 +751,9 @@ fn bind_statement(
         let owner = spec.owner.and_then(|o| local.get(o).copied());
         let (id, is_new) = b.upsert(kind, owner, &key);
         local.push(id);
+        if is_new {
+            b.used.insert(b.at);
+        }
         // Assign `ordinal` exactly once, at the moment the node is first
         // created — never on a later re-assertion, and never from the
         // statement's own line number, which would put the four different
@@ -715,6 +772,7 @@ fn bind_statement(
                     .saturating_sub(1) as u32;
                 if b.assert_node(id, FieldKey(k), BoundValue::U32(ordinal), prov, &mut diags) {
                     fields_written = fields_written.saturating_add(1);
+                    b.used.insert(b.at);
                 }
             }
         }
@@ -760,6 +818,7 @@ fn bind_statement(
                 Ok(value) => {
                     if b.assert_node(id, key_id, value, prov, &mut diags) {
                         fields_written = fields_written.saturating_add(1);
+                        b.used.insert(b.at);
                     }
                 }
                 Err(()) => diags.push(Diag::ValueUnparsed { key: key_id }),
@@ -816,14 +875,18 @@ fn bind_statement(
             }
         }
         match (local_to, target) {
-            (Some(to), _) => b.local_edges.push(FragEdge {
-                kind: spec.kind,
-                from,
-                to,
-                fields,
-                prov,
-            }),
+            (Some(to), _) => {
+                b.local_edges.push(FragEdge {
+                    kind: spec.kind,
+                    from,
+                    to,
+                    fields,
+                    prov,
+                });
+                b.local_stmts.push(b.at);
+            }
             (None, Some(target)) => b.deferred.push(Deferred {
+                stmt: b.at,
                 kind: spec.kind,
                 from,
                 target,

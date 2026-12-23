@@ -791,10 +791,127 @@ const MAX_PATH_BYTES: usize = 2 * 1024;
 /// split (fail closed). What the caps still allow is slow, measured in release builds: a pool
 /// member list of 249,000 words takes about 18 s, nested in further blocks about 79 s and 679 MB,
 /// against about 6 s for a real-shaped paste of 240,000 lines (#551). One self IP of 240,000
-/// lines each naming an undefined traffic group took 435 s before #540's final check; about 11 s
-/// now.
+/// lines each naming an undefined traffic group took 435 s before #540's final check; 11 to 23 s
+/// now, by machine.
 const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
 const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
+
+/// Where an entry's key ends, and whether the key takes one value. The key ends at the entry's
+/// last literal: `traffic-group` in `net self NAME traffic-group TG`, `hostname` in
+/// `sys global-settings hostname H`, `disabled` in `ltm virtual NAME disabled`. The key takes
+/// one value when the object holds one: the entry sets a field of the object from what follows
+/// the key (or states it, as `disabled` does), or gives the object an edge with a bound of one
+/// at the object's end (a self IP's one traffic group, its unit's one VLAN). A pool's members do
+/// not: each names a node of its own, and a pool has many.
+fn key_of(entry: &crate::dict::Entry) -> Option<(usize, bool)> {
+    use crate::dict::{EdgeTarget, PathSeg, ValueSpec};
+    let at = entry
+        .path
+        .iter()
+        .rposition(|seg| matches!(seg, PathSeg::Literal(_)))?;
+    let after = |name: &str| entry.capture_pos(name).is_some_and(|p| p > at);
+    // The nodes what follows the key names, and the nodes they own (a member's unit); the rest
+    // are the object's.
+    let value_node = |i: usize| {
+        let mut at = Some(i);
+        for _ in 0..entry.nodes.len() {
+            let Some(n) = at.and_then(|i| entry.nodes.get(i)) else {
+                return false;
+            };
+            if n.key.iter().flatten().any(|name| after(name)) {
+                return true;
+            }
+            at = n.owner;
+        }
+        false
+    };
+    let field = entry.nodes.iter().enumerate().any(|(i, n)| {
+        !value_node(i)
+            && n.fields.iter().any(|f| match &f.value {
+                ValueSpec::From { from, .. }
+                | ValueSpec::NextHopFrom { from }
+                | ValueSpec::AddressPrefix { from } => after(from),
+                ValueSpec::ConstEnum { .. }
+                | ValueSpec::ConstBool { .. }
+                | ValueSpec::NextHopConst { .. } => true,
+                _ => false,
+            })
+    });
+    let edge = entry.edges.iter().any(|e| {
+        let out_one = e.kind.out_bound_l0().max == Some(1);
+        let in_one = e.kind.in_bound_l0().max == Some(1);
+        match &e.to {
+            EdgeTarget::Node(to) => {
+                (out_one && !value_node(e.from)) || (in_one && !value_node(*to))
+            }
+            _ => out_one && !value_node(e.from),
+        }
+    });
+    Some((at, field || edge))
+}
+
+/// The paths of the BIG-IP entries whose key takes one value, as the dictionary writes them
+/// (`$` before a capture), for the generated tests to write each key twice.
+#[doc(hidden)]
+pub fn one_value_paths(dict: &Dictionary) -> Vec<Vec<String>> {
+    use crate::dict::PathSeg;
+    (0..)
+        .map_while(|i| dict.entry(i))
+        .filter(|e| e.id.starts_with("bigip/") && e.secret.is_none())
+        .filter(|e| key_of(e).is_some_and(|(_, one)| one))
+        .map(|e| {
+            e.path
+                .iter()
+                .map(|seg| match seg {
+                    PathSeg::Literal(l) => l.clone(),
+                    PathSeg::Capture(c) => format!("${}", c.trim_start_matches('$')),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The statements that give a one-value key a value again, on a later line of the same object:
+/// an earlier line already said the object's words and the key, whatever it said after them
+/// (`traffic-group`, `traffic-group ""`, `traffic-group traffic-group-local-only`, a quoted or
+/// non-ASCII name), and whether or not anything read it. A list's items on one line are not.
+fn said_again(
+    out: &Out,
+    matches: &[crate::dict::Match],
+    dict: &Dictionary,
+    original: usize,
+) -> BTreeSet<usize> {
+    let mut first: BTreeMap<Vec<&str>, u32> = BTreeMap::new();
+    let mut again = BTreeSet::new();
+    for (at, stmt) in out.stmts.iter().enumerate().take(original) {
+        let words: Vec<&str> = stmt
+            .path
+            .iter()
+            .map(|idx| crate::shape::seg_text(&out.tree, *idx))
+            .collect();
+        let line = stmt.line.0;
+        let key = matches
+            .get(at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+            .and_then(key_of);
+        if let Some((k, true)) = key {
+            if words
+                .get(..=k)
+                .and_then(|said| first.get(said))
+                .is_some_and(|l| *l != line)
+            {
+                again.insert(at);
+            }
+        }
+        for n in 1..=words.len() {
+            if let Some(prefix) = words.get(..n) {
+                first.entry(prefix.to_vec()).or_insert(line);
+            }
+        }
+    }
+    again
+}
 
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
@@ -1109,11 +1226,20 @@ fn allowlist(
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
     let mut unread: BTreeSet<u32> = BTreeSet::new();
-    let _ = crate::bind::bind_keep_first(&out.tree, &stmts, &picked, dict, &mut joint, &mut unread);
-    // Bound with the statements that were not kept too, a later edge past its bound is still
-    // past it: `traffic-group "traffic-group-1"` is not kept for its quotes, and the
-    // `traffic-group S3cretPw99 x` after it on the same self is not its first (the final check
-    // on #540). Only lines this leaves unread are taken from what is kept; nothing is added.
+    let (_, used_together) = crate::bind::bind_keep_first_used(
+        &out.tree,
+        &stmts,
+        &picked,
+        dict,
+        &mut joint,
+        &mut unread,
+    );
+    // #540's final check: a line is kept only when the binder used it, and the rule is that way
+    // round so that no shape is missed. Bound together with every statement a non-secret entry
+    // reads, kept or not, a statement must still have made a node, a field its node did not
+    // have, or an edge written or kept pending. A line past a bound, one that repeats or
+    // contradicts an earlier one (`hostname "a.b"` then `hostname S3cretPw99`), and one an
+    // earlier statement shadows writes nothing there, so it is destroyed whole.
     let claimed: Vec<Stmt> = claims
         .iter()
         .filter_map(|at| out.stmts.get(*at).cloned())
@@ -1125,7 +1251,7 @@ fn allowlist(
     let mut shadow: Vec<Outcome> = (0..line_count)
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
-    let _ = crate::bind::bind_keep_first(
+    let (_, used_claimed) = crate::bind::bind_keep_first_used(
         &out.tree,
         &claimed,
         &claimed_matches,
@@ -1133,6 +1259,21 @@ fn allowlist(
         &mut shadow,
         &mut unread,
     );
+    let used: BTreeSet<usize> = used_claimed
+        .iter()
+        .filter_map(|i| claims.get(*i).copied())
+        .filter(|at| {
+            together
+                .binary_search(at)
+                .is_ok_and(|i| used_together.contains(&i))
+        })
+        .collect();
+    // A key that takes one value, said again on a later line of the same object, is destroyed
+    // whatever the first said: a first line that wrote nothing (`traffic-group` with no value,
+    // `""`, `{ }`, a quoted or non-ASCII name, or the device's own `traffic-group-local-only`)
+    // does not make the second the first. tmsh prints each such key once per object.
+    let again = said_again(out, &matches, dict, original);
+    keep.retain(|at| used.contains(at) && !again.contains(at));
     keep.retain(|at| {
         out.stmts
             .get(*at)
@@ -1146,6 +1287,9 @@ fn allowlist(
                 // name and destroyed only `x`).
                 let longer = matches.get(*at).is_some_and(|m| m.consumed < s.path.len());
                 o.diags.is_empty()
+                    && shadow
+                        .get(s.line.0 as usize)
+                        .is_some_and(|o| o.diags.is_empty())
                     && !unread.contains(&s.line.0)
                     && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
             })

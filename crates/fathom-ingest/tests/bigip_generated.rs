@@ -591,3 +591,99 @@ fn a_planted_secret_never_survives_a_generated_paste() {
     }
     assert!(leaks.is_empty(), "{}", leaks.join("\n=====\n"));
 }
+
+/// #540's final check: for every key the reader takes one value of, a second line giving it a
+/// secret, after a first line that said anything (nothing, an empty or spaced quote, a block, a
+/// name outside ASCII, a name, a number, a word the device itself prints), in one block, in the
+/// block said again, and in the whole paste said twice. The second line never survives.
+#[test]
+fn a_second_line_for_a_one_value_key_never_keeps_a_secret() {
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let paths = fathom_ingest::bigip::one_value_paths(&dict);
+    // The keys the final check named are among them, so the family cannot quietly shrink.
+    for want in [
+        "net self $s traffic-group $t",
+        "net self $s vlan $v",
+        "sys global-settings hostname $h",
+    ] {
+        assert!(
+            paths.iter().any(|p| p.join(" ") == want),
+            "{want} is not a one-value key: {paths:?}"
+        );
+    }
+    let firsts = [
+        "",
+        "\"\"",
+        "\"two words\"",
+        "{ }",
+        "é-x",
+        "v1",
+        "/Common/v1",
+        "traffic-group-local-only",
+        "0",
+        "enabled",
+    ];
+    let mut rng = Rng(0x5eed_0540);
+    let mut leaks = Vec::new();
+    let mut cases = 0;
+    for path in &paths {
+        // The object: words up to its last name; the key: the words after it up to the value.
+        // The object: the words up to its last name; the key: the words after it, up to the
+        // value. A path with a name inside its key (a pool's member) is not one this family
+        // writes.
+        let key_end = path.iter().rposition(|w| !w.starts_with('$')).unwrap_or(0);
+        let object_end = path[..key_end]
+            .iter()
+            .rposition(|w| w.starts_with('$'))
+            .map_or(0, |i| i + 1);
+        if path[object_end..=key_end]
+            .iter()
+            .any(|w| w.starts_with('$'))
+        {
+            continue;
+        }
+        let head: Vec<String> = path[..object_end]
+            .iter()
+            .map(|w| match w.as_str() {
+                "$i" => "1.1".to_owned(),
+                w if w.starts_with('$') => "/Common/o1".to_owned(),
+                w => w.to_owned(),
+            })
+            .collect();
+        let head = head.join(" ");
+        let key = path[object_end..=key_end].join(" ");
+        for first in firsts {
+            for layout in 0..3 {
+                let s = secret(&mut rng);
+                let one = format!("{key} {first}").trim_end().to_owned();
+                let two = format!("{key} {s}");
+                let block = |lines: &[&str]| {
+                    let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
+                    format!("{head} {{\n{body}}}\n")
+                };
+                let text = match layout {
+                    0 => block(&[&one, &two]),
+                    1 => format!("{}{}", block(&[&one]), block(&[&two])),
+                    _ => block(&[&one, &two]).repeat(2),
+                };
+                let mut allowed: BTreeSet<String> = BTreeSet::new();
+                allowed.extend(head.split_whitespace().map(str::to_owned));
+                allowed.extend(one.split_whitespace().map(str::to_owned));
+                let out = ingest_bigip(text.as_bytes(), &dict).expect("within the caps");
+                let stored = out.capture.text();
+                let stray = strays(stored, &allowed);
+                cases += 1;
+                if kept(stored, &s) || !stray.is_empty() {
+                    leaks.push(format!("{text}---\n{stored}\nstray: {stray:?}"));
+                }
+            }
+        }
+    }
+    assert!(cases > 100, "only {cases} cases");
+    assert!(
+        leaks.is_empty(),
+        "{}",
+        leaks[..leaks.len().min(5)].join("\n=====\n")
+    );
+}
