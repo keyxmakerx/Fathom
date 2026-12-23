@@ -97,6 +97,39 @@
 .free-line__hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
 .free-line--selected .free-line__ink { stroke-width: 2.5; }
 .free-line__label { font-size: var(--t-micro); fill: var(--ink); paint-order: stroke; stroke: var(--page); stroke-width: 4px; }
+/* #444: one band round an HA pair's units. Behind the boxes; a click goes through it to the canvas. */
+.react-flow__node-pairBand { pointer-events: none; }
+.pair-band {
+  position: relative;
+  box-sizing: border-box;
+  border: var(--rule-hair) solid var(--muted);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+.pair-band__title {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pair-band__floats {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 8px;
+  border: var(--rule-hair) solid var(--ink);
+  background: var(--page);
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  white-space: nowrap;
+}
 .free-line--pair .free-line__ink { stroke: var(--caution); stroke-dasharray: 6 4; }
 .free-line--pair .free-line__hit { pointer-events: none; cursor: default; }
 .free-line__proposed { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }

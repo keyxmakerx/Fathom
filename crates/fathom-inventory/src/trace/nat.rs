@@ -23,7 +23,7 @@ use fathom_ir::generated::ir_types::{EdgeKind, NatPoolNatType, NatRuleSetNatType
 use fathom_ir::scalar::IpPrefix;
 use fathom_ir::value::{NatAction, NatScope};
 
-use super::{children, live, mask, prefix_has, Flow, Walk};
+use super::{children, dev_name, live, mask, prefix_has, Flow, Walk};
 use crate::element::display_name;
 
 /// Whether a scope or a match holds for this flow.
@@ -144,7 +144,7 @@ impl Walk<'_> {
                 r.line,
                 c.rule_name,
                 c.set_name,
-                display_name(self.g, dev)
+                dev_name(self.g, dev)
             )),
             (Some(r), _) => Ok(Some(r)),
             (None, Some((c, t))) => Ok(Some(self.applied_src(&c, t, src))),

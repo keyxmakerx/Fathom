@@ -174,7 +174,7 @@ export interface DrawingActions {
  * slot already fitted, a fixed slot) the same way a field edit can. */
 export type EditorChange =
   | { kind: 'device'; id: string; field: 'hostname' | 'role' | 'management_address' | 'os_version' | 'platform'; value: string | null }
-  | { kind: 'chassis'; id: string; field: 'serial'; value: string | null }
+  | { kind: 'chassis'; id: string; field: 'serial' | 'hostname'; value: string | null }
   | { kind: 'rack'; id: string; field: 'row' | 'bay' | 'label'; value: string | null }
   /** ADR-0060 decision 5: a rack's height in units, refused below anything mounted in it. */
   | { kind: 'rack-height'; id: string; heightU: number }

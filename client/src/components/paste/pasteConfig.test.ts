@@ -16,6 +16,7 @@ import { BOX_W, createFreeBox, moveFree } from '../../document/freeform';
 import { edgesIn, emptyDocument, findNode, parseNodeId } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
 import { viewOf } from '../../document/view';
+import { setChassisField } from '../../document/edit';
 import { writePlain } from '../../document/plain';
 import { Engine } from '../../engine/engine';
 import { Mirror } from '../../engine/mirror';
@@ -366,6 +367,32 @@ describe('previewPaste, a second unit of an HA pair', () => {
     const moved = viewOf(moveFree(pair.joinDoc!, [{ id: two.id, x: 400, y: 200 }]), []);
     const placed = moved.free.find((f) => f.id === two.id)!;
     expect([placed.x, placed.y, placed.pairOf]).toEqual([400, 200, undefined]);
+  });
+
+  it('draws one band round the pair, named by its group, with its traffic group and floating address (#444 P3)', () => {
+    const a = first();
+    const pair = previewPaste(mirror, a.addDoc, UNIT('bigip-b.example.net', '10.20.0.12', B), { x: 0, y: 0 }).pair!;
+    const view = viewOf(pair.joinDoc!, []);
+    expect(view.pairs).toHaveLength(1);
+    const band = view.pairs![0]!;
+    expect(band.deviceId).toBe(pair.deviceId);
+    expect(band.name).toBe('lb-pair1');
+    expect(band.groups).toEqual(['traffic-group-1']);
+    expect(band.floats).toEqual(['10.20.0.10']);
+    expect(band.unitIds.sort()).toEqual(view.free.map((f) => f.id).sort());
+    // One unit alone is no pair.
+    expect(viewOf(a.addDoc, []).pairs).toEqual([]);
+  });
+
+  it('renames a unit on its own, never its pair\'s device (#444 P3)', () => {
+    const a = first();
+    const pair = previewPaste(mirror, a.addDoc, UNIT('bigip-b.example.net', '10.20.0.12', B), { x: 0, y: 0 }).pair!;
+    const before = viewOf(pair.joinDoc!, []);
+    const b = before.free.find((f) => f.hostname === 'bigip-b.example.net')!;
+    expect(before.unplaced.find((c) => c.id === b.id)!.unitName).toBe(true);
+    const renamed = viewOf(setChassisField(pair.joinDoc!, b.id, 'hostname', 'lb-west-b'), []);
+    expect(renamed.free.map((f) => f.hostname).sort()).toEqual(['bigip-a.example.net', 'lb-west-b']);
+    expect(findNode(pair.joinDoc!, pair.deviceId)!.fields['Device.hostname']?.value).toBe('bigip-a.example.net');
   });
 
   it('draws the join on the card: the pair, what agrees, what is the unit\'s own, and the gate line', () => {

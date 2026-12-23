@@ -93,6 +93,9 @@ pub struct Hop {
     /// Policies that could not be placed (an unscoped set), listed apart.
     pub unplaced: Vec<PolicyLine>,
     pub unplaced_why: String,
+    /// #444 option A: at an HA pair, its units' names (the hop names the pair, never a unit,
+    /// because which one is active is state Fathom doesn't record). Empty elsewhere.
+    pub pair: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -179,6 +182,7 @@ impl Walk<'_> {
         if let Some(stop) = self.pool_stop.take() {
             self.t.members = self.member_walks(&stop);
         }
+        name_pairs(self.g, &mut self.t);
         self.t
     }
 
@@ -287,7 +291,7 @@ impl Walk<'_> {
         }
         self.t.hops.push(Hop {
             kind: "start",
-            title: display_name(self.g, dev),
+            title: dev_name(self.g, dev),
             detail: vec![match src {
                 Some(a) => format!("from {a}"),
                 None => "from this device".to_owned(),
@@ -355,7 +359,7 @@ impl Walk<'_> {
                 });
                 self.t.hops.push(Hop {
                     kind: "end",
-                    title: display_name(self.g, dev),
+                    title: dev_name(self.g, dev),
                     detail,
                     nodes: vec![dev.to_string()],
                     why: "The address is one this device holds.".to_owned(),
@@ -371,7 +375,7 @@ impl Walk<'_> {
                     .ok()
                     .and_then(|t| self.own_cover(dev, dest, t));
                 if let Some(l) = own.filter(|l| *l > 0) {
-                    let n = display_name(self.g, dev);
+                    let n = dev_name(self.g, dev);
                     let mut h = self.arrival(dev, ingress);
                     h.detail.extend(nat_lines.iter().cloned());
                     self.t.hops.push(h);
@@ -399,7 +403,7 @@ impl Walk<'_> {
             };
             let mut hop = Hop {
                 kind: "device",
-                title: display_name(self.g, dev),
+                title: dev_name(self.g, dev),
                 detail: {
                     let mut d = vec![format!(
                         "in on {}",
@@ -714,14 +718,14 @@ impl Walk<'_> {
                 .ok_or_else(|| {
                     format!(
                         "{} has no routing table named {name}",
-                        display_name(self.g, dev)
+                        dev_name(self.g, dev)
                     )
                 });
         }
         let names: Vec<String> = vrfs.iter().map(|v| self.table_name(Some(*v))).collect();
         Err(format!(
             "{} has a routing instance other than its default ({}), and which table this flow uses could not be established; start from one of its interfaces or an address it holds",
-            display_name(self.g, dev),
+            dev_name(self.g, dev),
             names.join(", ")
         ))
     }
@@ -745,7 +749,7 @@ impl Walk<'_> {
     /// The route `dev` uses for `dest` in table `t`. `depth` counts `next-table` hand-offs, so
     /// two tables that point at each other end in "could not establish".
     fn route(&self, dev: NodeId, dest: IpAddr, t: Table, depth: u8) -> Result<Chosen, String> {
-        let name = display_name(self.g, dev);
+        let name = dev_name(self.g, dev);
         if depth > 3 {
             return Err(format!(
                 "routes on {name} hand {dest} from table to table more than three times; the design may hold a loop between its VRFs"
@@ -882,7 +886,7 @@ impl Walk<'_> {
         t: Table,
         depth: u8,
     ) -> Result<Chosen, String> {
-        let name = display_name(self.g, dev);
+        let name = dev_name(self.g, dev);
         let node = self.g.node(r).ok_or("the route is gone")?;
         let words = format!("static route {addr}/{len}");
         let hops = static_route::next_hop(node)
@@ -1036,7 +1040,7 @@ impl Walk<'_> {
     fn arrival(&self, dev: NodeId, ingress: Option<NodeId>) -> Hop {
         Hop {
             kind: "device",
-            title: display_name(self.g, dev),
+            title: dev_name(self.g, dev),
             detail: vec![format!(
                 "in on {}",
                 ingress.map_or("the start".to_owned(), |u| display_name(self.g, u))
@@ -1128,7 +1132,7 @@ impl Walk<'_> {
     /// its VPN address, else the one offering the longest subnet covering it. None when no VPN of
     /// `dev` covers `dest`.
     fn vpn_choice(&self, dev: NodeId, dest: IpAddr) -> Result<Option<VpnWay>, String> {
-        let name = display_name(self.g, dev);
+        let name = dev_name(self.g, dev);
         let mut found: Vec<VpnWay> = Vec::new();
         let mut in_range: Vec<String> = Vec::new();
         for vpn in parents(self.g, dev, EdgeKind::OverlayMember) {
@@ -1206,7 +1210,7 @@ impl Walk<'_> {
 
     /// The device hop that sends the flow into a VPN, and the VPN hop to the member.
     fn vpn_hops(&self, dev: NodeId, ingress: Option<NodeId>, v: &VpnWay) -> (Hop, Hop) {
-        let name = display_name(self.g, dev);
+        let name = dev_name(self.g, dev);
         let member = display_name(self.g, v.member);
         let what = match &v.offered {
             Some(p) => format!("{member} offers {}/{} on {}", p.addr, p.len, v.vpn_name),
@@ -1303,17 +1307,17 @@ impl Walk<'_> {
     /// Whether the tunnel is up, and the path between the two gateways, are not read.
     fn cross(&self, dev: NodeId, unit: NodeId) -> Result<(Hop, NodeId, NodeId), String> {
         let name = display_name(self.g, unit);
-        let dev_name = display_name(self.g, dev);
+        let here = dev_name(self.g, dev);
         let vpn = match parents(self.g, unit, EdgeKind::BindsInterface).as_slice() {
             [v] => *v,
             [] => {
                 return Err(format!(
-                    "{name} on {dev_name} is a tunnel interface that no IPsec VPN in the design is bound to, so where it leads could not be established"
+                    "{name} on {here} is a tunnel interface that no IPsec VPN in the design is bound to, so where it leads could not be established"
                 ))
             }
             _ => {
                 return Err(format!(
-                    "more than one IPsec VPN is bound to {name} on {dev_name}, so which one carries the flow could not be established"
+                    "more than one IPsec VPN is bound to {name} on {here}, so which one carries the flow could not be established"
                 ))
             }
         };
@@ -1323,7 +1327,7 @@ impl Walk<'_> {
         if let [gw] = gws.as_slice() {
             if let Some(ext) = children(self.g, *gw, EdgeKind::ExternalInterface).first() {
                 how.push(format!(
-                    "IKE leaves {dev_name} by {}",
+                    "IKE leaves {here} by {}",
                     display_name(self.g, *ext)
                 ));
             }
@@ -1346,24 +1350,21 @@ impl Walk<'_> {
                 }
                 [] => {
                     return Err(match children(self.g, *tun, EdgeKind::TunnelPeer).first() {
-                        Some(p) => format!(
-                            "{vpn_name} on {dev_name} leads to {}",
-                            self.external(*p)
-                        ),
+                        Some(p) => format!("{vpn_name} on {here} leads to {}", self.external(*p)),
                         None => format!(
-                            "the tunnel {vpn_name} on {dev_name} belongs to has no far end in the design"
-                        ),
+                        "the tunnel {vpn_name} on {here} belongs to has no far end in the design"
+                    ),
                     })
                 }
                 _ => {
                     return Err(format!(
-                        "the tunnel {vpn_name} on {dev_name} belongs to has more than two ends"
+                        "the tunnel {vpn_name} on {here} belongs to has more than two ends"
                     ))
                 }
             }
         } else if tunnels.len() > 1 {
             return Err(format!(
-                "{vpn_name} on {dev_name} is an end of more than one tunnel in the design"
+                "{vpn_name} on {here} is an end of more than one tunnel in the design"
             ));
         } else {
             self.far_by_gateways(dev, vpn, &gws, &mut how)?
@@ -1373,10 +1374,10 @@ impl Walk<'_> {
             .g
             .device_of(far_vpn)
             .ok_or_else(|| format!("{} is on no device", display_name(self.g, far_vpn)))?;
-        let far_name = display_name(self.g, far_dev);
+        let far_name = dev_name(self.g, far_dev);
         if far_dev == dev {
             return Err(format!(
-                "{vpn_name} on {dev_name} leads back to {dev_name}; the design may hold a loop"
+                "{vpn_name} on {here} leads back to {here}; the design may hold a loop"
             ));
         }
         let far_vpn_name = display_name(self.g, far_vpn);
@@ -1390,7 +1391,7 @@ impl Walk<'_> {
         };
         let far_unit_name = display_name(self.g, far_unit);
         let mut detail = vec![
-            format!("from {name} on {dev_name}"),
+            format!("from {name} on {here}"),
             format!("to {far_unit_name} on {far_name} ({far_vpn_name})"),
         ];
         detail.extend(how);
@@ -1422,7 +1423,7 @@ impl Walk<'_> {
         gws: &[NodeId],
         how: &mut Vec<String>,
     ) -> Result<NodeId, String> {
-        let dev_name = display_name(self.g, dev);
+        let dev_name = dev_name(self.g, dev);
         let vpn_name = display_name(self.g, vpn);
         let gw = match gws {
             [g] => *g,
@@ -1522,7 +1523,7 @@ impl Walk<'_> {
     /// port on the device that holds `next`.
     fn leave(&self, dev: NodeId, unit: NodeId, next: IpAddr) -> Result<(Vec<Hop>, NodeId), String> {
         let name = display_name(self.g, unit);
-        let dev_name = display_name(self.g, dev);
+        let dev_name = dev_name(self.g, dev);
         let iface = self
             .g
             .owner(unit)
@@ -1883,7 +1884,7 @@ impl Walk<'_> {
                 kind: MissKind::Back,
             });
         }
-        let dev_name = display_name(self.g, dev);
+        let dev_name = dev_name(self.g, dev);
         if self.owns(dev, next) {
             return Ok((hops, far));
         }
@@ -1973,7 +1974,7 @@ impl Walk<'_> {
         path: &[NodeId],
         mk: &dyn Fn(NodeId, Option<&str>) -> Option<Hop>,
     ) -> Result<(Vec<Hop>, NodeId), Miss> {
-        let dev_name = display_name(self.g, dev);
+        let dev_name = dev_name(self.g, dev);
         let mut on_path = path.to_vec();
         if !on_path.contains(&dev) {
             on_path.push(dev);
@@ -2542,6 +2543,59 @@ fn edge_field<'a, T: std::any::Any>(e: &'a fathom_graph::Edge, name: &str) -> Op
 
 fn live(g: &Graph, n: NodeId) -> bool {
     g.node(n).is_some_and(|node| node.absent_since.is_none())
+}
+
+/// #444 option A: an HA pair is one `Device` that names its sync-failover group and has two or
+/// more units, each a chassis with its own name (the join of a second unit's paste writes them).
+/// Its name is the group's, without the partition (`/Common/dg-web` is `dg-web`): the device's
+/// own hostname is the first unit's, so naming the pair by it would name a unit.
+pub fn pair_of(g: &Graph, dev: NodeId) -> Option<(String, Vec<String>)> {
+    use fathom_ir::generated::accessors::{chassis, device};
+    if dev.kind != NodeKind::Device {
+        return None;
+    }
+    let group = device::ha_group(g.node(dev)?).ok()?.0.as_str();
+    let units: Vec<String> = children(g, dev, EdgeKind::HasChassis)
+        .into_iter()
+        .filter_map(|c| chassis::hostname(g.node(c)?).ok())
+        .map(|h| h.0.clone())
+        .collect();
+    if units.len() < 2 {
+        return None;
+    }
+    let short = group
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(group);
+    Some((short.to_owned(), units))
+}
+
+/// A device's name in a trace: an HA pair's own (see [`pair_of`]), otherwise its display name.
+pub(crate) fn dev_name(g: &Graph, dev: NodeId) -> String {
+    pair_of(g, dev).map_or_else(|| display_name(g, dev), |(name, _)| name)
+}
+
+/// Each hop at an HA pair names the pair and lists its units; the walks to and back from a
+/// pool's members too.
+fn name_pairs(g: &Graph, t: &mut Trace) {
+    for h in &mut t.hops {
+        if !matches!(h.kind, "start" | "device" | "pool" | "end") || !h.pair.is_empty() {
+            continue;
+        }
+        let Some(ElementId::Node(dev)) = h.nodes.first().and_then(|n| parse_display_id(g, n))
+        else {
+            continue;
+        };
+        if let Some((name, units)) = pair_of(g, dev) {
+            h.title = name;
+            h.pair = units;
+        }
+    }
+    for m in &mut t.members {
+        name_pairs(g, &mut m.to);
+        name_pairs(g, &mut m.back);
+    }
 }
 
 fn children(g: &Graph, n: NodeId, k: EdgeKind) -> Vec<NodeId> {
