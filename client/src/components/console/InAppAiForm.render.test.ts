@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import type { InAppAi } from '../../api/console';
+import { parseInAppAiTest, type InAppAi, type InAppAiTest } from '../../api/console';
 import type { PendingSetting } from '../../api/adminConsole';
 import { DELAY_WORDS, InAppAiView, KEEPS, PendingAiChanges } from './InAppAiForm';
 
@@ -29,7 +29,7 @@ describe("Admin › AI: Fathom's own AI", () => {
     expect(html(base)).toContain('Off.');
   });
 
-  it('says what is set up, that the key is never shown again, and that nothing calls it yet', () => {
+  it('says what is set up, that the key is never shown again, and that only the test calls it', () => {
     const out = html({
       ...base,
       configured: true,
@@ -42,7 +42,7 @@ describe("Admin › AI: Fathom's own AI", () => {
     expect(out).toContain('Anthropic');
     expect(out).toContain('claude-sonnet-5-6');
     expect(out).toContain('never shown again');
-    expect(out).toContain('nothing calls it yet');
+    expect(out).toContain('Only the connection test below calls it');
   });
 
   it('names the server switch when it is what stops it', () => {
@@ -118,5 +118,18 @@ describe("Admin › AI: Fathom's own AI", () => {
     expect(DELAY_WORDS).toContain('on your signature alone');
     expect(DELAY_WORDS).toContain('any admin can cancel');
     expect(DELAY_WORDS).not.toContain('needs a second operator');
+  });
+
+  it('offers the test only for a setup that would run, and says what came back in words', () => {
+    const on = { ...base, configured: true, provider: 'anthropic' as const, host: 'api.anthropic.com', model: 'm', keyOnFile: true, wouldRun: true };
+    const view = (ai: InAppAi, tested: InAppAiTest | null) =>
+      renderToStaticMarkup(createElement(InAppAiView, { ai, onTest: () => {}, tested }));
+    expect(view(on, null)).toContain('Test connection');
+    expect(view({ ...on, wouldRun: false }, null)).not.toContain('Test connection');
+    expect(view(on, { ok: true, reason: '', reply: 'ok', callsToday: 1, cap: 100 })).toContain('1 of 100 calls used today');
+    const bad = view(on, { ok: false, reason: 'the provider refused the key', reply: '', callsToday: 2, cap: 100 });
+    expect(bad).toContain('It did not work');
+    expect(bad).toContain('the provider refused the key');
+    expect(() => parseInAppAiTest(new TextEncoder().encode('{"ok":"yes"}'))).toThrow();
   });
 });

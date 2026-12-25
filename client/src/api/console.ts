@@ -636,6 +636,35 @@ export async function fetchInAppAi(): Promise<InAppAi> {
   return parseInAppAi(await signedFetch('GET', '/admin/ai/in-app'));
 }
 
+/** What one connection test answered (`POST /admin/ai/in-app/test`): it worked or why not, in words, and
+ * how many of today's calls are used. Never the key. */
+export interface InAppAiTest {
+  ok: boolean;
+  reason: string;
+  reply: string;
+  callsToday: number;
+  cap: number;
+}
+
+export function parseInAppAiTest(bytes: Uint8Array): InAppAiTest {
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  } catch {
+    throw new Error('malformed AI connection test: not JSON');
+  }
+  if (typeof o.ok !== 'boolean' || typeof o.reason !== 'string' || typeof o.reply !== 'string') {
+    throw new Error('malformed AI connection test');
+  }
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  return { ok: o.ok, reason: o.reason, reply: o.reply, callsToday: n(o.callsToday), cap: n(o.cap) };
+}
+
+/** One call to the saved model with a fixed one-word prompt and no design text. Counted against the day's cap. */
+export async function testInAppAi(): Promise<InAppAiTest> {
+  return parseInAppAiTest(await signedFetch('POST', '/admin/ai/in-app/test', new Uint8Array()));
+}
+
 export interface InAppAiSettings {
   provider: InAppProvider;
   /** Empty for a hosted provider; the listed host for a compatible server. */

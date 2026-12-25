@@ -169,6 +169,7 @@ async function main() {
     // ADR-0109: `?ai=set` is a saved setting, `?ai=stopped` one the server switch holds off,
     // `?ai=hosts` an operator who listed a self-hosted server. The default is nothing saved.
     if (p === '/admin/ai') return json({ server: { allowed: aiScene !== 'stopped', reason: aiScene === 'stopped' ? 'Reviewing AI access' : null, version: 2 }, keys: [] });
+    if (method === 'POST' && p === '/admin/ai/in-app/test') return json({ ok: true, reason: '', reply: 'ok', callsToday: 1, cap: 100 });
     if (p === '/admin/ai/in-app') {
       const providers = [
         { word: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com' },

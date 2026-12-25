@@ -309,10 +309,11 @@ preflight could not be established from the build machine (it cannot reach the A
 answers it with a stand-in. If real browsers show "Not checked yet" for everything, that is the
 first thing to look at.
 
-### Fathom's own AI (ADR-0109, settings only so far)
+### Fathom's own AI (ADR-0109, settings and a connection test so far)
 
-Off by default; nothing is saved until an admin saves it on Admin › AI. **No version of Fathom calls a model
-yet**: what is built is the place to say which provider, model and key, and the checks on them.
+Off by default; nothing is saved until an admin saves it on Admin › AI. **The only call Fathom makes to a
+model is the connection test** (Admin › AI › Test connection): one fixed line, no design text. Nothing else
+calls it yet.
 
 - **`FATHOM_AI_HOSTS`**: comma-separated host names (no scheme, port or path; port 443 is used) of
   OpenAI-compatible servers, a self-hosted one included, that an admin may pick. Unset offers none. A hosted
@@ -326,6 +327,13 @@ yet**: what is built is the place to say which provider, model and key, and the 
   ask for. Where there is none (one admin, or an admin and the seats they asked for), it applies after the 24
   hours on the requester's signature alone, as the mail settings do. The key is never shown again; Remove on
   Admin › AI takes the whole setup away.
+- **`FATHOM_AI_DAILY_CALLS`**: the most calls to the provider in a day (UTC), for the whole server; 1 to 100000,
+  unset is 100. A call past it is refused and says so. Every call, made or refused for the cap, is on the site
+  chain with the provider, host, model, who asked and the tokens counted, and never the prompt, the answer or the key.
+- **Where it connects.** A hosted provider is reached only when every address its name resolves to is public. A
+  host you listed in `FATHOM_AI_HOSTS` is refused at connect if any address is loopback, link-local (cloud metadata
+  such as 169.254.169.254 and 169.254.170.2), multicast or reserved; a private network address is allowed, because
+  that is where a self-hosted server lives. Redirects are never followed. The key goes in one header and nowhere else.
 - **To stop it at once**, turn AI off on Admin › AI ("AI on this server"); that stops this too.
 
 ### Outside vaults (part four)

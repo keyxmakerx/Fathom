@@ -18,6 +18,17 @@ shapes, TLS and SSRF, in `/mnt/project-files/briefs/in-app-ai/lookups-2026-12-25
 regional, pricing or terms behaviour is marked *not established* and must be looked up, with source and date, before
 this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
 
+## As built, step 3 (2026-12-25): the first call, a connection test
+
+Admin › AI › Test connection sends one fixed line, with no design text, to the saved provider. Behind the server
+switch; capped by `FATHOM_AI_DAILY_CALLS` (migration `0332`); each call on the site chain (migration `0333`).
+Connect-time rules (OWASP SSRF cheat sheet, read 2026-12-25): a hosted provider only at public addresses; a listed
+host never at loopback, link-local (metadata), multicast or reserved, and, a call for review, **allowed at a private
+address**, since that is where a self-hosted server lives. Headers are pinned and tested to the byte; the key is in one
+header; Gemini uses `x-goog-api-key`. Reading a design for a person's question is the next step, not built.
+The dated re-read is in the look-ups file, section 7: rustls 0.23.47 exists (the pin is 0.23.46; the fix is for TLS 1.3
+servers), and the OWASP LLM list has a 2026 edition (one source read).
+
 ## As built, step 2 (2026-12-25): a design kept from every model
 
 Migration `0331` adds `design_ai_blocks` and the chain entry types `design_ai_blocked` and `design_ai_unblocked`.

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
-import { fetchInAppAi, requestInAppAiRemoval, requestInAppAiSetting, type InAppAi, type InAppProvider, type PendingChange } from '../../api/console';
+import { fetchInAppAi, requestInAppAiRemoval, requestInAppAiSetting, testInAppAi, type InAppAi, type InAppAiTest, type InAppProvider, type PendingChange } from '../../api/console';
 import { cancelSettingChange, fetchPending, type PendingSetting } from '../../api/adminConsole';
 import { describeConsoleError } from './describeConsoleError';
 import '../../styles/console.css';
@@ -26,7 +26,17 @@ export const KEEPS: Record<InAppProvider, string> = {
   compatible: "A server you name keeps what it is sent under its own operator's terms, which Fathom cannot see.",
 };
 
-export function InAppAiView({ ai }: { ai: InAppAi }) {
+export function InAppAiView({
+  ai,
+  onTest,
+  testing = false,
+  tested = null,
+}: {
+  ai: InAppAi;
+  onTest?: () => void;
+  testing?: boolean;
+  tested?: InAppAiTest | null;
+}) {
   const provider = ai.providers.find((p) => p.word === ai.provider);
   return (
     <div className="console-ai__inapp" data-testid="in-app-ai-status">
@@ -45,7 +55,7 @@ export function InAppAiView({ ai }: { ai: InAppAi }) {
           <strong>Set up:</strong> {provider?.label ?? ai.provider} at <code>{ai.host}</code>, model <code>{ai.model}</code>
           {ai.keyOnFile ? ', key saved (never shown again)' : ''}.{' '}
           {ai.wouldRun
-            ? 'It would run, but nothing calls it yet.'
+            ? 'It would run. Only the connection test below calls it so far.'
             : ai.serverSwitchAllowed
               ? 'It would not run.'
               : 'It would not run: AI is turned off on this server above.'}
@@ -53,8 +63,29 @@ export function InAppAiView({ ai }: { ai: InAppAi }) {
       )}
       <p className="console__note">
         When it is built, only the parts of a design a person’s own settings allow are sent to the provider you choose, and a person accepts
-        every change. Nothing is sent now.
+        every change. Today the only thing ever sent is the connection test’s one fixed line, with no design text.
       </p>
+      {onTest && ai.wouldRun && (
+        <div className="console-ai__test">
+          <button type="button" onClick={onTest} disabled={testing}>
+            {testing ? 'Testing…' : 'Test connection'}
+          </button>
+          {tested && (
+            <p role={tested.ok ? 'status' : 'alert'} data-testid="in-app-ai-test">
+              {tested.ok ? (
+                <>
+                  <strong>It answered:</strong> “{tested.reply}”.
+                </>
+              ) : (
+                <>
+                  <strong>It did not work:</strong> {tested.reason}.
+                </>
+              )}{' '}
+              {tested.callsToday} of {tested.cap} calls used today.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -106,6 +137,8 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [tested, setTested] = useState<InAppAiTest | null>(null);
   const [saved, setSaved] = useState<PendingChange | null>(null);
   const [waiting, setWaiting] = useState<PendingSetting[]>([]);
 
@@ -177,7 +210,25 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
   return (
     <form className="console__form console-ai__form" onSubmit={submit} aria-label="Fathom’s own AI">
       <div className="console__form-title">Fathom’s own AI</div>
-      <InAppAiView ai={ai} />
+      <InAppAiView
+        ai={ai}
+        testing={testing}
+        tested={tested}
+        onTest={() => {
+          setTesting(true);
+          setError(null);
+          testInAppAi().then(
+            (t) => {
+              setTested(t);
+              setTesting(false);
+            },
+            (e: unknown) => {
+              setError(describeConsoleError(e));
+              setTesting(false);
+            },
+          );
+        }}
+      />
       <label className="console__label" htmlFor="inapp-ai-provider">
         Provider
       </label>
