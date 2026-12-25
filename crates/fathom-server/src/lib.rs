@@ -129,6 +129,7 @@ pub mod org_sealed;
 pub mod org_tags;
 pub mod outbound_tls;
 pub mod passkeys;
+pub mod picture_count;
 pub mod plan_approval;
 pub mod plan_stops;
 pub mod repo;
