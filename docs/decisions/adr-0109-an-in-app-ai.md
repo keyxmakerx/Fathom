@@ -24,7 +24,9 @@ Migration `0331` adds `design_ai_blocks` and the chain entry types `design_ai_bl
 Anyone who can Draw on a design marks it (tightening); only a Steward clears it (loosening). A marked design is read by
 no AI. It is left out of the list, answers *not found* as a design never made does, and keeps the organisation's order
 jobs hidden while any design is marked. Two calls to review: the mark also binds the connected apps already built, and
-an order job can name a device in any design, so one marked design hides every order job. No model is called.
+an order job can name a device in any design, so one marked design hides every order job. The director accepted both
+(2026-12-25). Hiding only the jobs that name something in a marked design is a later refinement, not built: the broad
+rule fails safe. No model is called.
 
 ## As built, step 1 (2026-12-25): settings only
 

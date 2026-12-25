@@ -20,7 +20,7 @@ export function AiBlockView({ state, problem, busy, onSet }: AiBlockViewProps) {
   return (
     <div className="reading-engines__body" data-testid="ai-block">
       <p className="reading-engines__lede">
-        A design kept from AI is not read for any AI: not by an app you have connected, and not by Fathom's own. It is
+        A design kept from AI is not read for any AI: not by an app you have connected (Claude, for example), and not by Fathom's own. It is
         left out of the lists an AI is shown and reads as if it were not there. Anyone who can draw on it can keep it
         from AI. Only a Steward can let AI read it again.
       </p>
