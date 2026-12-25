@@ -2140,12 +2140,24 @@ async fn a_drawn_item_ends_and_the_unit_is_placed_in_one_change_and_one_undo_rev
     // And it can be redone.
     let redo = Edit {
         revive: vec![node.clone()],
-        end: vec![drawn],
+        end: vec![drawn.clone()],
         ..Edit::default()
     };
     site.write(steward, Way::Change, a, &redo)
         .await
         .expect("redone");
+    // Once the unit is put back, a redo cannot bring it, and so does not take the drawn item
+    // away either: the refusal is of the whole write.
+    site.write(steward, Way::Change, a, &undo)
+        .await
+        .expect("undone");
+    site.put_back(steward, &stock.purchase, &unit)
+        .await
+        .expect("put back");
+    let out = refused_nodes(site.write(steward, Way::Change, a, &redo).await);
+    assert_eq!(out, BTreeSet::from([node.clone()]));
+    let graph = site.head(a).await.1;
+    assert!(live(&graph, &drawn) && !live(&graph, &node));
 }
 
 // ---------------------------------------------------------------------------
