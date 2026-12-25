@@ -62,7 +62,7 @@ import { linkTarget } from './links';
 import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
 import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
-import { buildSearchIndex, type Hit } from './search';
+import { buildSearchIndex, stockSearchRows, type Hit } from './search';
 import { useWorkKinds } from './useWorkKinds';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
@@ -506,14 +506,22 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const searchIndex = useMemo(
     () =>
       findArmed || ls.find
-        ? buildSearchIndex({ devices: rowsByKind.devices ?? [], ports: rowsByKind.ports ?? [], racks: rowsByKind.racks ?? [], cables: rowsByKind.cables ?? [], idx: placeIdx, prefixes: background?.prefixData, vlans: background?.vlans })
+        ? buildSearchIndex({ devices: rowsByKind.devices ?? [], ports: rowsByKind.ports ?? [], racks: rowsByKind.racks ?? [], cables: rowsByKind.cables ?? [], idx: placeIdx, prefixes: background?.prefixData, vlans: background?.vlans, stock: doc ? stockSearchRows(doc) : [] })
         : null,
-    [findArmed, ls.find, rowsByKind, placeIdx, background],
+    [findArmed, ls.find, rowsByKind, placeIdx, background, doc],
   );
+  // The stock item find asked for: On hand opens it.
+  const [stockFocus, setStockFocus] = useState<string | undefined>(undefined);
   const openHit = (h: Hit) => {
     setPrefs(null);
     setNotice(null);
     setAdding(null);
+    if (h.row.key.startsWith('stock-item:')) {
+      setStockFocus(h.row.key);
+      setOnHand(true);
+      push({ kind: 'parts', q: '', sorts: [], view: '', open: '', tab: '', find: '' });
+      return;
+    }
     push({ kind: h.kind, q: '', sorts: [], view: '', open: h.row.key, tab: '', find: '' });
   };
 
@@ -670,6 +678,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   }, [onPrintableChange, doc, kind, kindLabel, columns, rows, q]);
 
   const switchKind = (next: Kind) => {
+    setStockFocus(undefined);
     push({ kind: next, q: '', sorts: [], view: '', open: '', tab: '' });
     setPrefs(null);
     setNotice(null);
@@ -1251,7 +1260,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
               <ReceiveOrder.Provider value={verify ? receiving.startOrder : null}>
-                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} focus={stockFocus} />
               </ReceiveOrder.Provider>
             </div>
           ) : kind === 'everywhere' ? (

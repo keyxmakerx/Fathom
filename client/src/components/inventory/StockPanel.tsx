@@ -7,31 +7,37 @@
 // plans a swap, to keep one for the step; a teacher, to show a lab's spares. Read sees it; Draw edits it.
 
 import { WorkFields } from '../work/WorkFields';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 
 import { readFacts } from '../../document/facts';
 import { foldFrom } from '../../document/freeform';
 import type { Document } from '../../document/model';
 import { verifiedText, type VerifiedMap } from './lastVerified';
 import {
+  CONDITIONS,
+  CONDITION_LABEL,
   PART_LABEL,
   STATE_LABEL,
+  WIPED_LABEL,
   STOCK_PARTS,
   STOCK_STATES,
   addStock,
   addStore,
   backToSpare,
   belowMinimum,
+  fittedMissing,
   itemTitle,
   lend,
   listStock,
   listStores,
+  markMissing,
   markOnOrder,
+  offReasonWords,
   readStockRows,
   removeStock,
   removeStore,
-  retire,
   sendToRepair,
+  setMissing,
   setStockItem,
   setStockLevel,
   setStore,
@@ -41,6 +47,8 @@ import {
   storeView,
   takeFromStock,
   takeOutToStock,
+  type Condition,
+  type FittedMissing,
   type NewStock,
   type StockItemView,
   type StockPart,
@@ -54,6 +62,9 @@ import { getSession } from '../../state/sessionState';
 import { ScanButton } from '../phone/ScanButton';
 import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
 import { SpareFirmware } from './SpareFirmware';
+import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
+import { DevicePhoto } from '../docs/DevicePhoto';
+import { DocsSection } from '../docs/DocsSection';
 import './stock.css';
 
 function actorOpts(): { actor: string } | undefined {
@@ -73,16 +84,24 @@ function attempt(apply: () => void, setError: (e: string | null) => void): boole
   }
 }
 
-type Show = 'on_hand' | 'on_order' | 'in_transit' | 'in_repair' | 'lent' | 'retired' | 'all';
+type Show = 'on_hand' | 'on_order' | 'in_transit' | 'in_repair' | 'lent' | 'missing' | 'retired' | 'all';
 const SHOWS: readonly { key: Show; label: string; states: readonly StockState[] | undefined }[] = [
   { key: 'on_hand', label: 'On hand', states: ['spare', 'reserved'] },
   { key: 'on_order', label: 'On order', states: ['on_order'] },
   { key: 'in_transit', label: 'In transit', states: ['in_transit'] },
   { key: 'in_repair', label: 'Away for repair', states: ['in_repair'] },
   { key: 'lent', label: 'Lent out', states: ['lent'] },
-  { key: 'retired', label: 'Retired', states: ['retired'] },
+  { key: 'missing', label: 'Missing', states: ['missing'] },
+  { key: 'retired', label: 'Written off', states: ['retired'] },
   { key: 'all', label: 'All', states: undefined },
 ];
+
+/** The chip that lists an item, for find. */
+function showFor(doc: Document, itemId: string | undefined): Show | null {
+  const item = itemId ? listStock(doc).find((i) => i.id === itemId) : undefined;
+  if (!item) return null;
+  return SHOWS.find((s) => s.states?.includes(item.state))?.key ?? 'all';
+}
 
 function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
@@ -101,6 +120,7 @@ function stateLine(doc: Document, i: StockItemView): string {
   const shipment = shipmentWords(i);
   if (shipment) bits.push(shipment);
   if (i.due) bits.push(`due ${i.due}`);
+  if (i.state === 'missing' && i.missingSince) bits.push(`since ${i.missingSince}`);
   if (i.state === 'reserved' && i.reservedFor) {
     const step = doc.nodes.find((n) => n.id === i.reservedFor);
     const words = step?.fields['PlanStep.change'];
@@ -135,22 +155,47 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
     bin: item.bin ?? '',
     note: item.note ?? '',
     version: item.version ?? '',
+    condition: item.condition ?? '',
   });
-  const [verb, setVerb] = useState<'' | 'repair' | 'lend' | 'order' | 'take'>('');
+  const [verb, setVerb] = useState<'' | 'repair' | 'lend' | 'order' | 'take' | 'missing'>('');
+  const [writingOff, setWritingOff] = useState(false);
+  // ADR-0110: a written-off or missing item is brought back before anything else is done with it.
+  const gone = item.state === 'retired' || item.state === 'missing';
   const [extra, setExtra] = useState({ rma: '', due: '', issue: '', to: '', take: '1' });
   const set = (k: keyof typeof form, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const run = (f: () => Document) => attempt(() => apply(f()), setError);
-  const custom = fieldsOf(doc, item.id, fieldDefs).filter((r) => !r.def.archived);
+  const rows = fieldsOf(doc, item.id, fieldDefs).filter((r) => !r.def.archived);
+  const custom = rows.filter((r) => !r.removed);
+  // A device taken out of the drawing keeps the device's own fields: read here, not edited as a spare's.
+  const carried = rows.filter((r) => r.removed && r.value);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(custom.map((r) => [r.def.id, r.value ?? ''])));
+
+  const whyWords = item.state === 'retired' ? `${offReasonWords(item)}.${item.wiped ? ` Data wiped: ${WIPED_LABEL[item.wiped].toLowerCase()}.` : ''}` : null;
+  const about = (
+    <>
+      {whyWords ? <p className="stock__note">{whyWords}</p> : null}
+      {item.state === 'missing' && item.missingSince ? <p className="stock__note">Missing since {item.missingSince}.</p> : null}
+      {carried.length > 0 ? <p className="stock__note">{carried.map((r) => `${r.def.name}: ${r.value}`).join(' · ')}</p> : null}
+    </>
+  );
+  const pictures = (
+    <div className="stock__pictures">
+      <DevicePhoto ownerId={item.id} name={itemTitle(item)} />
+      <DocsSection ownerId={item.id} model={item.model} />
+    </div>
+  );
 
   if (!canDraw) {
     return (
       <div className="stock__detail">
+        {about}
+        {item.condition ? <p className="stock__note">Condition: {CONDITION_LABEL[item.condition]}.</p> : null}
         {custom.length > 0 ? (
           <p className="stock__note">{custom.filter((r) => r.value).map((r) => `${r.def.name}: ${r.value}`).join(' · ')}</p>
         ) : null}
         {item.cameFrom ? <p className="stock__note">Came from {item.cameFrom}.</p> : null}
         {item.note ? <p className="stock__note">{item.note}</p> : null}
+        {pictures}
         <p className="stock__note">Read only. Switch to Draw to change stock.</p>
         {isOut(item.state) ? <WorkFields id={item.id} /> : null}
       </div>
@@ -159,6 +204,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
 
   return (
     <div className="stock__detail" data-testid="stock-item-detail">
+      {about}
       <form
         className="stock__grid"
         onSubmit={(e) => {
@@ -175,6 +221,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
                 storeId: form.store === '' ? null : form.store,
                 bin: form.bin,
                 note: form.note,
+                condition: form.condition === '' ? null : (form.condition as Condition),
                 // INV-4: only when it changed, so its scheme is read again only then.
                 version: form.version === (item.version ?? '') ? undefined : form.version || null,
               },
@@ -210,6 +257,16 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
         </Field>
         <Field label="Bin">
           <input className="stock__input" value={form.bin} onChange={(e) => set('bin', e.target.value)} placeholder="bin 3" />
+        </Field>
+        <Field label="Condition">
+          <select className="stock__input" value={form.condition} onChange={(e) => set('condition', e.target.value)}>
+            <option value="">Not recorded</option>
+            {CONDITIONS.map((c) => (
+              <option key={c} value={c}>
+                {CONDITION_LABEL[c]}
+              </option>
+            ))}
+          </select>
         </Field>
         <Field label="Firmware">
           <input className="stock__input stock__input--mono" value={form.version} onChange={(e) => set('version', e.target.value)} placeholder="21.4R3-S5" />
@@ -267,7 +324,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
       <div className="stock__verbs" role="group" aria-label="Move it on">
         {item.state !== 'spare' && item.state !== 'on_order' && item.state !== 'in_transit' ? (
           <button type="button" onClick={() => run(() => backToSpare(doc, item.id, actorOpts()))}>
-            {item.state === 'in_repair' ? 'Back from repair' : item.state === 'lent' ? 'Given back' : 'Back in stock'}
+            {item.state === 'in_repair' ? 'Back from repair' : item.state === 'lent' ? 'Given back' : item.state === 'missing' ? 'Found it' : item.state === 'retired' ? 'Bring it back' : 'Back in stock'}
           </button>
         ) : null}
         {item.state === 'spare' || item.state === 'reserved' ? (
@@ -280,19 +337,28 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
             </button>
           </>
         ) : null}
-        {item.state !== 'in_repair' && item.state !== 'on_order' && item.state !== 'in_transit' ? (
+        {!gone && item.state !== 'in_repair' && item.state !== 'on_order' && item.state !== 'in_transit' ? (
           <button type="button" aria-expanded={verb === 'repair'} onClick={() => setVerb(verb === 'repair' ? '' : 'repair')}>
             Send for repair
           </button>
         ) : null}
-        {item.state !== 'on_order' ? (
+        {!gone && item.state !== 'on_order' ? (
           <button type="button" aria-expanded={verb === 'order'} onClick={() => setVerb(verb === 'order' ? '' : 'order')}>
             On order
           </button>
         ) : null}
+        {!gone && item.state !== 'on_order' ? (
+          <button
+            type="button"
+            aria-expanded={item.count > 1 ? verb === 'missing' : undefined}
+            onClick={() => (item.count > 1 ? setVerb(verb === 'missing' ? '' : 'missing') : run(() => markMissing(doc, item.id, actorOpts())))}
+          >
+            Missing
+          </button>
+        ) : null}
         {item.state !== 'retired' ? (
-          <button type="button" onClick={() => run(() => retire(doc, item.id, actorOpts()))}>
-            Retire
+          <button type="button" className="btn-danger" onClick={() => setWritingOff(true)}>
+            Write off…
           </button>
         ) : null}
         <button type="button" className="stock__danger" onClick={() => run(() => removeStock(doc, item.id, actorOpts()))}>
@@ -377,6 +443,25 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
           </div>
         </form>
       ) : null}
+      {verb === 'missing' ? (
+        <form
+          className="stock__grid stock__sub-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (run(() => markMissing(doc, item.id, { ...actorOpts(), count: Number(extra.take) }))) setVerb('');
+          }}
+        >
+          <Field label="How many are missing">
+            <input className="stock__input stock__input--num" type="number" min={1} max={item.count} value={extra.take} onChange={(e) => setExtra({ ...extra, take: e.target.value })} />
+          </Field>
+          <div className="stock__actions">
+            <button type="submit" className="stock__primary">
+              Mark missing
+            </button>
+          </div>
+        </form>
+      ) : null}
+      {writingOff ? <WriteOffDialog doc={doc} target={{ kind: 'item', itemId: item.id }} actor={actorOpts()} onApply={apply} onClose={() => setWritingOff(false)} /> : null}
       {verb === 'take' ? (
         <form
           className="stock__grid stock__sub-form"
@@ -402,6 +487,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
       {error ? <p className="stock__error">{error}</p> : null}
       {/* Sign-off r74: a spare on order, away or lent is a piece of work. */}
       {isOut(item.state) ? <WorkFields id={item.id} /> : null}
+      {pictures}
     </div>
   );
 }
@@ -417,6 +503,7 @@ function ItemRows({
   empty,
   fieldDefs,
   verified,
+  focus,
 }: {
   doc: Document;
   items: StockItemView[];
@@ -426,8 +513,13 @@ function ItemRows({
   fieldDefs: readonly FieldDefView[];
   /** Last verified from accepted counts (ADR-0094); null or missing: the counts have not loaded, so nothing is said. */
   verified?: VerifiedMap | null;
+  /** The item find asked for: opened. */
+  focus?: string;
 }) {
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(focus ?? null);
+  useEffect(() => {
+    if (focus) setOpen(focus);
+  }, [focus]);
   const stores = new Map(listStores(doc).map((s) => [s.id, s.name]));
   if (items.length === 0) return <>{empty}</>;
   return (
@@ -448,8 +540,9 @@ function ItemRows({
             <span>{PART_LABEL[i.part]}</span>
             <span className="stock__mono">{i.serial ?? ''}</span>
             <span>{[i.storeId ? stores.get(i.storeId) : '', i.bin].filter(Boolean).join(' · ')}</span>
+            <span>{i.condition ? CONDITION_LABEL[i.condition] : ''}</span>
             <span>
-              <span className={`stock__state stock__state--${i.state}`}>{STATE_LABEL[i.state]}</span> {stateLine(doc, i)}
+              <span className={`stock__state stock__state--${i.state}`}>{i.state === 'retired' ? offReasonWords(i) : STATE_LABEL[i.state]}</span> {stateLine(doc, i)}
             </span>
             {verified ? (
               <span className="stock__verified" data-testid="stock-verified" title="Last verified, from accepted counts">
@@ -461,6 +554,45 @@ function ItemRows({
         </li>
       ))}
     </ul>
+  );
+}
+
+/** ADR-0110: what is drawn but was not found, with where each was. */
+function FittedRows({ doc, rows, canDraw, apply }: { doc: Document; rows: readonly FittedMissing[]; canDraw: boolean; apply: (next: Document) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [writing, setWriting] = useState<WriteOffTarget | null>(null);
+  return (
+    <section className="stock__fitted" aria-label="Fitted, not found" data-testid="stock-fitted-missing">
+      <h3 className="stock__sub">Fitted, not found</h3>
+      <ul className="stock__list">
+        {rows.map((f) => (
+          <li key={f.id} className="stock__row stock__fitted-row" data-state="missing">
+            <span className="stock__row-name">{f.title}</span>
+            <span className="stock__mono">{f.serial ?? ''}</span>
+            <span>{f.where}</span>
+            <span className="stock__state stock__state--missing">Not found since {f.since}</span>
+            {canDraw ? (
+              <span className="stock__verbs">
+                <button type="button" onClick={() => attempt(() => apply(setMissing(doc, f.id, null, actorOpts())), setError)}>
+                  Found it
+                </button>
+                {f.kind === 'PassiveNode' ? null : (
+                  <button
+                    type="button"
+                    className="btn-danger"
+                    onClick={() => setWriting(f.kind === 'Chassis' ? { kind: 'device', chassisId: f.id } : { kind: 'part', partId: f.id })}
+                  >
+                    Write off…
+                  </button>
+                )}
+              </span>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {error ? <p className="stock__error">{error}</p> : null}
+      {writing ? <WriteOffDialog doc={doc} target={writing} actor={actorOpts()} onApply={apply} onClose={() => setWriting(null)} /> : null}
+    </section>
   );
 }
 
@@ -1060,6 +1192,7 @@ export function StockPanel({
   createField,
   onOpenStore,
   verified,
+  focus,
 }: {
   doc: Document;
   canDraw: boolean;
@@ -1071,24 +1204,34 @@ export function StockPanel({
   onOpenStore?: (storeId: string) => void;
   fieldDefs?: readonly FieldDefView[];
   createField?: (kind: FieldFor, name: string, type: FieldType) => Promise<{ refused: string } | void>;
+  /** An item find asked for: its chip is chosen and it is opened. */
+  focus?: string;
 }) {
-  const [show, setShow] = useState<Show>('on_hand');
+  const [show, setShow] = useState<Show>(() => showFor(doc, focus) ?? 'on_hand');
+  useEffect(() => {
+    const next = showFor(doc, focus);
+    if (next) setShow(next);
+    // Only a new ask moves the chip; editing the item afterwards does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
   const [adding, setAdding] = useState(false);
   const [store, setStoreOpen] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const items = useMemo(() => listStock(doc, { states: SHOWS.find((s) => s.key === show)?.states }), [doc, show]);
   const short = useMemo(() => belowMinimum(doc), [doc]);
+  const fitted = useMemo(() => fittedMissing(doc), [doc]);
   const counts = useMemo(() => {
     const all = listStock(doc);
-    return Object.fromEntries(SHOWS.map((s) => [s.key, all.filter((i) => !s.states || s.states.includes(i.state)).reduce((n, i) => n + i.count, 0)])) as Record<Show, number>;
-  }, [doc]);
+    const by = Object.fromEntries(SHOWS.map((s) => [s.key, all.filter((i) => !s.states || s.states.includes(i.state)).reduce((n, i) => n + i.count, 0)])) as Record<Show, number>;
+    return { ...by, missing: by.missing + fitted.length };
+  }, [doc, fitted]);
 
   if (store) return <StoreBinPage doc={doc} storeId={store} canDraw={canDraw} onChange={applyDocChange} onBack={() => setStoreOpen(null)} fieldDefs={fieldDefs} verified={verified} />;
 
   return (
     <section className="stock" data-testid="stock-panel" aria-label="On hand">
       <p className="stock__note">
-        Spares and parts that are not fitted: on the shelf, kept for a plan, on order, away for repair, lent or retired. A swap or a replace picks from here.
+        Spares and parts that are not fitted: on the shelf, kept for a plan, on order, away for repair, lent, missing or written off. A swap or a replace picks from here.
       </p>
       {short.length > 0 ? (
         <p className="stock__short" data-testid="stock-short">
@@ -1098,7 +1241,7 @@ export function StockPanel({
       <div className="stock__toolbar">
         <div className="stock__chips" role="group" aria-label="Show">
           {SHOWS.map((s) => (
-            <button key={s.key} type="button" className="stock__chip" aria-pressed={show === s.key} onClick={() => setShow(s.key)}>
+            <button key={s.key} type="button" className={`stock__chip${s.key === 'missing' && counts.missing > 0 ? ' stock__chip--warn' : ''}`} aria-pressed={show === s.key} onClick={() => setShow(s.key)}>
               {s.label} <span className="stock__count">{counts[s.key]}</span>
             </button>
           ))}
@@ -1128,12 +1271,16 @@ export function StockPanel({
         apply={applyDocChange}
         fieldDefs={fieldDefs}
         verified={verified}
+        focus={focus}
         empty={
-          <p className="stock__note">
-            {show === 'on_hand' ? 'Nothing on hand yet. Add spares with the button above, or take a part out of a device into stock.' : 'Nothing here.'}
-          </p>
+          show === 'missing' && fitted.length > 0 ? null : (
+            <p className="stock__note">
+              {show === 'on_hand' ? 'Nothing on hand yet. Add spares with the button above, or take a part out of a device into stock.' : 'Nothing here.'}
+            </p>
+          )
         }
       />
+      {show === 'missing' && fitted.length > 0 ? <FittedRows doc={doc} rows={fitted} canDraw={canDraw} apply={applyDocChange} /> : null}
       {canDraw && createField && listFieldDefs(fieldDefs, 'part').length === 0 ? <StarterFields createField={createField} /> : null}
       <StoresSection doc={doc} canDraw={canDraw} apply={applyDocChange} onOpen={onOpenStore ?? setStoreOpen} />
       <LevelsSection doc={doc} canDraw={canDraw} apply={applyDocChange} />

@@ -1,6 +1,6 @@
 // Spares and stores (ADR-0076, schema 0.30, sign-offs r36-stock and r38-stock-how). A `StockItem` is
 // something on hand but not fitted: a spare card, optic, power supply, device or lead, or one on order,
-// away for repair, lent out or retired. A `Store` is where spares are kept that is not a rack; an item
+// away for repair, lent out, missing or written off (stored as `retired`, ADR-0110). A `Store` is where spares are kept that is not a rack; an item
 // names its store (`InStore`) and its bin in words. A `StockLevel` is the fewest spares of one model to
 // keep. All three hang off the root with no edge, as a Tag does.
 //
@@ -16,6 +16,7 @@
 import { batchLabel } from './batchLabel';
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
 import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
+import { removeChassis } from './commands';
 import { hasUnsafe, oneLine } from '../import/text';
 import { cleanVersion, schemeOfModel } from './firmware';
 import {
@@ -68,7 +69,7 @@ export const PART_LABEL: Record<StockPart, string> = {
   other: 'Other',
 };
 
-export const STOCK_STATES = ['spare', 'reserved', 'on_order', 'in_transit', 'in_repair', 'lent', 'retired'] as const;
+export const STOCK_STATES = ['spare', 'reserved', 'on_order', 'in_transit', 'in_repair', 'lent', 'missing', 'retired'] as const;
 export type StockState = (typeof STOCK_STATES)[number];
 
 export const STATE_LABEL: Record<StockState, string> = {
@@ -78,8 +79,45 @@ export const STATE_LABEL: Record<StockState, string> = {
   in_transit: 'In transit',
   in_repair: 'Away for repair',
   lent: 'Lent out',
-  retired: 'Retired',
+  missing: 'Missing',
+  retired: 'Written off',
 };
+
+/** Why something was written off (ADR-0110). */
+export const OFF_REASONS = ['broken', 'lost', 'stolen', 'sold', 'recycled', 'sent_back'] as const;
+export type OffReason = (typeof OFF_REASONS)[number];
+export const OFF_REASON_LABEL: Record<OffReason, string> = {
+  broken: 'Broken',
+  lost: 'Lost',
+  stolen: 'Stolen',
+  sold: 'Sold',
+  recycled: 'Recycled',
+  sent_back: 'Sent back',
+};
+
+/** Whether its data was wiped before it left. */
+export const WIPED = ['yes', 'no', 'nothing_on_it'] as const;
+export type Wiped = (typeof WIPED)[number];
+export const WIPED_LABEL: Record<Wiped, string> = { yes: 'Yes', no: 'No', nothing_on_it: 'Nothing on it' };
+
+export const CONDITIONS = ['new', 'refurbished', 'used'] as const;
+export type Condition = (typeof CONDITIONS)[number];
+export const CONDITION_LABEL: Record<Condition, string> = { new: 'New', refurbished: 'Refurbished', used: 'Used' };
+
+/** A condition as a person writes it, or undefined. */
+export function readCondition(word: string): Condition | undefined {
+  const w = word.trim().toLowerCase();
+  if (w === 'refurb') return 'refurbished';
+  return (CONDITIONS as readonly string[]).includes(w) ? (w as Condition) : undefined;
+}
+
+const oneOf = <T extends string>(values: readonly T[], raw: string | null | undefined): T | null =>
+  (values as readonly string[]).includes(raw ?? '') ? (raw as T) : null;
+
+/** What a written-off item says about why, for a list or its page. */
+export function offReasonWords(item: Pick<StockItemView, 'offReason'>): string {
+  return item.offReason === null ? 'Written off, no reason recorded' : `Written off: ${OFF_REASON_LABEL[item.offReason].toLowerCase()}`;
+}
 
 export const MAX_NAME = 120;
 export const MAX_NOTE = 500;
@@ -136,6 +174,12 @@ export interface StockItemView {
   reservedFor: string | null;
   /** The issue it went away for, while in repair. */
   forIssue: string | null;
+  /** Why it was written off, and whether its data was wiped first (ADR-0110). */
+  offReason: OffReason | null;
+  wiped: Wiped | null;
+  condition: Condition | null;
+  /** The day it was marked missing, while it is missing. */
+  missingSince: string | null;
 }
 
 export interface StockLevelView {
@@ -183,6 +227,10 @@ function readItem(doc: Document, n: GraphNode): StockItemView {
     platform: s('platform'),
     reservedFor: target(doc, n.id, 'ReservedFor'),
     forIssue: target(doc, n.id, 'ForIssue'),
+    offReason: oneOf(OFF_REASONS, s('off_reason')),
+    wiped: oneOf(WIPED, s('wiped')),
+    condition: oneOf(CONDITIONS, s('condition')),
+    missingSince: s('missing_since'),
   };
 }
 
@@ -515,6 +563,10 @@ export interface NewStock {
    * when `platform` is left out. */
   version?: string;
   platform?: string;
+  offReason?: OffReason;
+  wiped?: Wiped;
+  condition?: Condition;
+  missingSince?: string;
 }
 
 export type StockPatch = { [K in Exclude<keyof NewStock, 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
@@ -578,6 +630,20 @@ function writeItem(b: Build, id: string, patch: StockPatch): void {
     const v = cleanDue(patch.due);
     f('due', v === undefined ? undefined : text(v));
   }
+  for (const [key, field, values] of [
+    ['offReason', 'off_reason', OFF_REASONS],
+    ['wiped', 'wiped', WIPED],
+    ['condition', 'condition', CONDITIONS],
+  ] as const) {
+    const raw = patch[key];
+    if (raw === undefined) continue;
+    const v = oneOf<string>(values, raw);
+    f(field, v === null ? undefined : token(v));
+  }
+  if (patch.missingSince !== undefined) {
+    const v = cleanDue(patch.missingSince);
+    f('missing_since', v === undefined ? undefined : text(v));
+  }
   if (patch.optic !== undefined) f('optic', patch.optic === null ? undefined : encodeOptic(patch.optic));
   if (patch.storeId !== undefined) {
     if (patch.storeId !== null) requireStore(b.doc, patch.storeId);
@@ -596,20 +662,28 @@ function addOne(b: Build, input: NewStock): string {
   return id;
 }
 
+/** Why a serial cannot be added again: what the item that holds it is now. */
+function heldWords(serial: string, state: StockState): string {
+  if (state === 'retired') return `${serial} is written off already. Bring it back instead of adding it again.`;
+  if (state === 'missing') return `${serial} is marked missing already. Mark it found instead.`;
+  return `${serial} is in stock already.`;
+}
+
 /** Adds one item, or many (a paste, a file, a box of optics): one undo step either way. A serial already in
  * stock is refused, so a second paste of the same list adds nothing twice. */
 export function addStock(doc: Document, input: NewStock | readonly NewStock[], opts?: Actor): { doc: Document; ids: string[] } {
   const rows = Array.isArray(input) ? (input as readonly NewStock[]) : [input as NewStock];
   if (rows.length === 0) return { doc, ids: [] };
   if (rows.length > MAX_ROWS) throw new StockRefusal(`At most ${MAX_ROWS} rows at once.`);
-  const serials = new Set(listStock(doc).map((i) => i.serial).filter((s): s is string => s !== null));
+  const serials = new Map(listStock(doc).flatMap((i): [string, StockState][] => (i.serial === null ? [] : [[i.serial, i.state]])));
   const b = begin(doc, opts);
   const ids: string[] = [];
   for (const row of rows) {
     const serial = row.serial?.trim();
     if (serial) {
-      if (serials.has(serial)) throw new StockRefusal(`${serial} is in stock already.`);
-      serials.add(serial);
+      const held = serials.get(serial);
+      if (held !== undefined) throw new StockRefusal(heldWords(serial, held));
+      serials.set(serial, row.state ?? 'spare');
     }
     ids.push(addOne(b, row));
   }
@@ -633,7 +707,13 @@ function moveTo(b: Build, item: StockItemView, state: StockState): void {
     putField(b, item.id, 'StockItem.rma', undefined);
     putEdge(b, item.id, 'ForIssue', null);
   }
-  if (state === 'spare' || state === 'retired' || state === 'reserved') putField(b, item.id, 'StockItem.due', undefined);
+  if (state === 'spare' || state === 'retired' || state === 'reserved' || state === 'missing') putField(b, item.id, 'StockItem.due', undefined);
+  // ADR-0110: why it was written off and since when it was missing go when it leaves that state.
+  if (state !== 'retired') {
+    putField(b, item.id, 'StockItem.off_reason', undefined);
+    putField(b, item.id, 'StockItem.wiped', undefined);
+  }
+  if (state !== 'missing') putField(b, item.id, 'StockItem.missing_since', undefined);
   // ADR-0096: carrier and tracking are for the trip; the design's history keeps them once it is over.
   if (state !== 'in_transit') {
     putField(b, item.id, 'StockItem.carrier', undefined);
@@ -741,7 +821,8 @@ export function receiveStock(
   if (serial !== undefined) {
     const item = requireItem(doc, id);
     if ((input.count ?? item.count) !== 1) throw new StockRefusal('A thing with a serial is one item; receive one at a time.');
-    if (listStock(doc).some((i) => i.serial === serial && i.id !== id)) throw new StockRefusal(`${serial} is in stock already.`);
+    const held = listStock(doc).find((i) => i.serial === serial && i.id !== id);
+    if (held) throw new StockRefusal(heldWords(serial, held.state));
   }
   return verb(doc, id, 'arrived', opts, (b, item) => {
     requireOrdered(item, 'can arrive');
@@ -763,14 +844,54 @@ export function arriveAsDevice(doc: Document, id: string, spot: { x: number; y: 
   const b = begin(box.doc, opts);
   if (item.model !== null) putField(b, box.chassisId, 'Chassis.model', identifier(item.model));
   if (item.serial !== null) putField(b, box.chassisId, 'Chassis.serial', identifier(item.serial));
+  if (item.condition !== null) putField(b, box.chassisId, 'Chassis.condition', token(item.condition));
   if (item.count > 1) putField(b, item.id, 'StockItem.count', item.count - 1 === 1 ? undefined : uint(item.count - 1, 32));
   else removeItem(b, item.id);
   return { doc: foldFrom(finish(b, 'arrived as a device'), from, 'arrived as a device'), deviceId: box.deviceId, chassisId: box.chassisId };
 }
 
-/** Retires an item: dead, scrapped, or gone back for good. It stays listed under Retired so its serial still reads. */
-export function retire(doc: Document, id: string, opts?: Actor): Document {
-  return verb(doc, id, 'retire', opts, (b, item) => moveTo(b, item, 'retired'));
+export interface WriteOff {
+  /** Required: nobody writes something off for a reason they did not pick. */
+  reason: OffReason;
+  /** The item's note; left out it stays as it is, `null` or '' clears it. */
+  note?: string | null;
+  wiped?: Wiped;
+  /** For a counted item: how many of it. Left out, all of it. */
+  count?: number;
+}
+
+function requireReason(reason: OffReason | undefined): OffReason {
+  const r = oneOf(OFF_REASONS, reason);
+  if (r === null) throw new StockRefusal('Say why it is being written off.');
+  return r;
+}
+
+/** Writes an item off (ADR-0110): broken, lost, sold and so on. It stays listed under Written off, with its serial
+ * and history. One undo step. */
+export function writeOff(doc: Document, id: string, input: WriteOff, opts?: Actor): Document {
+  const reason = requireReason(input.reason);
+  return verb(doc, id, 'write off', opts, (b, item) => {
+    const movingId = split(b, item, input.count);
+    const moving = requireItem(b.doc, movingId);
+    moveTo(b, moving, 'retired');
+    writeItem(b, moving.id, { offReason: reason, note: input.note });
+    putField(b, moving.id, 'StockItem.wiped', oneOf(WIPED, input.wiped) === null ? undefined : token(input.wiped!));
+  });
+}
+
+/** The day a mark is made, as the other dates are written. */
+const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** Marks an item missing: it should be here and is not. `since` is today unless said; a day already recorded
+ * stays. It counts as a spare nowhere until it is found (`backToSpare`). */
+export function markMissing(doc: Document, id: string, opts?: Actor & { count?: number; since?: string }): Document {
+  return verb(doc, id, 'mark missing', opts, (b, item) => {
+    if (item.state === 'retired') throw new StockRefusal('It is written off. Bring it back first.');
+    const movingId = split(b, item, opts?.count);
+    const moving = requireItem(b.doc, movingId);
+    moveTo(b, moving, 'missing');
+    writeItem(b, moving.id, { missingSince: opts?.since ?? moving.missingSince ?? dayOf(b.now) });
+  });
 }
 
 /** Takes `count` of an item out of stock (a lead used, an optic fitted by hand): the item ends, or its count drops. */
@@ -835,6 +956,10 @@ export interface SwapFromStock extends Actor {
   /** Where the old part goes, when it stays. */
   storeId?: string | null;
   bin?: string;
+  /** For `retired`: why it is written off, and whether its data was wiped. */
+  reason?: OffReason;
+  wiped?: Wiped;
+  note?: string;
 }
 
 /** Fits a spare in place of a fitted Card, PowerSupply or optic: the part takes the spare's model and serial
@@ -846,6 +971,7 @@ export function swapFromStock(doc: Document, partId: string, itemId: string, opt
   const spare = requireItem(doc, itemId);
   if (spare.state !== 'spare' && spare.state !== 'reserved') throw new StockRefusal(`That item is ${STATE_LABEL[spare.state].toLowerCase()}, not on hand.`);
   if (spare.part !== old.part) throw new StockRefusal(`That is a ${PART_LABEL[spare.part].toLowerCase()}, and this is a ${PART_LABEL[old.part].toLowerCase()}.`);
+  if (opts.oldTo === 'retired') requireReason(opts.reason);
   const from = doc.batches.length;
   const now = opts.now ?? Date.now();
   const at = { actor: opts.actor, now };
@@ -867,6 +993,9 @@ export function swapFromStock(doc: Document, partId: string, itemId: string, opt
       optic: oldOptic ?? undefined,
       rma: opts.oldTo === 'in_repair' ? opts.rma : undefined,
       due: opts.oldTo === 'in_repair' ? opts.due : undefined,
+      offReason: opts.oldTo === 'retired' ? opts.reason : undefined,
+      wiped: opts.oldTo === 'retired' ? opts.wiped : undefined,
+      note: opts.note,
     };
     const added = addStockAllowingDuplicate(working, kept, at);
     working = added.doc;
@@ -888,6 +1017,8 @@ function addStockAllowingDuplicate(doc: Document, input: NewStock, opts: Actor):
 }
 
 function fitSpare(doc: Document, partId: string, spare: StockItemView, opts: Actor): Document {
+  // The new part is here: a "not found" mark on the old one does not carry to it.
+  if (missingSinceOf(doc, partId) !== null) doc = setMissing(doc, partId, null, opts);
   switch (parseNodeId(partId).kind) {
     case 'Card': {
       const w = setCardField(doc, partId, 'serial', spare.serial, opts);
@@ -907,9 +1038,18 @@ function fitSpare(doc: Document, partId: string, spare: StockItemView, opts: Act
   }
 }
 
+export interface FromFitted extends Actor {
+  storeId?: string | null;
+  bin?: string;
+  /** For `retired`: why, and whether its data was wiped. */
+  reason?: OffReason;
+  wiped?: Wiped;
+  note?: string | null;
+}
+
 /** Takes a fitted part's details into stock without changing the drawing: for a part about to come out by hand.
  * `partId` is the Card, PowerSupply or optic port. */
-export function stockFromFitted(doc: Document, partId: string, state: StockState, opts?: Actor & { storeId?: string | null; bin?: string }): { doc: Document; id: string } {
+export function stockFromFitted(doc: Document, partId: string, state: StockState, opts?: FromFitted): { doc: Document; id: string } {
   const p = partOf(doc, partId);
   if (!p) throw new StockRefusal('That part is not in the design any more.');
   const port = parseNodeId(partId).kind === 'PhysicalPort' ? findNode(doc, partId) : undefined;
@@ -923,20 +1063,260 @@ export function stockFromFitted(doc: Document, partId: string, state: StockState
     storeId: opts?.storeId ?? undefined,
     bin: opts?.bin,
     optic: (port && opticOf(port)) || undefined,
+    offReason: state === 'retired' ? opts?.reason : undefined,
+    wiped: state === 'retired' ? opts?.wiped : undefined,
+    note: opts?.note ?? undefined,
   });
   return { doc: finish(b, 'into stock'), id };
 }
 
 /** Takes a fitted part out of the drawing and into stock in one undo step: the card (and its ports) or power supply
  * comes out, an optic's cage is marked empty, and the part becomes an item that remembers where it was. */
-export function takeOutToStock(doc: Document, partId: string, state: StockState, opts?: Actor & { storeId?: string | null; bin?: string }): { doc: Document; id: string } {
+export function takeOutToStock(doc: Document, partId: string, state: StockState, opts?: FromFitted): { doc: Document; id: string } {
   const from = doc.batches.length;
   const now = opts?.now ?? Date.now();
   const at = { ...opts, now };
   const kept = stockFromFitted(doc, partId, state, at);
   const kind = parseNodeId(partId).kind;
   const out = kind === 'Card' ? removeCard(kept.doc, partId, at) : kind === 'PowerSupply' ? removeSupply(kept.doc, partId, at) : setOptic(kept.doc, partId, null, at);
-  return { doc: relabel(foldFrom(out, from), from, 'take out into stock'), id: kept.id };
+  return { doc: relabel(foldFrom(out, from), from, state === 'retired' ? 'write off' : 'take out into stock'), id: kept.id };
+}
+
+// ---------------------------------------------------------------------------
+// A whole device out of the drawing (ADR-0110)
+
+/** A card, power supply or optic in a device that has a model or a serial to keep. */
+export interface DevicePart {
+  id: string;
+  part: StockPart;
+  model: string | null;
+  serial: string | null;
+  /** Where it is in the device: "slot 1", "power 0", a port's label. */
+  where: string;
+}
+
+const fieldText = (doc: Document, id: string, key: string): string | null => {
+  const n = findNode(doc, id);
+  return n ? (asString(fieldValue(n.fields, key)) ?? null) : null;
+};
+
+/** The device a chassis belongs to, and every chassis of it (an HA pair or a stack has more than one). */
+export function unitsOf(doc: Document, chassisId: string): { deviceId: string; chassisIds: string[] } {
+  const deviceId = edgesIn(doc, chassisId, 'HasChassis')[0]?.from;
+  if (!deviceId || !live(doc, chassisId)) throw new StockRefusal('That device is not in the design any more.');
+  const others = edgesOut(doc, deviceId, 'HasChassis')
+    .map((e) => e.to)
+    .filter((id) => id !== chassisId && live(doc, id) !== undefined);
+  return { deviceId, chassisIds: [chassisId, ...others] };
+}
+
+/** The fitted parts of one chassis that are worth their own row: the ones with a model or a serial. */
+function partsIn(doc: Document, chassisId: string): DevicePart[] {
+  const cards: string[] = [];
+  const walk = (host: string) => {
+    for (const e of edgesOut(doc, host, 'HasCard')) {
+      if (live(doc, e.to) === undefined) continue;
+      cards.push(e.to);
+      walk(e.to);
+    }
+  };
+  walk(chassisId);
+  const supplies = edgesOut(doc, chassisId, 'FittedIn').map((e) => e.to);
+  const ports = new Set([
+    ...edgesOut(doc, chassisId, 'HasPort').map((e) => e.to),
+    ...cards.flatMap((c) => edgesIn(doc, c, 'OnCard').map((e) => e.from)),
+  ]);
+  const out: DevicePart[] = [];
+  for (const id of [...cards, ...supplies, ...ports]) {
+    const p = partOf(doc, id);
+    if (!p || (p.model === null && p.serial === null)) continue;
+    const kind = parseNodeId(id).kind;
+    const where =
+      kind === 'Card'
+        ? slotPath(doc, id)
+        : kind === 'PowerSupply'
+          ? `power ${fieldText(doc, id, 'PowerSupply.slot') ?? ''}`.trim()
+          : (fieldText(doc, id, 'PhysicalPort.label') ?? 'a port');
+    out.push({ id, ...p, where });
+  }
+  return out;
+}
+
+export const deviceParts = (doc: Document, chassisId: string): DevicePart[] => unitsOf(doc, chassisId).chassisIds.flatMap((c) => partsIn(doc, c));
+
+/** Where a chassis or a passive thing is, in words: "Rack 2 · U12". '' when it is not placed. */
+export function placedWhere(doc: Document, id: string): string {
+  const mounted = edgesOut(doc, id, 'MountedIn')[0];
+  if (mounted) {
+    const u = asNumber(fieldValue(mounted.fields, 'MountedIn.position_u'));
+    return [fieldText(doc, mounted.to, 'Rack.label') ?? 'a rack', u === undefined ? null : `U${u}`].filter((x) => x !== null).join(' · ');
+  }
+  const sits = edgesOut(doc, id, 'SitsOn')[0];
+  if (sits) return fieldText(doc, sits.to, 'PassiveNode.label') ?? 'a shelf';
+  const fixed = edgesOut(doc, id, 'FixedTo')[0];
+  if (fixed) return fieldText(doc, fixed.to, 'PassiveNode.label') ?? fieldText(doc, fixed.to, 'Surface.label') ?? 'a wall';
+  return '';
+}
+
+export interface TakeDeviceOut extends Actor {
+  /** `retired` writes it off; `spare` keeps it on the shelf. */
+  state: 'retired' | 'spare';
+  /** Required when writing off. */
+  reason?: OffReason;
+  /** The note on the device's item. */
+  note?: string | null;
+  wiped?: Wiped;
+  /** When writing off: what happens to each listed part. Left out, `with`: written off with the device.
+   * Keeping the device as a spare keeps every part as a spare. */
+  parts?: Readonly<Record<string, 'with' | 'keep'>>;
+}
+
+/** Takes a whole device out of the drawing and into stock, as one undo step: its cables go with it
+ * (`removeChassis`), and it becomes an item that keeps its model, serial, name, firmware, condition and where
+ * it was. Each unit of a pair or stack becomes its own item. Its pages and photo, and its custom field values,
+ * go to the first. Returns the device items, the one for `chassisId` first. */
+export function takeDeviceOutToStock(doc: Document, chassisId: string, input: TakeDeviceOut): { doc: Document; ids: string[] } {
+  const reason = input.state === 'retired' ? requireReason(input.reason) : undefined;
+  const { deviceId, chassisIds } = unitsOf(doc, chassisId);
+  const from = doc.batches.length;
+  const at = { actor: input.actor, now: input.now ?? Date.now() };
+  const b = begin(doc, at);
+  const hostname = fieldText(doc, deviceId, 'Device.hostname');
+  const version = fieldText(doc, deviceId, 'Device.os_version');
+  const platform = fieldText(doc, deviceId, 'Device.platform');
+  const words120 = (v: string | null): string | undefined => v?.trim().slice(0, MAX_WORDS) || undefined;
+
+  const ids = chassisIds.map((c) => {
+    const id = addOne(b, {
+      part: 'device',
+      state: input.state,
+      name: words120(fieldText(doc, c, 'Chassis.hostname') ?? hostname),
+      condition: oneOf(CONDITIONS, fieldText(doc, c, 'Chassis.condition')) ?? undefined,
+      cameFrom: words120(placedWhere(doc, c)),
+      offReason: reason,
+      wiped: input.state === 'retired' ? input.wiped : undefined,
+      note: input.note ?? undefined,
+    });
+    // Copied as the design holds them: a value the drawing already has is never refused on the way out.
+    for (const [key, value] of [
+      ['StockItem.model', fieldText(doc, c, 'Chassis.model')],
+      ['StockItem.serial', fieldText(doc, c, 'Chassis.serial')],
+    ] as const) {
+      if (value !== null) putField(b, id, key, identifier(value));
+    }
+    if (version !== null) {
+      putField(b, id, 'StockItem.version', text(version));
+      if (platform !== null) putField(b, id, 'StockItem.platform', text(platform));
+    }
+    return id;
+  });
+
+  for (const p of chassisIds.flatMap((c) => partsIn(doc, c))) {
+    const keep = input.state === 'spare' || input.parts?.[p.id] === 'keep';
+    const port = parseNodeId(p.id).kind === 'PhysicalPort' ? findNode(doc, p.id) : undefined;
+    const id = addOne(b, {
+      part: p.part,
+      state: keep ? 'spare' : 'retired',
+      cameFrom: words120(whereFitted(doc, p.id)),
+      optic: (port && opticOf(port)) || undefined,
+      offReason: keep ? undefined : reason,
+    });
+    if (p.model !== null) putField(b, id, 'StockItem.model', identifier(p.model));
+    if (p.serial !== null) putField(b, id, 'StockItem.serial', identifier(p.serial));
+  }
+
+  carryToItem(b, deviceId, ids[0]!);
+  const out = removeChassis(finish(b, 'into stock'), chassisId, at);
+  const label = input.state === 'retired' ? 'write off' : 'take out into stock';
+  return { doc: foldFrom(out, from, label), ids };
+}
+
+/** A removed device's pages (the photo is one) and custom field values move to the item it became. */
+function carryToItem(b: Build, deviceId: string, itemId: string): void {
+  for (const e of edgesIn(b.doc, deviceId, 'DocOn')) {
+    tombstone(b, new Set(), new Set([e.id]));
+    addEdge(b, 'DocOn', e.from, itemId);
+  }
+  for (const e of edgesOut(b.doc, deviceId, 'HasFieldValue')) {
+    const value = live(b.doc, e.to);
+    const v = value && asString(fieldValue(value.fields, 'FieldValue.value'));
+    const def = value && asString(fieldValue(value.fields, 'FieldValue.definition'));
+    if (v === undefined || def === undefined) continue;
+    const copy = addNode(b, 'FieldValue', { 'FieldValue.value': text(v), 'FieldValue.definition': text(def) });
+    addEdge(b, 'HasFieldValue', itemId, copy);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Fitted and not found (ADR-0110): the mark stays on the drawing until someone finds it or takes it out
+
+export const MARKABLE_KINDS = ['Chassis', 'Card', 'PowerSupply', 'PassiveNode'] as const;
+export type MarkableKind = (typeof MARKABLE_KINDS)[number];
+
+export const isMarkable = (id: string): boolean => (MARKABLE_KINDS as readonly string[]).includes(parseNodeId(id).kind);
+
+/** The day a fitted thing was marked "not found since", or null. */
+export function missingSinceOf(doc: Document, id: string): string | null {
+  const n = live(doc, id);
+  if (!n || !isMarkable(id)) return null;
+  return asString(fieldValue(n.fields, `${parseNodeId(id).kind}.missing_since`)) ?? null;
+}
+
+/** Marks a fitted chassis, card, power supply or passive thing not found since `since`, or clears the mark when
+ * `since` is null ("Found it"). One undo step; nothing when nothing changes. */
+export function setMissing(doc: Document, id: string, since: string | null, opts?: Actor): Document {
+  if (!live(doc, id) || !isMarkable(id)) throw new StockRefusal('That is not in the design any more.');
+  const v = since === null ? undefined : cleanDue(since);
+  const b = begin(doc, opts);
+  putField(b, id, `${parseNodeId(id).kind}.missing_since`, v === undefined ? undefined : text(v));
+  return b.ops.length === 0 ? doc : finish(b, v === undefined ? 'found it' : 'mark not found');
+}
+
+/** Today, as the mark is written. */
+export const todayDay = (now = Date.now()): string => dayOf(now);
+
+export interface FittedMissing {
+  id: string;
+  kind: MarkableKind;
+  title: string;
+  model: string | null;
+  serial: string | null;
+  /** Where it is drawn: "Rack 2 · U12", "core-sw1 · slot 1". */
+  where: string;
+  since: string;
+  /** For a chassis: itself; for a card or supply, the chassis it is in. */
+  chassisId: string | null;
+}
+
+/** Every fitted thing marked not found, oldest mark first. */
+export function fittedMissing(doc: Document): FittedMissing[] {
+  const out: FittedMissing[] = [];
+  for (const n of doc.nodes) {
+    if (n.absentSince !== undefined || !isMarkable(n.id)) continue;
+    const since = missingSinceOf(doc, n.id);
+    if (since === null) continue;
+    const kind = parseNodeId(n.id).kind as MarkableKind;
+    const model = fieldText(doc, n.id, `${kind}.model`);
+    const serial = fieldText(doc, n.id, `${kind}.serial`);
+    let title: string;
+    let where: string;
+    let chassisId: string | null = null;
+    if (kind === 'Chassis') {
+      const device = edgesIn(doc, n.id, 'HasChassis')[0]?.from;
+      title = fieldText(doc, n.id, 'Chassis.hostname') ?? (device ? fieldText(doc, device, 'Device.hostname') : null) ?? model ?? 'A device';
+      where = placedWhere(doc, n.id);
+      chassisId = n.id;
+    } else if (kind === 'PassiveNode') {
+      title = fieldText(doc, n.id, 'PassiveNode.label') ?? model ?? 'A passive thing';
+      where = placedWhere(doc, n.id);
+    } else {
+      chassisId = kind === 'Card' ? chassisOfCard(doc, n.id) : (edgesIn(doc, n.id, 'FittedIn')[0]?.from ?? null);
+      title = model ?? PART_LABEL[kind === 'Card' ? 'card' : 'power_supply'];
+      where = whereFitted(doc, n.id);
+    }
+    out.push({ id: n.id, kind, title, model, serial, where, since, chassisId });
+  }
+  return out.sort((a, b) => byText(a.since, b.since) || byText(a.title, b.title) || (a.id < b.id ? -1 : 1));
 }
 
 /** The item reserved for a plan step, if one is. */
@@ -1020,6 +1400,7 @@ const HEADER_WORDS: Record<string, keyof NewStock> = {
   'tracking no': 'tracking',
   awb: 'tracking',
   // INV-4: the firmware it carries.
+  condition: 'condition',
   version: 'version',
   firmware: 'version',
   'firmware version': 'version',
@@ -1068,6 +1449,12 @@ const STATE_WORDS: Record<string, StockState> = {
   lent: 'lent',
   retired: 'retired',
   dead: 'retired',
+  'written off': 'retired',
+  'written-off': 'retired',
+  written_off: 'retired',
+  scrapped: 'retired',
+  missing: 'missing',
+  lost: 'missing',
 };
 
 /** A part's sort guessed from its model when no column says: optics and power supplies have tell-tale names. */
@@ -1146,6 +1533,9 @@ export function readStockRows(raw: string, defaults: Pick<NewStock, 'storeId' | 
         } else if (col === 'state') {
           const s = STATE_WORDS[v.toLowerCase()];
           if (s) row.state = s;
+        } else if (col === 'condition') {
+          const c = readCondition(v);
+          if (c) row.condition = c;
         } else if (col === 'count') {
           const c = Number(v);
           if (Number.isInteger(c) && c >= 1) row.count = c;

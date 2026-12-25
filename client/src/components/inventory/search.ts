@@ -4,6 +4,8 @@
 // hides is counted so the box can say so. A clue that matches nothing falls back to the nearest names.
 
 import { parseCidr, parseIpv4, rangeOf, type PrefixRow } from '../../document/ipam';
+import type { Document } from '../../document/model';
+import { STATE_LABEL, itemTitle, listStock } from '../../document/stock';
 import { prefixRows, type InvRow, type Kind } from './kinds';
 import { inWhere, type PlaceIndex, type Where } from './placeIndex';
 
@@ -44,6 +46,17 @@ export interface SearchSource {
   prefixes?: readonly PrefixRow[];
   /** The VLANs kind's rows (`vlanKindRows`). */
   vlans?: readonly InvRow[];
+  /** Things in stock with a serial (`stockSearchRows`): a written-off or missing one is still found. */
+  stock?: readonly InvRow[];
+}
+
+/** One row per stock item that has a serial; `state` is what a hit says it is now. */
+export function stockSearchRows(doc: Document): InvRow[] {
+  return listStock(doc).flatMap((i) =>
+    i.serial === null
+      ? []
+      : [{ key: i.id, selection: null, ownerId: i.id, ids: {}, tags: [], title: `${itemTitle(i)} · ${i.serial}`, cells: { name: itemTitle(i), serial: i.serial, state: STATE_LABEL[i.state].toLowerCase() } }],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +139,7 @@ export interface SearchIndex {
   racks: Named[];
   cables: Named[];
   serials: Named[];
+  stockSerials: Named[];
   /** Device name (lower) -> row. */
   deviceByName: Map<string, InvRow[]>;
   deviceByNode: Map<string, InvRow>;
@@ -200,6 +214,7 @@ export function buildSearchIndex(src: SearchSource): SearchIndex {
     racks: named(src.racks, 'name'),
     cables: named(src.cables, 'name'),
     serials: named(src.devices, 'serial'),
+    stockSerials: named(src.stock ?? [], 'serial'),
     deviceByName,
     deviceByNode,
     portsOf,
@@ -219,8 +234,8 @@ interface Reading {
   hits: Hit[];
 }
 
-const KIND_LABEL: Record<string, string> = { devices: 'Devices', ports: 'Ports', racks: 'Racks', cables: 'Cables', prefixes: 'Prefixes', vlans: 'VLANs' };
-const KIND_ORDER = ['devices', 'ports', 'racks', 'cables', 'prefixes', 'vlans'];
+const KIND_LABEL: Record<string, string> = { devices: 'Devices', ports: 'Ports', racks: 'Racks', cables: 'Cables', parts: 'In stock', prefixes: 'Prefixes', vlans: 'VLANs' };
+const KIND_ORDER = ['devices', 'ports', 'racks', 'cables', 'parts', 'prefixes', 'vlans'];
 
 const hit = (kind: Kind, row: InvRow, how: How, why: string): Hit => ({ kind, row, how, why });
 
@@ -379,6 +394,12 @@ function serialNumber(ix: SearchIndex, clue: string): Reading | null {
     if (s.norm === '') continue;
     if (s.norm === n) hits.push(hit('devices', s.row, 'exact', 'its serial number'));
     else if (s.norm.includes(n)) hits.push(hit('devices', s.row, 'part', 'part of its serial number'));
+  }
+  for (const s of ix.stockSerials) {
+    if (s.norm === '') continue;
+    const now = s.row.cells.state ?? '';
+    if (s.norm === n) hits.push(hit('parts', s.row, 'exact', `its serial number; ${now}`));
+    else if (s.norm.includes(n)) hits.push(hit('parts', s.row, 'part', `part of its serial number; ${now}`));
   }
   return hits.length ? { text: `a serial number, ${clue.trim()}`, hits } : null;
 }

@@ -730,7 +730,7 @@ describe('swap a part', () => {
     ]);
   });
 
-  it('fits the spare reserved for a swap step from stock, and the old optic goes in as retired', async () => {
+  it('fits the spare reserved for a swap step from stock, and the old optic is kept as a spare nobody checked', async () => {
     const { setOptic, opticOf } = await import('./cards');
     const { addStock, listStock, reserve, stockItem } = await import('./stock');
     const { doc: d0, ports } = lab();
@@ -742,7 +742,7 @@ describe('swap a part', () => {
     const d = markDone(startPlan(doc, made.id, tick()), s.id, { check: allow, ...tick() });
     expect(opticOf(findNode(d, ports[3])!)).toEqual({ type: '10GBASE-SR', part: 'SFP-10G-SR', serial: 'OPT-SPARE' });
     expect(stockItem(d, spare.ids[0]!)).toBeNull();
-    expect(listStock(d).map((i) => [i.serial, i.state])).toEqual([['OPT-OLD', 'retired']]);
+    expect(listStock(d).map((i) => [i.serial, i.state, i.note])).toEqual([['OPT-OLD', 'spare', 'Came out in a swap, not checked']]);
   });
 });
 
