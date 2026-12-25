@@ -25,6 +25,8 @@ the inventory build plan.
 4. **A whole device can go to stock** in one undo step: written off, or kept as a spare. It leaves the
    rack and its cables come off the drawing. Its pictures, papers and custom field values go to the
    item. Each fitted part that has a model or serial is listed and goes with it, or is kept as a spare.
+   For a pair or a stack the dialog asks which: just this unit (chosen first) or every unit. While a unit
+   stays, the device keeps its papers and field values.
 5. **Leaving a state clears the fields that belong only to it.** A written-off or missing item can go
    back to spare.
 6. **Missing is a mark, not a removal.** A spare's state becomes `missing`. A fitted chassis, card,

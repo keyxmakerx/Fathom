@@ -181,7 +181,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
   );
   const pictures = (
     <div className="stock__pictures">
-      <DevicePhoto ownerId={item.id} name={itemTitle(item)} />
+      <DevicePhoto ownerId={item.id} name={itemTitle(item)} spare />
       <DocsSection ownerId={item.id} model={item.model} />
     </div>
   );
@@ -358,7 +358,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
           </button>
         ) : null}
         {item.state !== 'retired' ? (
-          <button type="button" className="btn-danger" onClick={() => setWritingOff(true)}>
+          <button type="button" className="stock__writeoff" onClick={() => setWritingOff(true)}>
             {DEVICE_WORDS.writeOff}
           </button>
         ) : null}
@@ -580,7 +580,7 @@ function FittedRows({ doc, rows, canDraw, apply }: { doc: Document; rows: readon
                 {f.kind === 'PassiveNode' ? null : (
                   <button
                     type="button"
-                    className="btn-danger"
+                    className="stock__writeoff"
                     onClick={() => setWriting(f.kind === 'Chassis' ? { kind: 'device', chassisId: f.id } : { kind: 'part', partId: f.id })}
                   >
                     {DEVICE_WORDS.writeOff}

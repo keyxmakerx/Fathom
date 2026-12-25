@@ -16,7 +16,7 @@
 import { batchLabel } from './batchLabel';
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
 import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
-import { removeChassis } from './commands';
+import { removeChassis, removeUnit } from './commands';
 import { hasUnsafe, oneLine } from '../import/text';
 import { cleanVersion, schemeOfModel } from './firmware';
 import {
@@ -1142,7 +1142,9 @@ function partsIn(doc: Document, chassisId: string): DevicePart[] {
   return out;
 }
 
-export const deviceParts = (doc: Document, chassisId: string): DevicePart[] => unitsOf(doc, chassisId).chassisIds.flatMap((c) => partsIn(doc, c));
+/** The parts of the whole device, or of the one unit named. */
+export const deviceParts = (doc: Document, chassisId: string, onlyThisUnit = false): DevicePart[] =>
+  (onlyThisUnit ? [chassisId] : unitsOf(doc, chassisId).chassisIds).flatMap((c) => partsIn(doc, c));
 
 /** Where a chassis or a passive thing is, in words: "Rack 2 · U12". '' when it is not placed. */
 export function placedWhere(doc: Document, id: string): string {
@@ -1161,6 +1163,8 @@ export function placedWhere(doc: Document, id: string): string {
 export interface TakeDeviceOut extends Actor {
   /** `retired` writes it off; `spare` keeps it on the shelf. */
   state: 'retired' | 'spare';
+  /** For a device with several units (a pair, a stack): only the one named, and the rest stay. */
+  onlyThisUnit?: boolean;
   /** Required when writing off. */
   reason?: OffReason;
   /** The note on the device's item. */
@@ -1173,11 +1177,14 @@ export interface TakeDeviceOut extends Actor {
 
 /** Takes a whole device out of the drawing and into stock, as one undo step: its cables go with it
  * (`removeChassis`), and it becomes an item that keeps its model, serial, name, firmware, condition and where
- * it was. Each unit of a pair or stack becomes its own item. Its pages and photo, and its custom field values,
- * go to the first. Returns the device items, the one for `chassisId` first. */
+ * it was. Each unit of a pair or stack becomes its own item, or only the one named goes (`onlyThisUnit`). When the
+ * whole device goes, its pages and photo and its custom field values go to the first item; while a unit stays, they
+ * stay with the device. Returns the device items, the one for `chassisId` first. */
 export function takeDeviceOutToStock(doc: Document, chassisId: string, input: TakeDeviceOut): { doc: Document; ids: string[] } {
   const reason = input.state === 'retired' ? requireReason(input.reason) : undefined;
-  const { deviceId, chassisIds } = unitsOf(doc, chassisId);
+  const { deviceId, chassisIds: units } = unitsOf(doc, chassisId);
+  const one = input.onlyThisUnit === true && units.length > 1;
+  const chassisIds = one ? [chassisId] : units;
   const from = doc.batches.length;
   const at = { actor: input.actor, now: input.now ?? Date.now() };
   const b = begin(doc, at);
@@ -1225,8 +1232,8 @@ export function takeDeviceOutToStock(doc: Document, chassisId: string, input: Ta
     if (p.serial !== null) putField(b, id, 'StockItem.serial', identifier(p.serial));
   }
 
-  carryToItem(b, deviceId, ids[0]!);
-  const out = removeChassis(finish(b, 'into stock'), chassisId, at);
+  if (!one) carryToItem(b, deviceId, ids[0]!);
+  const out = (one ? removeUnit : removeChassis)(finish(b, 'into stock'), chassisId, at);
   const label = input.state === 'retired' ? 'write off' : 'take out into stock';
   return { doc: foldFrom(out, from, label), ids };
 }

@@ -241,6 +241,30 @@ describe('a whole device out of the drawing', () => {
     expect(() => takeDeviceOutToStock(doc, chassis, { ...by, state: 'retired' })).toThrow('Say why');
   });
 
+  it("writes off one unit of a pair and leaves the other, its cables and the device's papers", () => {
+    const { doc: two, chassis, other } = lab();
+    // The two switches as one device with two units, as an HA pair or a stack is.
+    const deviceId = edgesIn(two, chassis, 'HasChassis')[0]!.from;
+    const loose = edgesIn(two, other, 'HasChassis')[0]!;
+    const pair: Document = { ...two, edges: two.edges.map((e) => (e.id === loose.id ? { ...e, from: deviceId } : e)) };
+    const papers = docsOf(pair, deviceId).length;
+
+    const out = takeDeviceOutToStock(pair, chassis, { ...by, state: 'retired', reason: 'broken', onlyThisUnit: true });
+    expect(out.ids).toHaveLength(1);
+    expect(findNode(out.doc, chassis)?.absentSince).toBeDefined();
+    expect(findNode(out.doc, other)?.absentSince).toBeUndefined();
+    expect(findNode(out.doc, deviceId)?.absentSince).toBeUndefined();
+    expect(docsOf(out.doc, deviceId)).toHaveLength(papers);
+    expect(docsOf(out.doc, out.ids[0]!)).toHaveLength(0);
+    expect(listStock(out.doc, { states: ['spare'] })).toEqual([]);
+    expect(out.doc.batches.length).toBe(pair.batches.length + 1);
+    expect(shape(undoLast(out.doc))).toEqual(shape(pair));
+
+    const all = takeDeviceOutToStock(pair, chassis, { ...by, state: 'retired', reason: 'broken' });
+    expect(all.ids).toHaveLength(2);
+    expect(findNode(all.doc, deviceId)?.absentSince).toBeDefined();
+  });
+
   it('writes one card off in one step', () => {
     const { doc, card } = lab();
     const out = takeOutToStock(doc, card, 'retired', { ...by, reason: 'broken', note: 'Bent pins' });

@@ -41,20 +41,32 @@ const read = (doc: Document, id: string, key: string): string | null => {
 };
 
 /** "It leaves Rack 2 and its 9 cables come off the drawing." */
-function leavingWords(doc: Document, chassisId: string): string {
+function leavingWords(doc: Document, chassisId: string, one: boolean): string {
   const { deviceId, chassisIds } = unitsOf(doc, chassisId);
-  const { nodeIds } = cascadeRemoval(doc, deviceId);
+  const { nodeIds } = cascadeRemoval(doc, one ? chassisId : deviceId);
   const cables = [...nodeIds].filter((id) => id.startsWith('cable:')).length;
   const place = placedWhere(doc, chassisId).split(' · ')[0] ?? '';
   const off = cables === 1 ? 'its cable comes off the drawing' : `its ${cables} cables come off the drawing`;
   const lead = place === '' ? 'It comes off the drawing' : `It leaves ${place}`;
   const sentence = cables === 0 ? `${lead}.` : place === '' ? `${lead} with its ${cables === 1 ? 'cable' : `${cables} cables`}.` : `${lead} and ${off}.`;
+  if (one) return `${sentence} The rest of ${deviceName(doc, chassisId)} stays.`;
   return chassisIds.length > 1 ? `${sentence} All ${chassisIds.length} units go, each with its own record.` : sentence;
 }
 
 function deviceName(doc: Document, chassisId: string): string {
   const deviceId = edgesIn(doc, chassisId, 'HasChassis')[0]?.from;
   return (deviceId ? read(doc, deviceId, 'Device.hostname') : null) ?? read(doc, chassisId, 'Chassis.model') ?? 'this device';
+}
+
+const WHICH = ['one', 'all'] as const;
+const WHICH_LABEL: Record<(typeof WHICH)[number], string> = { one: 'Just this unit', all: 'Every unit' };
+
+/** A unit of a pair or stack by its own name, or what tells it from the others. */
+function unitName(doc: Document, chassisId: string): string {
+  const own = read(doc, chassisId, 'Chassis.hostname');
+  if (own !== null) return own;
+  const what = read(doc, chassisId, 'Chassis.serial') ?? placedWhere(doc, chassisId);
+  return what === '' ? `one unit of ${deviceName(doc, chassisId)}` : `the unit ${what} of ${deviceName(doc, chassisId)}`;
 }
 
 export function Chips<T extends string>({ label, values, words, chosen, onChoose }: { label: string; values: readonly T[]; words: Record<T, string>; chosen: T | null; onChoose: (v: T | null) => void }) {
@@ -95,6 +107,7 @@ export function WriteOffDialog({
   const [note, setNote] = useState(item?.note ?? '');
   const [count, setCount] = useState(String(item?.count ?? 1));
   const [choices, setChoices] = useState<Record<string, 'with' | 'keep'>>({});
+  const [which, setWhich] = useState<(typeof WHICH)[number]>('one');
   const [error, setError] = useState<string | null>(null);
 
   // The thing can go while the dialog is open (someone else removed it): say so, change nothing.
@@ -113,13 +126,15 @@ export function WriteOffDialog({
     );
   }
 
+  const several = target.kind === 'device' && unitsOf(doc, target.chassisId).chassisIds.length > 1;
+  const one = several && which === 'one';
   let title: string;
   let words: string;
   const record = 'The record stays under Written off, with its serial and history.';
   if (target.kind === 'device') {
-    const name = deviceName(doc, target.chassisId);
+    const name = one ? unitName(doc, target.chassisId) : deviceName(doc, target.chassisId);
     title = keep ? `Take out ${name} and keep it as a spare?` : `Write off ${name}?`;
-    words = `${leavingWords(doc, target.chassisId)} ${keep ? 'It is kept as a spare, with its serial and history.' : record}`;
+    words = `${leavingWords(doc, target.chassisId, one)} ${keep ? 'It is kept as a spare, with its serial and history.' : record}`;
   } else if (target.kind === 'item') {
     title = `Write off ${itemTitle(item!)}${item!.serial ? ` ${item!.serial}` : ''}?`;
     words = record;
@@ -130,7 +145,7 @@ export function WriteOffDialog({
     words = `${where ? `It comes out of ${where}.` : 'It comes off the drawing.'} ${record}`;
   }
 
-  const parts = target.kind === 'device' ? deviceParts(doc, target.chassisId) : [];
+  const parts = target.kind === 'device' ? deviceParts(doc, target.chassisId, one) : [];
   const counted = item !== null && item.count > 1;
 
   const commit = () => {
@@ -145,6 +160,7 @@ export function WriteOffDialog({
             wiped: keep ? undefined : (wiped ?? undefined),
             note: keep ? undefined : note,
             parts: choices,
+            onlyThisUnit: one,
           }).doc,
         );
       } else if (target.kind === 'item') {
@@ -161,6 +177,7 @@ export function WriteOffDialog({
   return (
     <VaultModal title={title} onClose={onClose} testId="write-off">
       <p className="stock__note writeoff__words">{words}</p>
+      {several ? <Chips label="Which" values={WHICH} words={WHICH_LABEL} chosen={which} onChoose={(v) => setWhich(v ?? which)} /> : null}
       {keep ? null : <Chips label="Why" values={OFF_REASONS} words={OFF_REASON_LABEL} chosen={reason} onChoose={setReason} />}
       {counted ? (
         <label className="stock__field">

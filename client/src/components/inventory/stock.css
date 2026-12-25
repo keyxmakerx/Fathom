@@ -222,6 +222,11 @@
   margin-left: auto;
 }
 
+.stock__writeoff {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
 .stock__link {
   padding: 0;
   border: 0;

@@ -587,10 +587,21 @@ export function removeChassis(doc: Document, chassisId: string, opts?: Actor): D
   if (!findNode(doc, chassisId)) throw new UnknownReferenceError(chassisId, 'Chassis');
   const hasChassis = edgesIn(doc, chassisId, 'HasChassis')[0];
   if (!hasChassis) throw new UnknownReferenceError(chassisId, 'a chassis owned by a Device');
-  const deviceId = hasChassis.from;
+  return removeBox(doc, hasChassis.from, opts);
+}
 
+/** Removes one unit of a device that has several (a failed box of a pair or stack): the chassis, what is fitted in
+ * it and its cables go, and the device stays with its other units. Refused for a device's only chassis. */
+export function removeUnit(doc: Document, chassisId: string, opts?: Actor): Document {
+  const deviceId = edgesIn(doc, chassisId, 'HasChassis')[0]?.from;
+  const others = deviceId === undefined ? [] : edgesOut(doc, deviceId, 'HasChassis').filter((e) => e.to !== chassisId && findNode(doc, e.to)?.absentSince === undefined);
+  if (others.length === 0) throw new UnknownReferenceError(chassisId, 'a device with another unit');
+  return removeBox(doc, chassisId, opts);
+}
+
+function removeBox(doc: Document, root: string, opts?: Actor): Document {
   const { now } = resolve(opts);
-  const { nodeIds, edgeIds } = cascadeRemoval(doc, deviceId);
+  const { nodeIds, edgeIds } = cascadeRemoval(doc, root);
   // A free line goes with either box it joins (ADR-0060 step 7).
   for (const id of [...nodeIds]) {
     if (parseNodeId(id).kind !== 'Chassis') continue;
