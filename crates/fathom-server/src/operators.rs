@@ -956,6 +956,10 @@ pub struct OperatorStore {
     ai_daily_calls: std::sync::OnceLock<u32>,
 }
 
+/// The most tokens one call is counted as, whatever a provider claims: a hostile server must not
+/// overflow the day's sums.
+const TOKEN_CLAMP: u64 = 100_000_000;
+
 impl OperatorStore {
     pub fn new(pool: Pool, ring: Arc<KeyRing>, deployment: String) -> Self {
         Self::with_delay(pool, ring, deployment, SETTINGS_DELAY)
@@ -7669,6 +7673,21 @@ impl OperatorStore {
             }
         };
         let cap_i = i64::from(cap);
+        let audit = |outcome: &str, input: u64, output: u64| {
+            entry_metadata(
+                EntryType::InAppAiCalled,
+                &[
+                    ("provider", Json::Str(settings.provider.word().to_string())),
+                    ("host", Json::Str(settings.host.clone())),
+                    ("model", Json::Str(settings.model.clone())),
+                    ("operator", Json::Str(acting.clone())),
+                    ("purpose", Json::Str("connection test".to_string())),
+                    ("outcome", Json::Str(outcome.to_string())),
+                    ("input_tokens", Json::Int(input.min(TOKEN_CLAMP) as i64)),
+                    ("output_tokens", Json::Int(output.min(TOKEN_CLAMP) as i64)),
+                ],
+            )
+        };
         let reserved: Option<i64> = {
             let mut client = self.pool.get().await?;
             let tx = client.transaction().await?;
@@ -7682,24 +7701,24 @@ impl OperatorStore {
                     &[&(cap as i32)],
                 )
                 .await?;
+            // **Filed in the same transaction as the reservation**, before anything is sent, so a
+            // dropped request or a crash cannot leave a call that went out with no record.
+            let first = if row.is_some() {
+                audit("attempted", 0, 0)
+            } else {
+                audit("refused: the day's cap was reached", 0, 0)
+            };
+            chains::append_site(
+                &tx,
+                &self.ring,
+                &self.deployment,
+                EntryType::InAppAiCalled,
+                &first,
+            )
+            .await?;
             leave_custody(&tx).await?;
             tx.commit().await?;
             row.map(|r| i64::from(r.get::<_, i32>(0)))
-        };
-        let audit = |outcome: &str, input: u64, output: u64| {
-            entry_metadata(
-                EntryType::InAppAiCalled,
-                &[
-                    ("provider", Json::Str(settings.provider.word().to_string())),
-                    ("host", Json::Str(settings.host.clone())),
-                    ("model", Json::Str(settings.model.clone())),
-                    ("operator", Json::Str(acting.clone())),
-                    ("purpose", Json::Str("connection test".to_string())),
-                    ("outcome", Json::Str(outcome.to_string())),
-                    ("input_tokens", Json::Int(input as i64)),
-                    ("output_tokens", Json::Int(output as i64)),
-                ],
-            )
         };
         let file = |meta: Vec<u8>, tokens: Option<(u64, u64)>| {
             let pool = self.pool.clone();
@@ -7713,7 +7732,7 @@ impl OperatorStore {
                     tx.execute(
                         "UPDATE in_app_ai_usage SET input_tokens = input_tokens + $1, \
                            output_tokens = output_tokens + $2 WHERE day = current_date",
-                        &[&(i as i64), &(o as i64)],
+                        &[&(i.min(TOKEN_CLAMP) as i64), &(o.min(TOKEN_CLAMP) as i64)],
                     )
                     .await?;
                 }
@@ -7725,7 +7744,6 @@ impl OperatorStore {
             }
         };
         let Some(calls) = reserved else {
-            file(audit("refused: the day's cap was reached", 0, 0), None).await?;
             return Ok(said(
                 false,
                 "today's cap on calls is reached; it starts again tomorrow (UTC)",

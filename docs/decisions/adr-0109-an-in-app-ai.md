@@ -20,6 +20,11 @@ this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
 
 ## As built, step 3 (2026-12-25): the first call, a connection test
 
+After the director's check (`reviews/in-app-ai/steps2-3-check.md`): the call is filed as *attempted* in the reservation
+transaction, before anything is sent; the TLS versions and suites are pinned in code and tested; `FATHOM_AI_CA`, the
+120 s round and the 1 MiB answer are built; the three IPv6 metadata and local-use NAT64 arms are added; token counts are
+clamped; a mark takes a per-design lock against in-flight reads; permission is checked before existence.
+
 Admin › AI › Test connection sends one fixed line, with no design text, to the saved provider. Behind the server
 switch; capped by `FATHOM_AI_DAILY_CALLS` (migration `0332`); each call on the site chain (migration `0333`).
 Connect-time rules (OWASP SSRF cheat sheet, read 2026-12-25): a hosted provider only at public addresses; a listed
@@ -124,9 +129,10 @@ sends design content to a model; the person's own app does. So the questions are
     front of it to be reached from Fathom.
 
 - **Security standard** (owner, 2026-12-22; applies to every provider and every compatible host). Sources, all read on
-  2026-12-22: OWASP Top 10 for LLM Applications 2025 (genai.owasp.org/llm-top-10, the 2025 edition; LLM01 Prompt
-  Injection, LLM02 Sensitive Information Disclosure, LLM05 Improper Output Handling, LLM06 Excessive Agency, LLM07 System
-  Prompt Leakage, LLM10 Unbounded Consumption); OWASP Server-Side Request Forgery Prevention Cheat Sheet
+  2026-12-22: OWASP Top 10 for LLM Applications **2026** (genai.owasp.org/top-10-for-llm-applications-2026, read and confirmed
+  2026-12-25, release 4 Aug 2026; it replaces the 2025 edition this record first cited: LLM01 Prompt Injection, LLM02
+  Sensitive Information Disclosure, LLM03 Excessive Agency, LLM06 Unbounded Consumption, LLM08 Hidden Context Exposure,
+  LLM10 Improper Output Handling); OWASP Server-Side Request Forgery Prevention Cheat Sheet
   (cheatsheetseries.owasp.org, undated page, stored copy of 2026-12-21); NIST's notice "NIST will revise TLS guidelines"
   (csrc.nist.gov/news/2026/nist-will-revise-tls-guidelines, dated 19 Nov 2026, stored copy of 2026-12-21), which says
   SP 800-52r2 will align with TLS 1.3 (RFC 9846), make TLS 1.2 a "may", disallow TLS 1.2 suites with static key exchange
@@ -145,13 +151,14 @@ sends design content to a model; the person's own app does. So the questions are
     metadata.google.internal refused even when listed; IPv4-mapped addresses (::ffff:0:0/96) and the NAT64 prefixes
     (64:ff9b::/96 and 64:ff9b:1::/48) judged as the IPv4 address they carry, as `internal()` already does for the first two.
     The same checks apply to retries.
-  - **Model output is untrusted** (LLM05, LLM06, LLM01). It is never executed, never rendered as HTML, and is only ever a
+  - **Model output is untrusted** (LLM10, LLM03, LLM01). It is never executed, never rendered as HTML, and is only ever a
     proposal a person accepts through the same checks as any AI idea. The model is given no tools. Text in a design is
     data, never an instruction.
-  - **No secret in a prompt, and the never-to-a-model flag holds** (LLM02, LLM07). The reading path is the connector's
+  - **No secret in a prompt, and the never-to-a-model flag holds** (LLM02, LLM08). The reading path is the connector's
     allowlist; a design marked never-to-a-model is not read for this, and nothing about it is sent or named.
-  - **Bounded use** (LLM10). Daily caps per person and per organisation, a `max_tokens` on every request, a 120 s
-    timeout and a 1 MiB answer cap.
+  - **Bounded use** (LLM06). Daily caps (built so far: one for the whole server, `FATHOM_AI_DAILY_CALLS`; per person and
+    per organisation come with the question path), a `max_tokens` on every request, a 120 s timeout and a 1 MiB answer cap
+    (built, step 3).
   - Not established: whether a given provider or self-hosted server keeps its own copy of what it is sent (the
     retention table in the note covers the hosted providers; a self-hosted server is its operator's).
 

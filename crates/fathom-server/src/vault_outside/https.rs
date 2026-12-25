@@ -42,6 +42,39 @@ pub struct Https {
     listed: Vec<String>,
     /// Which rules say where a connection may go: an outside vault's, or Fathom's own AI's.
     reach: Reach,
+    /// The whole round: connect, TLS, request and answer.
+    timeout: Duration,
+    /// The most of an answer that is read.
+    max_answer: usize,
+}
+
+/// Fathom's own AI: the whole round, and the most of an answer read (ADR-0109).
+pub const AI_TIMEOUT: Duration = Duration::from_secs(120);
+pub const AI_MAX_ANSWER_BYTES: usize = 1024 * 1024;
+
+/// The protocol versions every outbound client here offers: TLS 1.3, and 1.2 with the suites below.
+/// Nothing older is offered.
+pub const PINNED_VERSIONS: &[&rustls::SupportedProtocolVersion] =
+    &[&rustls::version::TLS13, &rustls::version::TLS12];
+
+/// The suites offered, by name, pinned in code and tested (ADR-0109): TLS 1.3's three, and TLS 1.2's
+/// ECDHE with an AEAD, the same six `ring` ships. A suite rustls adds later is not offered until
+/// this list and its test say so.
+pub fn pinned_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::ring::cipher_suite as cs;
+    let mut p = rustls::crypto::ring::default_provider();
+    p.cipher_suites = vec![
+        cs::TLS13_AES_256_GCM_SHA384,
+        cs::TLS13_AES_128_GCM_SHA256,
+        cs::TLS13_CHACHA20_POLY1305_SHA256,
+        cs::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        cs::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        cs::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    ];
+    Arc::new(p)
 }
 
 /// Where a connection may go. The vault's rules are [`choose`]; the AI's are [`choose_ai`].
@@ -151,7 +184,14 @@ pub fn ai_refused(ip: std::net::IpAddr) -> bool {
                 || v6.is_unspecified()
                 || s[0] & 0xffc0 == 0xfe80
                 || s[0] & 0xff00 == 0xff00
+                // Cloud metadata over IPv6: AWS fd00:ec2::254, EKS Pod Identity fd00:ec2::23, GCE
+                // fd20:ce::254.
                 || s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+                || s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023]
+                || s == [0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254]
+                // The local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215) can carry any IPv4 address,
+                // the metadata ones included: refused whole.
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)
         }
     }
 }
@@ -203,25 +243,29 @@ impl Https {
                 return Err("FATHOM_OUTSIDE_VAULT_CA holds no certificate".to_string());
             }
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(pinned_provider())
+            .with_protocol_versions(PINNED_VERSIONS)
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Self {
             connector: tokio_rustls::TlsConnector::from(Arc::new(config)),
             listed,
             reach: Reach::Vault,
+            timeout: TIMEOUT,
+            max_answer: MAX_ANSWER_BYTES,
         })
     }
 
-    /// The client Fathom's own AI uses: Mozilla's roots only (no extra CA, no skip switch), and
-    /// [`choose_ai`]'s rules. `listed`: the hosts in `FATHOM_AI_HOSTS`.
-    pub fn for_ai(listed: Vec<String>) -> Result<Self, String> {
-        let mut me = Self::new(None, listed)?;
+    /// The client Fathom's own AI uses: Mozilla's roots plus the operator's own CA when
+    /// `FATHOM_AI_CA` names a PEM file (no skip switch), [`choose_ai`]'s rules, a 120 s round and a
+    /// 1 MiB answer (ADR-0109). `listed`: the hosts in `FATHOM_AI_HOSTS`.
+    pub fn for_ai(listed: Vec<String>, extra_ca: Option<&std::path::Path>) -> Result<Self, String> {
+        let mut me = Self::new(extra_ca, listed)
+            .map_err(|e| e.replace("FATHOM_OUTSIDE_VAULT_CA", "FATHOM_AI_CA"))?;
         me.reach = Reach::Ai;
+        me.timeout = AI_TIMEOUT;
+        me.max_answer = AI_MAX_ANSWER_BYTES;
         Ok(me)
     }
 
@@ -253,7 +297,10 @@ impl Https {
             .map_err(|_| unreached())?;
         let mut tls = self.connector.connect(name, tcp).await.map_err(|e| {
             tracing::info!(error = %e, "outside vault TLS failed");
-            say("the vault's certificate was not one Fathom trusts, or TLS failed; a vault with a private CA needs FATHOM_OUTSIDE_VAULT_CA")
+            say(match self.reach {
+                Reach::Vault => "the vault's certificate was not one Fathom trusts, or TLS failed; a vault with a private CA needs FATHOM_OUTSIDE_VAULT_CA",
+                Reach::Ai => "the AI server's certificate was not one Fathom trusts, or TLS failed; a server with a private CA needs FATHOM_AI_CA",
+            })
         })?;
         let mut out = request_bytes(&req)?;
         tls.write_all(&out)
@@ -267,7 +314,7 @@ impl Https {
                 Ok(0) => break,
                 Ok(n) => {
                     raw.extend_from_slice(&buf[..n]);
-                    if raw.len() > MAX_ANSWER_BYTES + 64 * 1024 {
+                    if raw.len() > self.max_answer + 64 * 1024 {
                         return Err(say("the vault's answer was larger than Fathom reads"));
                     }
                 }
@@ -277,7 +324,7 @@ impl Https {
                 Err(_) => return Err(say("the connection to the vault broke")),
             }
         }
-        parse_answer(&raw)
+        parse_answer_max(&raw, self.max_answer)
     }
 }
 
@@ -305,7 +352,7 @@ pub fn request_bytes(req: &HttpRequest) -> Result<Vec<u8>, NetError> {
 impl Net for Https {
     fn send(&self, req: HttpRequest) -> NetFuture<'_> {
         Box::pin(async move {
-            tokio::time::timeout(TIMEOUT, self.round(req))
+            tokio::time::timeout(self.timeout, self.round(req))
                 .await
                 .unwrap_or_else(|_| Err(NetError("the vault took too long to answer".to_string())))
         })
@@ -314,8 +361,13 @@ impl Net for Https {
 
 /// One HTTP/1.1 answer, framed by `fathom-http1`, in the vault's words.
 pub fn parse_answer(raw: &[u8]) -> Result<HttpAnswer, NetError> {
+    parse_answer_max(raw, MAX_ANSWER_BYTES)
+}
+
+/// [`parse_answer`] with a bound other than the vault's.
+pub fn parse_answer_max(raw: &[u8], max: usize) -> Result<HttpAnswer, NetError> {
     use fathom_http1::Refusal;
-    fathom_http1::parse_answer(raw, MAX_ANSWER_BYTES)
+    fathom_http1::parse_answer(raw, max)
         .map(|a| HttpAnswer {
             status: a.status,
             body: a.body,
@@ -358,6 +410,57 @@ mod tests {
         s.parse().unwrap()
     }
 
+    /// The offered TLS suites are exactly this list: 1.3's AEADs, and 1.2's ECDHE with an AEAD.
+    #[test]
+    fn the_tls_suites_are_pinned_to_ecdhe_with_an_aead() {
+        let names: Vec<String> = pinned_provider()
+            .cipher_suites
+            .iter()
+            .map(|s| format!("{:?}", s.suite()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "TLS13_AES_256_GCM_SHA384",
+                "TLS13_AES_128_GCM_SHA256",
+                "TLS13_CHACHA20_POLY1305_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+                "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            ]
+        );
+        // Only 1.3 and 1.2 are offered, and a config builds with them.
+        let versions: Vec<_> = PINNED_VERSIONS.iter().map(|v| v.version).collect();
+        assert_eq!(
+            versions,
+            [
+                rustls::ProtocolVersion::TLSv1_3,
+                rustls::ProtocolVersion::TLSv1_2
+            ]
+        );
+        assert!(Https::for_ai(vec![], None).is_ok());
+    }
+
+    /// The AI client's bounds are the ADR's: 120 seconds and 1 MiB.
+    #[test]
+    fn the_ai_client_reads_at_most_a_mebibyte_and_waits_at_most_two_minutes() {
+        let ai = Https::for_ai(vec![], None).unwrap();
+        assert_eq!(
+            (ai.timeout, ai.max_answer),
+            (Duration::from_secs(120), 1024 * 1024)
+        );
+        let big = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+            2 * 1024 * 1024,
+            "x".repeat(2 * 1024 * 1024)
+        );
+        assert!(parse_answer_max(big.as_bytes(), AI_MAX_ANSWER_BYTES).is_err());
+        assert!(parse_answer(big.as_bytes()).is_ok());
+    }
+
     fn sock(s: &str) -> std::net::SocketAddr {
         std::net::SocketAddr::new(ip(s), 443)
     }
@@ -380,6 +483,9 @@ mod tests {
             "fe80::1",
             "ff02::1",
             "fd00:ec2::254",
+            "fd00:ec2::23",
+            "fd20:ce::254",
+            "64:ff9b:1::a9fe:a9fe",
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
             "64:ff9b::a9fe:a9fe",

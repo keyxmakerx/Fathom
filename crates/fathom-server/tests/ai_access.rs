@@ -8821,6 +8821,24 @@ async fn a_design_marked_never_to_a_model_is_not_listed_and_reads_as_not_found()
     );
     let set = |blocked: bool| canon(vec![("blocked", Json::Bool(blocked))]);
 
+    // Permission before existence: a member with no Read on a design gets the same answer for a design
+    // outside their reach as for one never made.
+    let other = format!(
+        "/organisations/{}/designs/{}/ai-block",
+        estate.organisation, place.design_b
+    );
+    let never = format!(
+        "/organisations/{}/designs/{}/ai-block",
+        estate.organisation,
+        DesignId(fathom_server::ids::new_ulid())
+    );
+    let (s_out, _) = browser(addr, &reader_session, "GET", &other, b"").await;
+    let (s_none, _) = browser(addr, &reader_session, "GET", &never, b"").await;
+    assert_eq!(s_out, s_none, "outside their reach reads as not there");
+    let (s_out, _) = browser(addr, &reader_session, "POST", &other, &set(true)).await;
+    let (s_none, _) = browser(addr, &reader_session, "POST", &never, &set(true)).await;
+    assert_eq!(s_out, s_none);
+
     // Before: listed and readable.
     let (_, body) = ai_call(addr, &app_key, "GET", "/ai/v1/designs", b"").await;
     assert!(text(&body).contains(&place.design_a.to_string()));

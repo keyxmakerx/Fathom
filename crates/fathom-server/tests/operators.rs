@@ -10123,7 +10123,8 @@ async fn the_connection_test_calls_once_is_capped_and_is_on_the_chain() {
         .await
         .expect("count")
         .get(0);
-    assert_eq!(filed, 3);
+    // Two for each call made (attempted, then the outcome) and one for the refusal.
+    assert_eq!(filed, 5);
     let used: (i32, i64, i64) = {
         let r = su
             .query_one(

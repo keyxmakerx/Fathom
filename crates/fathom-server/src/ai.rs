@@ -3039,6 +3039,7 @@ pub(crate) async fn readable_place(
         .await?
         .ok_or(AiError::NotFound)?;
     // A design marked never to a model reads as one that is not there (ADR-0109 decision 4).
+    crate::design_ai_block::lock_for_read(tx, auth, design).await?;
     if crate::design_ai_block::is_blocked(tx, auth, design).await? {
         return Err(AiError::NotFound);
     }

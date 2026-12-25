@@ -79,6 +79,22 @@ impl BlockError {
     }
 }
 
+/// Held by every AI read of a design until its transaction ends, so a mark made meanwhile waits for
+/// the read to finish and a read that starts after the mark sees it. The lock is per design and
+/// shared among readers.
+pub async fn lock_for_read(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: DesignId,
+) -> Result<(), tokio_postgres::Error> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('design_ai_block:' || $1::text || $2::text, 0))",
+        &[&auth.ctx.tenant().to_string(), &design.to_string()],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Whether `design` is marked. The caller's tenant context scopes the read.
 pub async fn is_blocked(
     tx: &Transaction<'_>,
@@ -130,8 +146,9 @@ pub async fn status(
     auth: &Authority<'_>,
     design: DesignId,
 ) -> Result<Json, BlockError> {
-    require_design(tx, auth, design).await?;
+    // Permission first, so a member without Read cannot tell a missing design from a forbidden one.
     authorise(tx, auth, design, Capability::Read).await?;
+    require_design(tx, auth, design).await?;
     let blocked = is_blocked(tx, auth, design).await?;
     let steward = grants::is_steward(tx, auth).await?;
     Ok(answer(blocked, steward))
@@ -152,14 +169,20 @@ pub async fn set(
     design: DesignId,
     blocked: bool,
 ) -> Result<Json, BlockError> {
-    require_design(tx, auth, design).await?;
     authorise(tx, auth, design, Capability::Draw).await?;
+    require_design(tx, auth, design).await?;
     let steward = grants::is_steward(tx, auth).await?;
     if !blocked && !steward {
         return Err(BlockError::NotSteward);
     }
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
+    // One mark or clear at a time per design, and none while an AI read of it is in flight.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('design_ai_block:' || $1::text || $2::text, 0))",
+        &[&tenant, &design_text],
+    )
+    .await?;
     let now_blocked = is_blocked(tx, auth, design).await?;
     if now_blocked == blocked {
         return Ok(answer(blocked, steward));

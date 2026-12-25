@@ -327,6 +327,9 @@ calls it yet.
   ask for. Where there is none (one admin, or an admin and the seats they asked for), it applies after the 24
   hours on the requester's signature alone, as the mail settings do. The key is never shown again; Remove on
   Admin › AI takes the whole setup away.
+- **`FATHOM_AI_CA`**: a PEM file of certificates trusted beside Mozilla's roots, for a self-hosted server behind a
+  private CA. There is no switch that skips verification. A call waits at most 120 seconds and reads at most 1 MiB of
+  answer. TLS 1.3, and 1.2 with ECDHE and an AEAD suite only, are offered.
 - **`FATHOM_AI_DAILY_CALLS`**: the most calls to the provider in a day (UTC), for the whole server; 1 to 100000,
   unset is 100. A call past it is refused and says so. Every call, made or refused for the cap, is on the site
   chain with the provider, host, model, who asked and the tokens counted, and never the prompt, the answer or the key.
