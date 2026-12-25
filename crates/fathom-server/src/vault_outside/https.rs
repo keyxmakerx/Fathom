@@ -40,6 +40,15 @@ pub struct Https {
     connector: tokio_rustls::TlsConnector,
     /// The hosts the operator listed: the only ones reached at a private address.
     listed: Vec<String>,
+    /// Which rules say where a connection may go: an outside vault's, or Fathom's own AI's.
+    reach: Reach,
+}
+
+/// Where a connection may go. The vault's rules are [`choose`]; the AI's are [`choose_ai`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Vault,
+    Ai,
 }
 
 /// What a person is told when a host the operator did not list could not be reached, whatever
@@ -113,6 +122,66 @@ pub fn choose(
     Ok(first)
 }
 
+/// Addresses a self-hosted AI server may never be at, even when the operator listed its name:
+/// this machine, the unspecified and "this network" block, link-local (where cloud metadata
+/// lives: 169.254.169.254, the ECS credentials endpoint 169.254.170.2, EKS Pod Identity
+/// 169.254.170.23, fd00:ec2::254), multicast and reserved space. OWASP's SSRF cheat sheet
+/// (read 2026-12-25). Private networks (10/8, 172.16/12, 192.168/16, fc00::/7) are NOT here: a
+/// self-hosted model server normally lives on one, and the operator listed that host on purpose.
+/// An IPv4 address written as IPv6 (mapped, or behind 64:ff9b::/96) is judged as the IPv4 it
+/// carries.
+pub fn ai_refused(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            matches!(o, [0, ..] | [127, ..] | [169, 254, ..] | [224..=255, ..])
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return ai_refused(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                let [a, b] = s[6].to_be_bytes();
+                let [c, d] = s[7].to_be_bytes();
+                return ai_refused(IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d)));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || s[0] & 0xffc0 == 0xfe80
+                || s[0] & 0xff00 == 0xff00
+                || s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        }
+    }
+}
+
+/// The address Fathom's own AI connects to. A hosted provider (`listed` false) is reached only
+/// when every address its name resolves to is public. A host the operator listed in
+/// `FATHOM_AI_HOSTS` is reached when none of its addresses is one [`ai_refused`] names. The first
+/// address is used, and it is the one checked.
+pub fn choose_ai(
+    addresses: &[std::net::SocketAddr],
+    listed: bool,
+) -> Result<std::net::SocketAddr, NetError> {
+    let first = *addresses
+        .first()
+        .ok_or_else(|| NetError(AI_NOT_REACHED.to_string()))?;
+    let bad = if listed {
+        addresses.iter().any(|a| ai_refused(a.ip()))
+    } else {
+        addresses.iter().any(|a| internal(a.ip()))
+    };
+    if bad {
+        return Err(NetError(AI_NOT_REACHED.to_string()));
+    }
+    Ok(first)
+}
+
+/// One sentence, whatever the reason, so the answers do not map the network around the server.
+const AI_NOT_REACHED: &str =
+    "Fathom could not reach the AI server at that address, or the address is one Fathom does not call";
+
 impl Https {
     /// `extra_ca`: a PEM file of certificates to trust beside Mozilla's roots. `listed`: the
     /// hosts in `FATHOM_OUTSIDE_VAULT_HOSTS`.
@@ -144,7 +213,16 @@ impl Https {
         Ok(Self {
             connector: tokio_rustls::TlsConnector::from(Arc::new(config)),
             listed,
+            reach: Reach::Vault,
         })
+    }
+
+    /// The client Fathom's own AI uses: Mozilla's roots only (no extra CA, no skip switch), and
+    /// [`choose_ai`]'s rules. `listed`: the hosts in `FATHOM_AI_HOSTS`.
+    pub fn for_ai(listed: Vec<String>) -> Result<Self, String> {
+        let mut me = Self::new(None, listed)?;
+        me.reach = Reach::Ai;
+        Ok(me)
     }
 
     async fn round(&self, req: HttpRequest) -> Result<HttpAnswer, NetError> {
@@ -166,7 +244,10 @@ impl Https {
                 .await
                 .map_err(|_| unreached())?
                 .collect();
-        let address = choose(&addresses, listed)?;
+        let address = match self.reach {
+            Reach::Vault => choose(&addresses, listed)?,
+            Reach::Ai => choose_ai(&addresses, listed)?,
+        };
         let tcp = tokio::net::TcpStream::connect(address)
             .await
             .map_err(|_| unreached())?;
@@ -275,6 +356,52 @@ mod tests {
 
     fn ip(s: &str) -> std::net::IpAddr {
         s.parse().unwrap()
+    }
+
+    fn sock(s: &str) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(ip(s), 443)
+    }
+
+    /// OWASP's list, each also written as IPv6, for a host the operator listed: refused. A
+    /// private address, which is where a self-hosted server lives, is not.
+    #[test]
+    fn a_listed_ai_host_is_never_loopback_link_local_or_metadata_but_may_be_private() {
+        for refused in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "0.0.0.0",
+            "169.254.169.254",
+            "169.254.170.2",
+            "169.254.170.23",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "ff02::1",
+            "fd00:ec2::254",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a9fe:a9fe",
+        ] {
+            assert!(choose_ai(&[sock(refused)], true).is_err(), "{refused}");
+        }
+        for allowed in ["10.0.0.5", "172.16.4.1", "192.168.1.20", "fd12:3456::7", "203.0.114.9"] {
+            assert!(choose_ai(&[sock(allowed)], true).is_ok(), "{allowed}");
+        }
+        // One bad address among good ones refuses the name.
+        assert!(choose_ai(&[sock("10.0.0.5"), sock("169.254.169.254")], true).is_err());
+        assert!(choose_ai(&[], true).is_err());
+    }
+
+    /// A hosted provider's name must resolve only to public addresses: a private one is refused.
+    #[test]
+    fn a_hosted_ai_provider_is_reached_only_at_public_addresses() {
+        assert!(choose_ai(&[sock("203.0.114.9")], false).is_ok());
+        for inside in ["10.0.0.5", "192.168.1.1", "127.0.0.1", "169.254.169.254", "fd12:3456::7"] {
+            assert!(choose_ai(&[sock(inside)], false).is_err(), "{inside}");
+        }
+        assert!(choose_ai(&[sock("203.0.114.9"), sock("10.0.0.5")], false).is_err());
     }
 
     /// The addresses a member could type, or point a name of their own at, to make the server
