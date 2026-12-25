@@ -386,7 +386,13 @@ mod tests {
         ] {
             assert!(choose_ai(&[sock(refused)], true).is_err(), "{refused}");
         }
-        for allowed in ["10.0.0.5", "172.16.4.1", "192.168.1.20", "fd12:3456::7", "203.0.114.9"] {
+        for allowed in [
+            "10.0.0.5",
+            "172.16.4.1",
+            "192.168.1.20",
+            "fd12:3456::7",
+            "203.0.114.9",
+        ] {
             assert!(choose_ai(&[sock(allowed)], true).is_ok(), "{allowed}");
         }
         // One bad address among good ones refuses the name.
@@ -398,7 +404,13 @@ mod tests {
     #[test]
     fn a_hosted_ai_provider_is_reached_only_at_public_addresses() {
         assert!(choose_ai(&[sock("203.0.114.9")], false).is_ok());
-        for inside in ["10.0.0.5", "192.168.1.1", "127.0.0.1", "169.254.169.254", "fd12:3456::7"] {
+        for inside in [
+            "10.0.0.5",
+            "192.168.1.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "fd12:3456::7",
+        ] {
             assert!(choose_ai(&[sock(inside)], false).is_err(), "{inside}");
         }
         assert!(choose_ai(&[sock("203.0.114.9"), sock("10.0.0.5")], false).is_err());
