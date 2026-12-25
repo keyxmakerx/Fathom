@@ -17,7 +17,7 @@ import {
   findNode,
   formatEdgeId,
   formatNodeId,
-  isNodeOfKind,
+  nodesOfKind,
   parseNodeId,
   readLabelFields,
   readLayoutPinFields,
@@ -376,11 +376,11 @@ export interface Clipboard {
 }
 
 export function liveLabelNodes(doc: Document): GraphNode[] {
-  return doc.nodes.filter((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'Label'));
+  return nodesOfKind(doc, 'Label').filter((n) => n.absentSince === undefined);
 }
 
 export function liveLineNodes(doc: Document): GraphNode[] {
-  return doc.nodes.filter((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'Line'));
+  return nodesOfKind(doc, 'Line').filter((n) => n.absentSince === undefined);
 }
 
 export function labelView(

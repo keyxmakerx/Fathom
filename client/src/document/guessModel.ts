@@ -65,6 +65,20 @@ function textAbout(doc: Document, chassisId: string): { words: Set<string>; text
  * typed port to carry over and one model to fit better than the rest.
  */
 export function guessModel(doc: Document, chassisId: string, catalogue: readonly CatalogueModel[]): ModelGuess | null {
+  // The editor asks again on every render it draws, and each answer plans a swap to every model in the catalogue
+  // (50 ms on a box in an estate): the same document, catalogue and box give the same answer, so keep it.
+  let byCatalogue = GUESSES.get(doc);
+  if (!byCatalogue) GUESSES.set(doc, (byCatalogue = new WeakMap()));
+  let byBox = byCatalogue.get(catalogue);
+  if (!byBox) byCatalogue.set(catalogue, (byBox = new Map()));
+  if (byBox.has(chassisId)) return byBox.get(chassisId)!;
+  const guess = guessModelUncached(doc, chassisId, catalogue);
+  byBox.set(chassisId, guess);
+  return guess;
+}
+const GUESSES = new WeakMap<Document, WeakMap<readonly CatalogueModel[], Map<string, ModelGuess | null>>>();
+
+function guessModelUncached(doc: Document, chassisId: string, catalogue: readonly CatalogueModel[]): ModelGuess | null {
   const node = findNode(doc, chassisId);
   if (!node || node.absentSince !== undefined || readChassisFields(node).model !== undefined) return null;
   const { words, text, labels } = textAbout(doc, chassisId);

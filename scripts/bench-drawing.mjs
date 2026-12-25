@@ -217,6 +217,23 @@ try {
   console.log(`    zoom now ${(await zoom()).toFixed(3)}, band ${await band()}`);
   await shot('2-after-wheel');
 
+  // At estate size the camera can open over empty ground, the devices drawn only where it looks: put it on the first
+  // rack at 100 % (React Flow's store, found through the .react-flow element's React fiber).
+  await page.evaluate(() => {
+    const el = document.querySelector('.react-flow');
+    const key = el && Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+    for (let f = key ? el[key] : null; f; f = f.return) {
+      const store = f.memoizedProps?.value;
+      if (store && typeof store.getState === 'function' && store.getState().nodeLookup) {
+        const st = store.getState();
+        const rack = [...st.nodeLookup.values()].find((n) => n.type === 'rack');
+        if (rack) st.panZoom?.setViewport({ x: 120 - rack.internals.positionAbsolute.x, y: 140 - rack.internals.positionAbsolute.y, zoom: 1 });
+        return;
+      }
+    }
+  });
+  await page.waitForTimeout(1500);
+
   // Zoom in until ports are drawn, at the first device, so hover and select act on drawn plates.
   await page.keyboard.press('Escape');
   const first = page.locator('.react-flow__node-chassis', { hasText: 'dev-0001' }).first();
@@ -231,8 +248,17 @@ try {
       if (r.top > 80 && r.bottom < innerHeight - 80 && r.left > 80 && r.right < innerWidth - 400 && r.height > 6) out.push({ x: r.left + 4, y: r.top + r.height / 2 });
       if (out.length >= 12) break;
     }
+    // At estate size the camera can open on an aisle with no plate wholly clear of the panels: take any plate on screen.
+    if (out.length === 0) {
+      for (const el of document.querySelectorAll('.react-flow__node-chassis')) {
+        const r = el.getBoundingClientRect();
+        if (r.top > 80 && r.bottom < innerHeight - 20 && r.left > 20 && r.right < innerWidth - 20 && r.height > 6) out.push({ x: r.left + 4, y: r.top + r.height / 2 });
+        if (out.length >= 12) break;
+      }
+    }
     return out;
   });
+  console.log(`    ${inView.length} plates in view for select, hover and edit`);
   await profileStart('select');
   for (let i = 0; i < Math.min(RUNS, inView.length); i += 1) {
     record('select a device', await timed(() => page.mouse.click(inView[i].x, inView[i].y)));

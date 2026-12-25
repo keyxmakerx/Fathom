@@ -39,6 +39,7 @@ import {
   edgesOut,
   findNode,
   isNodeOfKind,
+  nodesOfKind,
   parseNodeId,
   readsHold,
   trackReads,
@@ -1494,9 +1495,7 @@ function tidy(scope: object, used: Set<string>): void {
  * two premises and cannot be contained by one" (`schema/schema.yaml`'s own
  * doc on `HasCable`). */
 export function viewOf(doc: Document, catalogue: CatalogueModel[]): ClosetView {
-  const premises = doc.nodes.find(
-    (n) => isLiveNode(n) && isNodeOfKind(n.id, 'Premises'),
-  );
+  const premises = nodesOfKind(doc, 'Premises').find(isLiveNode);
   const used = new Set<string>();
   const cables = cableViews(doc, used);
   if (!premises) {
@@ -1538,7 +1537,7 @@ export interface AllPremisesView extends ClosetView {
  * With one premises (or none) it is `viewOf`'s answer. Cables are root-level, so already all there.
  */
 export function viewOfAll(doc: Document, catalogue: CatalogueModel[]): AllPremisesView {
-  const all = doc.nodes.filter((n) => isLiveNode(n) && isNodeOfKind(n.id, 'Premises'));
+  const all = nodesOfKind(doc, 'Premises').filter(isLiveNode);
   if (all.length <= 1) {
     const v = viewOf(doc, catalogue);
     return { ...v, premises: all.map((p) => ({ id: p.id, rackIds: v.racks.map((r) => r.id), surfaceIds: v.surfaces.map((s) => s.id) })) };
@@ -1679,8 +1678,8 @@ function unplacedChassisViews(
 ): ChassisView[] {
   const out: ChassisView[] = [];
   const context = [...closetRackIds].join(',');
-  for (const node of doc.nodes) {
-    if (!isLiveNode(node) || !isNodeOfKind(node.id, 'Chassis')) continue;
+  for (const node of nodesOfKind(doc, 'Chassis')) {
+    if (!isLiveNode(node)) continue;
     const view = kept(catalogue, doc, `unplaced:${node.id}`, context, used, () => {
       const placed =
         edgesOut(doc, node.id, 'MountedIn').length > 0 ||
@@ -1696,8 +1695,8 @@ function unplacedChassisViews(
 /** Every live cable's view, each kept while nothing it read has changed. */
 function cableViews(doc: Document, used: Set<string>): CableView[] {
   const out: CableView[] = [];
-  for (const n of doc.nodes) {
-    if (!isLiveNode(n) || !isNodeOfKind(n.id, 'Cable')) continue;
+  for (const n of nodesOfKind(doc, 'Cable')) {
+    if (!isLiveNode(n)) continue;
     // `n` itself is a read: a cable's own fields change the view, and `cableView` is handed the node, not its id.
     out.push(kept(CABLE_STORE, doc, `cable:${n.id}`, '', used, () => cableView(doc, findNode(doc, n.id) ?? n)));
   }

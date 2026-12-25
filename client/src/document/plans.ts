@@ -31,7 +31,7 @@ import {
   edgesIn,
   edgesOut,
   findNode,
-  isNodeOfKind,
+  nodesOfKind,
   parseEdgeId,
   parseNodeId,
   readMountedInFields,
@@ -631,8 +631,8 @@ export function isOver(plan: Pick<Plan, 'stage'>): boolean {
 
 /** Every live plan, newest first. */
 export function listPlans(doc: Document): Plan[] {
-  return doc.nodes
-    .filter((n) => n.absentSince === undefined && isNodeOfKind(n.id, 'MaintenancePlan'))
+  return nodesOfKind(doc, 'MaintenancePlan')
+    .filter((n) => n.absentSince === undefined)
     .map((n) => readPlan(doc, n.id))
     .reverse();
 }
