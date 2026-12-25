@@ -104,6 +104,26 @@ async function main() {
         keyFile: busy ? { at: NOW - 94 * DAY, by: SAM } : { at: NOW - 12 * DAY, by: ME },
       });
     }
+    if (p === '/admin/pending' && aiScene === 'set') {
+      // A later `ai` change waiting out its delay, asked by another admin who nobody can second.
+      return json({
+        operators: [],
+        settings: [
+          {
+            id: '01JSETTINGAI00000000000001',
+            key: 'ai',
+            requestedBy: SAM,
+            effectiveAt: NOW + DAY,
+            secondedBy: null,
+            needsSecond: false,
+            youMaySign: false,
+            valueDigest: '00'.repeat(32),
+            summary: 'OpenAI at api.openai.com, model gpt-6-luna, with a new key',
+          },
+        ],
+        seats: [],
+      });
+    }
     if (p === '/admin/pending') {
       return json(
         busy

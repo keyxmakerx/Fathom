@@ -104,6 +104,11 @@ try {
   const set = await open('set');
   const status = await set.locator('[data-testid="in-app-ai-status"]').innerText();
   check('a saved setting shows provider, host and model, the key saved, and that nothing calls it yet', /Anthropic/.test(status) && /api\.anthropic\.com/.test(status) && /claude-sonnet-5-6/.test(status) && /never shown again/.test(status) && /nothing calls it yet/.test(status), status);
+  const waiting = await form(set).locator('[data-testid="in-app-ai-pending"]').innerText();
+  check('a change waiting to apply is listed in words, with who asked, when, and Cancel', /OpenAI at api\.openai\.com, model gpt-6-luna/.test(waiting) && /another admin/.test(waiting) && /cancel/i.test(waiting), waiting.replace(/\n/g, ' | '));
+  check('Remove is offered once something is saved', (await form(set).getByRole('button', { name: 'Remove the setup and the key' }).count()) === 1);
+  check('the wording about the second signature is the true one', /when one can give it/.test(await form(set).locator('[data-testid="in-app-ai-delay"]').innerText()));
+  check('the key field asks the browser not to fill an old password', (await form(set).locator('#inapp-ai-key').getAttribute('autocomplete')) === 'new-password');
   check('and no key is on the page', !/sk-/.test(await set.locator('body').innerText()));
   await set.locator('#root').screenshot({ path: `${SHOTS}ai-set.png`, fullPage: true }).catch(() => {});
   await form(set).screenshot({ path: `${SHOTS}ai-form-set.png` });

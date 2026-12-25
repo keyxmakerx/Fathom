@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import type { InAppAi } from '../../api/console';
-import { InAppAiView, KEEPS } from './InAppAiForm';
+import type { PendingSetting } from '../../api/adminConsole';
+import { DELAY_WORDS, InAppAiView, KEEPS, PendingAiChanges } from './InAppAiForm';
 
 const base: InAppAi = {
   providers: [
@@ -78,5 +79,44 @@ describe("Admin › AI: Fathom's own AI", () => {
     for (const line of Object.values(KEEPS)) {
       for (const phrase of forbidden) expect(line.toLowerCase()).not.toContain(phrase);
     }
+  });
+
+  const change = (over: Partial<PendingSetting> = {}): PendingSetting => ({
+    id: '01JCHANGE',
+    key: 'ai',
+    requestedBy: 'op-a',
+    effectiveAtUnix: 1_800_000_000,
+    secondedBy: null,
+    needsSecond: false,
+    youMaySign: false,
+    valueDigest: new Uint8Array(32),
+    summary: 'OpenAI at api.openai.com, model gpt-6-luna, with a new key',
+    ...over,
+  });
+
+  it('lists a waiting change in words, with Cancel, for any admin, and never a key', () => {
+    const out = renderToStaticMarkup(
+      createElement(PendingAiChanges, { changes: [change()], me: 'op-b', busy: false, onCancel: () => {} }),
+    );
+    expect(out).toContain('OpenAI at api.openai.com, model gpt-6-luna');
+    expect(out).toContain('asked by another admin');
+    expect(out).toContain('Cancel');
+    expect(out).not.toContain('needs a second');
+    const mine = renderToStaticMarkup(
+      createElement(PendingAiChanges, { changes: [change({ needsSecond: true })], me: 'op-a', busy: false, onCancel: () => {} }),
+    );
+    expect(mine).toContain('asked by you');
+    expect(mine).toContain('needs a second admin’s signature');
+  });
+
+  it('shows nothing when nothing waits', () => {
+    expect(renderToStaticMarkup(createElement(PendingAiChanges, { changes: [], me: 'x', busy: false, onCancel: () => {} }))).toBe('');
+  });
+
+  it('says what is true about the second signature: only when one can be given', () => {
+    expect(DELAY_WORDS).toContain('when one can give it');
+    expect(DELAY_WORDS).toContain('on your signature alone');
+    expect(DELAY_WORDS).toContain('any admin can cancel');
+    expect(DELAY_WORDS).not.toContain('needs a second operator');
   });
 });

@@ -25,7 +25,11 @@ Nothing calls a model. Three choices made while building, for the director's rev
 - **The key is stored as a site setting, sealed under the site settings key** (the way the SMTP password is), not in the
   vault. Decision 3's pick was "in the vault, as a server-level secret", with the vault mode left to ADR-0042 §8; the
   vault is per organisation and its Mode B needs a person's consent, so it has no slot for a server-level secret. The
-  setting path already gives the sealed value, the delay and the second operator that decision 7 asks for.
+  setting path gives the sealed value and the delay that decision 7 asks for, and the second operator **where one can
+  sign**. That is §5.3's rule, and it is weaker than "two admins to turn it on": an admin and the seats they asked for
+  cannot second each other, so with one admin (or only their own seats) a change applies after the 24 hours on one
+  signature. Any admin can cancel it meanwhile, and Admin › AI lists it. Decision 7's pick is therefore met only as far as
+  §5.3 meets it for the mail settings; a stricter rule would change §5.3 and is the director's to decide.
 - **"Stop at once" is the existing server switch** (Admin › AI, "No AI on this server"), which the status reads. No second
   switch was made.
 - **The first save applies at once** (§5.3's first-version rule); every later change waits 24 hours and needs a second

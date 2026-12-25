@@ -656,7 +656,17 @@ export function inAppAiValueBytes(settings: InAppAiSettings): Uint8Array {
   );
 }
 
-/** The first save applies at once; each later one waits the delay and needs a second operator. */
+/** The value that takes the setup, key included, away: just `LP("0")` (`in_app_ai::remove_value`). */
+export function inAppAiRemoveBytes(): Uint8Array {
+  return lp(utf8('0'));
+}
+
+/** A removal is a later version like any other: it waits the delay and any admin can cancel it. */
+export async function requestInAppAiRemoval(actingOperatorId: string): Promise<PendingChange> {
+  return requestSetting(actingOperatorId, 'ai', inAppAiRemoveBytes());
+}
+
+/** The first save applies at once; every later one waits the delay and can be cancelled. */
 export async function requestInAppAiSetting(actingOperatorId: string, settings: InAppAiSettings): Promise<PendingChange> {
   return requestSetting(actingOperatorId, 'ai', inAppAiValueBytes(settings));
 }

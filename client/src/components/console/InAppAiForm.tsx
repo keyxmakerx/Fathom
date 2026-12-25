@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 
-import { fetchInAppAi, requestInAppAiSetting, type InAppAi, type InAppProvider, type PendingChange } from '../../api/console';
+import { fetchInAppAi, requestInAppAiRemoval, requestInAppAiSetting, type InAppAi, type InAppProvider, type PendingChange } from '../../api/console';
+import { cancelSettingChange, fetchPending, type PendingSetting } from '../../api/adminConsole';
 import { describeConsoleError } from './describeConsoleError';
 import '../../styles/console.css';
 
@@ -8,7 +9,8 @@ import '../../styles/console.css';
  * Admin › AI: Fathom's own AI (ADR-0109), settings only. Nothing in this version calls a model.
  *
  * The setting is the `ai` site setting, saved through the same path as the mail settings: the
- * first save applies at once, each later one waits the delay and needs a second operator. Off is
+ * first save applies at once, each later one waits the delay, can be cancelled by any admin, and
+ * needs a second signature only where another admin can give one (`DELAY_WORDS`). Off is
  * the default and needs nothing saved. The key is sealed on save and never shown again; this form
  * does not pretend to display it. The stop-at-once switch is the one above it ("AI on this
  * server"), which stops this too.
@@ -57,6 +59,45 @@ export function InAppAiView({ ai }: { ai: InAppAi }) {
   );
 }
 
+/** What is true about when a change applies (`operators::quorum_for`): the delay always, and a second
+ * signature only when another admin is able to give one. */
+export const DELAY_WORDS =
+  'The first save applies at once. Every later change, a removal too, waits 24 hours, and any admin can cancel it in that time. ' +
+  'It also needs another admin’s signature when one can give it: an admin who did not ask for your seat, and whose seat you did not ask for. ' +
+  'Where there is none, it applies after the 24 hours on your signature alone. To stop it sooner, turn AI off above.';
+
+/** Changes to this setting that have not applied yet, in words and never with the key, each with Cancel. */
+export function PendingAiChanges({
+  changes,
+  me,
+  busy,
+  onCancel,
+}: {
+  changes: PendingSetting[];
+  me: string;
+  busy: boolean;
+  onCancel: (id: string) => void;
+}) {
+  if (changes.length === 0) return null;
+  return (
+    <div className="console-ai__pending" data-testid="in-app-ai-pending">
+      <strong>Waiting to apply</strong>
+      {changes.map((c) => (
+        <div key={c.id} className="console-ai__row" data-testid={`in-app-ai-pending-${c.id}`}>
+          <span>
+            {c.summary || 'A change to these settings'} · asked by {c.requestedBy === me ? 'you' : 'another admin'} · applies from{' '}
+            {new Date(c.effectiveAtUnix * 1000).toLocaleString()}
+            {c.needsSecond ? (c.secondedBy ? ' · second signature given' : ' · needs a second admin’s signature') : ''}
+          </span>
+          <button type="button" className="btn" disabled={busy} onClick={() => onCancel(c.id)}>
+            Cancel
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) {
   const [ai, setAi] = useState<InAppAi | null>(null);
   const [provider, setProvider] = useState<InAppProvider>('anthropic');
@@ -66,6 +107,7 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<PendingChange | null>(null);
+  const [waiting, setWaiting] = useState<PendingSetting[]>([]);
 
   const load = useCallback(() => {
     fetchInAppAi().then(
@@ -76,7 +118,28 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
       (e: unknown) => setError(describeConsoleError(e)),
     );
   }, []);
+  const loadWaiting = useCallback(() => {
+    fetchPending().then(
+      (p) => setWaiting(p.settings.filter((c) => c.key === 'ai')),
+      () => setWaiting([]),
+    );
+  }, []);
   useEffect(load, [load]);
+  useEffect(loadWaiting, [loadWaiting]);
+
+  async function act(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      load();
+      loadWaiting();
+    } catch (e) {
+      setError(describeConsoleError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -93,6 +156,7 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
       // The key leaves this browser's memory the moment the server has it.
       setKey('');
       load();
+      loadWaiting();
     } catch (e) {
       setError(describeConsoleError(e));
     } finally {
@@ -169,7 +233,7 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
         id="inapp-ai-key"
         className="console__input console__input--mono"
         type="password"
-        autoComplete="off"
+        autoComplete="new-password"
         value={key}
         onChange={(e) => setKey(e.target.value)}
         disabled={busy}
@@ -184,9 +248,28 @@ export function InAppAiForm({ actingOperatorId }: { actingOperatorId: string }) 
       <button type="submit" className="btn btn-main" disabled={busy || !complete}>
         {busy ? 'Saving…' : 'Save'}
       </button>
-      <p className="console__note">
-        The first save applies at once. Each later change waits 24 hours and needs a second operator. To stop it sooner, turn AI off above.
+      <p className="console__note" data-testid="in-app-ai-delay">
+        {DELAY_WORDS}
       </p>
+      <PendingAiChanges
+        changes={waiting}
+        me={actingOperatorId}
+        busy={busy}
+        onCancel={(id) => void act(() => cancelSettingChange(id))}
+      />
+      {ai.configured && (
+        <p>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => void act(async () => void (await requestInAppAiRemoval(actingOperatorId)))}
+          >
+            Remove the setup and the key
+          </button>{' '}
+          <span className="console__note">A removal waits like any change.</span>
+        </p>
+      )}
       {saved && (
         <p className="console__muted">
           Saved. Takes effect at {new Date(saved.effectiveAtUnix * 1000).toLocaleString()} (change number <code>{saved.id}</code>).

@@ -8361,6 +8361,114 @@ async fn the_server_switch_stops_fathoms_own_ai_and_the_status_never_shows_the_k
     );
     assert!(!on.contains("sk-ant"), "the key is never shown: {on}");
 
+    // A second save is a later version: it waits, shows in words (never the key) for the other
+    // admins, can be cancelled by any of them, and changes nothing until it applies.
+    let second_key = "second-key-0123456789-abcdefghijklmnop";
+    let second = fathom_server::in_app_ai::encode("openai", "", "gpt-6-luna", second_key);
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &second);
+    let pending = operators_store
+        .request_setting(&acting().await, "ai", &second, &operator.key.sign(&message))
+        .await
+        .expect("a second save");
+    assert!(pending.sealed_seq.is_none(), "a later version waits");
+    let waiting = operators_store
+        .pending_for_console(&acting().await)
+        .await
+        .expect("the pending list");
+    let row = waiting
+        .settings
+        .iter()
+        .find(|c| c.id == pending.id)
+        .expect("it is listed");
+    assert_eq!(
+        row.summary,
+        "OpenAI at api.openai.com, model gpt-6-luna, with a new key"
+    );
+    assert!(
+        !format!("{waiting:?}").contains(second_key),
+        "the list never carries the key"
+    );
+    assert!(
+        status(
+            operators_store
+                .in_app_ai_status(&acting().await)
+                .await
+                .expect("status")
+        )
+        .contains("claude-sonnet-5-6"),
+        "until it applies the first setting stands"
+    );
+    operators_store
+        .cancel_setting(&acting().await, &pending.id)
+        .await
+        .expect("any admin can cancel it");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let after = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        after.contains("claude-sonnet-5-6") && !after.contains("gpt-6-luna"),
+        "a cancelled change never applies: {after}"
+    );
+
+    // Taking the setup away is a later version too, and when it applies nothing is configured.
+    let removal = fathom_server::in_app_ai::remove_value();
+    let message = operators::setting_request_bytes(
+        operators_store.deployment(),
+        &operator.id,
+        "ai",
+        &removal,
+    );
+    let pending = operators_store
+        .request_setting(
+            &acting().await,
+            "ai",
+            &removal,
+            &operator.key.sign(&message),
+        )
+        .await
+        .expect("a removal");
+    assert!(
+        pending.sealed_seq.is_none(),
+        "a removal waits like any change"
+    );
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let gone = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        gone.contains(r#""configured":false"#) && gone.contains(r#""wouldRun":false"#),
+        "{gone}"
+    );
+    // Put it back so the switch check below has a setting to hold off.
+    let again = fathom_server::in_app_ai::encode(
+        "anthropic",
+        "",
+        "claude-sonnet-5-6",
+        "another-key-0123456789-abcdef",
+    );
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &again);
+    operators_store
+        .request_setting(&acting().await, "ai", &again, &operator.key.sign(&message))
+        .await
+        .expect("set again");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let back_on = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(back_on.contains(r#""wouldRun":true"#), "{back_on}");
+
     // Off for the server stops it at once.
     let page = operators_store
         .ai_overview(&acting().await)

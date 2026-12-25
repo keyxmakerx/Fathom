@@ -343,7 +343,10 @@ impl OperatorStore {
     /// A settings change in words, never with its secret. Unknown keys and values that do not
     /// open say nothing rather than guess.
     async fn setting_summary(&self, tx: &Transaction<'_>, row: &SettingRow) -> String {
-        if row.facts.key != "smtp" && row.facts.key != "security_signals" {
+        if row.facts.key != "smtp"
+            && row.facts.key != "security_signals"
+            && row.facts.key != crate::in_app_ai::SETTING_KEY
+        {
             return String::new();
         }
         let Ok(sealing_key) = self.settings_key(tx).await else {
@@ -358,6 +361,9 @@ impl OperatorStore {
         };
         if row.facts.key == "security_signals" {
             return crate::admin_health::signals_summary(&value);
+        }
+        if row.facts.key == crate::in_app_ai::SETTING_KEY {
+            return crate::in_app_ai::summary(&value);
         }
         match crate::placement::parse_smtp_value(&value) {
             Ok(s) => {

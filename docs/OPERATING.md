@@ -319,8 +319,13 @@ yet**: what is built is the place to say which provider, model and key, and the 
   provider (Anthropic, OpenAI, Google Gemini) needs no entry: its address is fixed in the code. A server of your own
   goes behind a TLS proxy; plain HTTP is never used for any provider. Mistral is not offered until its retention
   and training are established.
-- The settings are one site setting, `ai`, sealed under the site settings key like the mail settings: the first
-  save applies at once, each later one waits 24 hours and needs a second operator. The key is never shown again.
+- The settings are one site setting, `ai`, sealed under the site settings key like the mail settings. The
+  first save applies at once. Every later change, a removal too, waits 24 hours, and any admin can cancel it
+  meanwhile (Admin › AI lists it, in words and never with the key). It also needs another admin's signature
+  when one can give it: an admin who did not ask for the requester's seat and whose seat the requester did not
+  ask for. Where there is none (one admin, or an admin and the seats they asked for), it applies after the 24
+  hours on the requester's signature alone, as the mail settings do. The key is never shown again; Remove on
+  Admin › AI takes the whole setup away.
 - **To stop it at once**, turn AI off on Admin › AI ("AI on this server"); that stops this too.
 
 ### Outside vaults (part four)

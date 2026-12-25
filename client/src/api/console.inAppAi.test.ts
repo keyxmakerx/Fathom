@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { concatBytes, lp, utf8 } from '../crypto/bytes';
-import { inAppAiValueBytes, parseInAppAi } from './console';
+import { inAppAiRemoveBytes, inAppAiValueBytes, parseInAppAi } from './console';
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -15,6 +15,10 @@ describe('Fathom’s own AI settings', () => {
     });
     expect(hex(bytes)).toBe('010000003109000000616e7468726f70696300000000010000006d0d000000736b2d746573742d3132333435');
     expect(bytes).toEqual(concatBytes(lp(utf8('1')), lp(utf8('anthropic')), lp(utf8('')), lp(utf8('m')), lp(utf8('sk-test-12345'))));
+  });
+
+  it('builds the removal the server expects: one field, "0"', () => {
+    expect(hex(inAppAiRemoveBytes())).toBe('0100000030');
   });
 
   it('reads the status the server answers, and never a key', () => {

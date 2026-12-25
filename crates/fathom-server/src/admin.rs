@@ -1045,7 +1045,7 @@ async fn request_setting(
     }
     if key == crate::in_app_ai::SETTING_KEY {
         // Checked before it is sealed; a refusal names the field, never the key inside.
-        crate::in_app_ai::parse_value(&fields[1], state.operators.ai_hosts())
+        crate::in_app_ai::check_value(&fields[1], state.operators.ai_hosts())
             .map_err(AdminRefusal)?;
     }
     if key == "security_signals" {

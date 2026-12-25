@@ -5,11 +5,14 @@
 //!
 //! One site setting, `ai`, saved through the same §5.3 path as `smtp` (`POST /admin/settings`):
 //! sealed under the site settings key, the first version at once and every later one after the
-//! delay with a second operator (ADR-0109 decision 7, "two admins to turn it on"). Its value is
+//! delay, with a second operator where one can sign (§5.3, as for `smtp`; ADR-0109 decision 7). Its value is
 //!
 //! ```text
 //! LP("1") ‖ LP(provider) ‖ LP(host) ‖ LP(model) ‖ LP(key)
 //! ```
+//!
+//! or, to take the setup away (the key included), the one field `LP("0")` ([`REMOVE`]). A removal is
+//! a later version like any other: it waits the delay and is cancelled the same way.
 //!
 //! **Off is the default and needs no row.** The stop-at-once switch is the one that already
 //! exists: Admin › AI's "No AI on this server" ([`crate::ai::Switch`]) stops this too, so there
@@ -39,6 +42,8 @@ use crate::secret::Secret;
 pub const SETTING_KEY: &str = "ai";
 /// The value layout's first byte-string, so a later layout is told apart.
 const LAYOUT: &str = "1";
+/// The layout word of a removal: the whole value is `LP("0")`.
+const REMOVED: &str = "0";
 
 /// The longest model name, in bytes. Real ones are under 60.
 const MAX_MODEL: usize = 100;
@@ -127,6 +132,17 @@ pub fn encode(provider: &str, host: &str, model: &str, key: &str) -> Vec<u8> {
     v
 }
 
+/// The value that takes the setup, key included, away.
+pub fn remove_value() -> Vec<u8> {
+    let mut v = Vec::new();
+    crypto::lp(&mut v, REMOVED.as_bytes());
+    v
+}
+
+fn is_removal(value: &[u8]) -> bool {
+    matches!(crypto::read_lp(value), Some((f, rest)) if f == REMOVED.as_bytes() && rest.is_empty())
+}
+
 fn text(field: &[u8], what: &'static str) -> Result<String, OperatorError> {
     String::from_utf8(field.to_vec()).map_err(|_| OperatorError::Malformed(what))
 }
@@ -134,6 +150,9 @@ fn text(field: &[u8], what: &'static str) -> Result<String, OperatorError> {
 /// Check a value and return it. `listed` is the operator's `FATHOM_AI_HOSTS`. Every refusal
 /// names a field and never a value: the key is inside this envelope.
 pub fn parse_value(value: &[u8], listed: &[String]) -> Result<AiSettings, OperatorError> {
+    if is_removal(value) {
+        return Err(OperatorError::Malformed("ai settings (that is a removal)"));
+    }
     let mut rest = value;
     let mut fields: Vec<&[u8]> = Vec::with_capacity(5);
     for _ in 0..5 {
@@ -169,14 +188,7 @@ pub fn parse_value(value: &[u8], listed: &[String]) -> Result<AiSettings, Operat
     };
 
     let model = text(fields[3], "ai model")?;
-    if model.is_empty()
-        || model.len() > MAX_MODEL
-        || !model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/'))
-    {
-        return Err(OperatorError::Malformed("ai model"));
-    }
+    check_model(&model, provider)?;
 
     let key = text(fields[4], "ai key")?;
     if key.len() < MIN_KEY || key.len() > MAX_KEY || !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -188,6 +200,71 @@ pub fn parse_value(value: &[u8], listed: &[String]) -> Result<AiSettings, Operat
         model,
         key: Secret::new(key),
     })
+}
+
+/// What the admin door checks: a removal, or a full setting. Refusals name a field, never the key.
+pub fn check_value(value: &[u8], listed: &[String]) -> Result<(), OperatorError> {
+    if is_removal(value) {
+        return Ok(());
+    }
+    parse_value(value, listed).map(|_| ())
+}
+
+/// The change in words for the co-signer and the pending list: provider, host and model, and that a
+/// key comes with it, never the key. Empty when the value does not read.
+pub fn summary(value: &[u8]) -> String {
+    if is_removal(value) {
+        return "Remove Fathom's own AI setup, key included".to_string();
+    }
+    let mut rest = value;
+    let mut fields: Vec<&[u8]> = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let Some((f, r)) = crypto::read_lp(rest) else {
+            return String::new();
+        };
+        fields.push(f);
+        rest = r;
+    }
+    if !rest.is_empty() || fields[0] != LAYOUT.as_bytes() {
+        return String::new();
+    }
+    let Ok(provider) = std::str::from_utf8(fields[1])
+        .map_err(|_| ())
+        .and_then(|w| Provider::parse(w.trim()).map_err(|_| ()))
+    else {
+        return String::new();
+    };
+    let host = match provider.fixed_host() {
+        Some(h) => h.to_string(),
+        None => String::from_utf8_lossy(fields[2]).into_owned(),
+    };
+    let model = String::from_utf8_lossy(fields[3]);
+    format!(
+        "{} at {host}, model {model}, with a new key",
+        provider.label()
+    )
+}
+
+/// A model name is plain: it starts with a letter or digit, holds only letters, digits and `. - _ :`,
+/// and never `..`. A `/` (some self-hosted servers name models `org/name`) is allowed only for the
+/// compatible kind, because Gemini puts the model in the URL path.
+fn check_model(model: &str, provider: Provider) -> Result<(), OperatorError> {
+    let slash_ok = provider == Provider::Compatible;
+    let bad = model.is_empty()
+        || model.len() > MAX_MODEL
+        || !model.as_bytes()[0].is_ascii_alphanumeric()
+        || model.contains("..")
+        || model.contains("//")
+        || model.ends_with('/')
+        || !model.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'-' | b'_' | b':')
+                || (slash_ok && b == b'/')
+        });
+    if bad {
+        return Err(OperatorError::Malformed("ai model"));
+    }
+    Ok(())
 }
 
 /// A compatible server's host: exactly one of the operator's listed hosts, lower case, nothing
@@ -236,6 +313,10 @@ pub fn status_json(value: Option<&[u8]>, listed: &[String], switch_allowed: bool
     );
     match value {
         None => {
+            m.insert("configured".into(), Json::Bool(false));
+            m.insert("wouldRun".into(), Json::Bool(false));
+        }
+        Some(v) if is_removal(v) => {
             m.insert("configured".into(), Json::Bool(false));
             m.insert("wouldRun".into(), Json::Bool(false));
         }
@@ -328,6 +409,68 @@ mod tests {
     fn mistral_is_named_and_refused() {
         let w = refused(encode("mistral", "", "m", KEY));
         assert!(w.contains("Mistral is not offered yet"), "{w}");
+    }
+
+    #[test]
+    fn a_model_cannot_climb_or_break_a_url_path() {
+        for bad in [
+            "../x", "a/../b", "a..b", "/m", "m/", "a//b", ".m", "-m", "m?x=1", "m#x", "m%2f", "a b",
+        ] {
+            assert_eq!(
+                refused(encode("compatible", "llm.example.org", bad, KEY)),
+                "ai model",
+                "{bad}"
+            );
+        }
+        // A slash is for a self-hosted server's `org/name`, and only there: Gemini puts the model in a path.
+        assert!(parse_value(
+            &encode(
+                "compatible",
+                "llm.example.org",
+                "meta-llama/Llama-3.1-8B",
+                KEY
+            ),
+            &listed()
+        )
+        .is_ok());
+        assert_eq!(refused(encode("gemini", "", "models/x", KEY)), "ai model");
+        assert_eq!(refused(encode("openai", "", "a/b", KEY)), "ai model");
+        assert!(parse_value(
+            &encode("gemini", "", "gemini-3.5-flash-lite", KEY),
+            &listed()
+        )
+        .is_ok());
+        assert!(parse_value(
+            &encode("compatible", "llm.example.org", "llama3.1:70b", KEY),
+            &listed()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_removal_is_one_field_and_the_summary_never_holds_the_key() {
+        assert_eq!(
+            remove_value(),
+            [1, 0, 0, 0, b'0'],
+            "the same bytes as the browser's inAppAiRemoveBytes"
+        );
+        assert!(check_value(&remove_value(), &listed()).is_ok());
+        assert!(parse_value(&remove_value(), &listed()).is_err());
+        let off = status_json(Some(&remove_value()), &listed(), true).to_canonical_bytes();
+        assert!(String::from_utf8_lossy(&off).contains(r#""configured":false"#));
+        assert!(summary(&remove_value()).starts_with("Remove"));
+        let v = encode("compatible", "llm.example.org", "local-model", KEY);
+        let s = summary(&v);
+        assert!(
+            s.contains("OpenAI-compatible server at llm.example.org, model local-model"),
+            "{s}"
+        );
+        assert!(!s.contains(KEY) && !s.contains("sk-"), "{s}");
+        assert_eq!(
+            summary(&encode("openai", "", "m", KEY)),
+            "OpenAI at api.openai.com, model m, with a new key"
+        );
+        assert_eq!(summary(b"junk"), "");
     }
 
     #[test]

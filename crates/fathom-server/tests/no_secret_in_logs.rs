@@ -445,3 +445,71 @@ fn a_refused_setup_password_names_the_rule_and_not_the_value() {
     );
     assert!(logged.contains("refused"), "nothing was captured");
 }
+
+// ---------------------------------------------------------------------------
+// ADR-0109 -- a provider key: the same canary, at the lengths real keys come in
+// ---------------------------------------------------------------------------
+
+/// Provider keys are of no published shape (Anthropic and OpenAI document no prefix or length; Google
+/// changed its key format in 2026), so these are three lengths with different alphabets, none of
+/// them spelled like a test marker. The code allows 8 to 512 printable characters, and these cover
+/// short, middling and long.
+fn ai_canaries() -> [String; 3] {
+    [
+        "q7Zr_K-m2xW9pL4dT8vB1nC5hJ0sGfYe".to_string(),
+        format!("kx-{}", "M3b9_Rt7-Qz2".repeat(9)),
+        format!("proj_{}", "a1B2c3D4e5-F6g7H8_i9J0".repeat(7)),
+    ]
+}
+
+#[test]
+fn an_ai_key_never_reaches_a_log_not_even_in_a_refusal() {
+    use fathom_server::in_app_ai;
+    let listed = vec!["llm.example.org".to_string()];
+    for key in ai_canaries() {
+        let value = in_app_ai::encode("anthropic", "", "claude-sonnet-5-6", &key);
+        let parsed = in_app_ai::parse_value(&value, &listed).expect("a real-shaped key parses");
+        let status = in_app_ai::status_json(Some(&value), &listed, true).to_canonical_bytes();
+        let said = in_app_ai::summary(&value);
+        let logged = captured(|| {
+            tracing::error!(?parsed, "ai settings as a field");
+            tracing::warn!(ai = ?parsed, "ai settings under a name");
+            tracing::info!("ai settings in the message: {parsed:?}");
+            tracing::debug!("ai settings, pretty: {parsed:#?}");
+            tracing::trace!(key = ?parsed.key, "the key on its own");
+            tracing::trace!(key = %parsed.key, "the key as Display");
+            tracing::info!(summary = %said, status = %String::from_utf8_lossy(&status), "what the page and the co-signer see");
+        });
+        for text in [
+            &logged,
+            &said,
+            &String::from_utf8_lossy(&status).into_owned(),
+        ] {
+            assert!(!text.contains(&key), "the key appeared:\n{text}");
+            assert!(
+                !text.contains(&key[..8]),
+                "the start of the key appeared:\n{text}"
+            );
+        }
+        // ...and not clean by being empty: the provider and model still show.
+        assert!(
+            logged.contains("api.anthropic.com") && logged.contains("claude-sonnet-5-6"),
+            "{logged}"
+        );
+
+        // A refusal names a field and never the key that was in the same envelope.
+        for bad in [
+            in_app_ai::encode("mistral", "", "m", &key),
+            in_app_ai::encode("anthropic", "evil.example.org", "m", &key),
+            in_app_ai::encode("anthropic", "", "../x", &key),
+            in_app_ai::encode("compatible", "other.example.org", "m", &key),
+        ] {
+            let err = in_app_ai::check_value(&bad, &listed).expect_err("refused");
+            let logged = captured(|| tracing::warn!(error = ?err, "refused: {err}"));
+            assert!(
+                !logged.contains(&key) && !logged.contains(&key[..8]),
+                "{logged}"
+            );
+        }
+    }
+}

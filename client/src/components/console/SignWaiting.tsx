@@ -77,6 +77,7 @@ export function SignWaiting({ actingOperatorId, pending, names, onChanged }: Sig
 export function settingWords(s: Pick<PendingSetting, 'key'>): string {
   if (s.key === 'smtp') return 'the mail settings';
   if (s.key === 'security_signals') return 'which security signals are on';
+  if (s.key === 'ai') return 'the settings of Fathom’s own AI';
   return `the setting ${s.key}`;
 }
 
