@@ -63,6 +63,7 @@ import { ScanButton } from '../phone/ScanButton';
 import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
 import { SpareFirmware } from './SpareFirmware';
 import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
+import { DEVICE_WORDS } from '../drawing/contextMenuItems';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { DocsSection } from '../docs/DocsSection';
 import './stock.css';
@@ -358,7 +359,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
         ) : null}
         {item.state !== 'retired' ? (
           <button type="button" className="btn-danger" onClick={() => setWritingOff(true)}>
-            Write off…
+            {DEVICE_WORDS.writeOff}
           </button>
         ) : null}
         <button type="button" className="stock__danger" onClick={() => run(() => removeStock(doc, item.id, actorOpts()))}>
@@ -582,7 +583,7 @@ function FittedRows({ doc, rows, canDraw, apply }: { doc: Document; rows: readon
                     className="btn-danger"
                     onClick={() => setWriting(f.kind === 'Chassis' ? { kind: 'device', chassisId: f.id } : { kind: 'part', partId: f.id })}
                   >
-                    Write off…
+                    {DEVICE_WORDS.writeOff}
                   </button>
                 )}
               </span>

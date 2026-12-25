@@ -394,6 +394,9 @@ export interface EditorActions {
    * `Editor.tsx`'s own `EditableValue`/`SupplyAction`/`PlacedOnControl` and
    * the "+ add a port"/"+ add a shelf" controls all read this the same way. */
   onEdit?(change: EditorChange): { refused: string } | void;
+  /** ADR-0110: opens the write-off dialog for a device; `keep` takes it out as a spare instead. Absent for
+   * a reader, as `onEdit` is. */
+  onWriteOff?(chassisId: string, keep: boolean): void;
   /** ADR-0051 §1 — a shelf's own editor lists
    * its occupants by slot, each a link that selects the occupant (moves the
    * whole editor to that occupant's own panel) rather than editing

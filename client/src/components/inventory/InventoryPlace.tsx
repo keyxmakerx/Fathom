@@ -113,6 +113,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { SkeletonRows } from '../ui/Skeleton';
 import { loadSheet, saveSheet } from './sheetPref';
 import { StockPanel, StoreBinPage } from './StockPanel';
+import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
 import { TagsPanel } from './TagsPanel';
 import { listTags } from '../../document/tags';
 import { saveLook } from '../drawing/look';
@@ -806,8 +807,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   const checkedRows = rows.filter((r) => checked.has(r.key));
 
+  // ADR-0110: the write-off dialog, opened from a device's menu or its page.
+  const [writingOff, setWritingOff] = useState<WriteOffTarget | null>(null);
+  const onWriteOff = canDraw ? (chassisId: string, keep: boolean) => setWritingOff({ kind: 'device', chassisId, keep }) : undefined;
+
   const editorActions = {
     onEdit: canDraw ? handleEdit : undefined,
+    onWriteOff,
     // A link inside a page is a history entry like any other, so the browser's Back works.
     onSelect: (s: Selection) => {
       const t = linkTarget(s);
@@ -1003,6 +1009,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       : undefined,
     onRemoveDevice: canDraw ? (id) => void handleEdit(removeDeviceChange(id)) : undefined,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
+    onWriteOff,
     ...deviceMenuActions({
       doc: doc ?? null,
       view,
@@ -1121,6 +1128,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
+      {writingOff != null && doc != null ? (
+        <WriteOffDialog doc={doc} target={writingOff} actor={actorOpts} onApply={applyDocChange} onClose={() => setWritingOff(null)} />
+      ) : null}
       {receiving.open && verify ? <ReceiveSheet store={unsorted} place={receiving.place} order={receiving.order} onClose={receiving.close} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>

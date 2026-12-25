@@ -319,6 +319,9 @@ export function swapModel(doc: Document, chassisId: string, model: CatalogueMode
   const b = begin(doc, opts);
   setNodeField(b, chassisId, 'Chassis.model', identifier(model.model));
   clearNodeField(b, chassisId, 'Chassis.serial');
+  // A different box: what was said about the old one's condition, or that it was not found, is not about this one.
+  clearNodeField(b, chassisId, 'Chassis.condition');
+  clearNodeField(b, chassisId, 'Chassis.missing_since');
   if (fit) setEdgeField(b, fit.mounted, 'MountedIn.height_u', uint(model.rackUnits, 8));
 
   for (const { portId, slot } of m.kept) {

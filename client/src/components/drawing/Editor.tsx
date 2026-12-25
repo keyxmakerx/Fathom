@@ -1955,6 +1955,21 @@ function elementsOf(selection: Selection, view: ClosetView): string {
   return ids.join(' ');
 }
 
+/** ADR-0110: a device on a shelf, a wall or in a rack leaves the drawing with a record. */
+function WriteOffActions({ chassisId, actions }: { chassisId: string; actions: EditorActions }) {
+  if (!actions.onWriteOff) return null;
+  return (
+    <>
+      <button type="button" onClick={() => actions.onWriteOff?.(chassisId, true)}>
+        {DEVICE_WORDS.keepSpare}
+      </button>
+      <button type="button" className="btn-danger" onClick={() => actions.onWriteOff?.(chassisId, false)}>
+        {DEVICE_WORDS.writeOff}
+      </button>
+    </>
+  );
+}
+
 /**
  * The ⋯ list in a device panel's head. It is a menu like any other (shell brief, "Under the bar": closed by a press
  * elsewhere or by Esc). It once was neither: Esc folded the panel around it, and a press elsewhere left it open,
@@ -2305,6 +2320,7 @@ function panelFor(
                         unplaced device rather than offered only to refuse. */}
                     {rack ? <DuplicateDeviceControl chassisId={chassis.id} actions={actions} /> : null}
                     {/* No confirmation dialog; undo is the record's job. */}
+                    <WriteOffActions chassisId={chassis.id} actions={actions} />
                     <SupplyAction label={DEVICE_WORDS.remove} onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(chassis.id)) : undefined} />
                   </div>
                 )}
@@ -2624,6 +2640,7 @@ function panelFor(
             them that is not a device stay out of scope. */}
         {occupant.kind === 'chassis' ? (
           <div className="drawing-editor__footer">
+            <WriteOffActions chassisId={occupant.id} actions={actions} />
             <SupplyAction
               label={DEVICE_WORDS.remove}
               onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(occupant.id)) : undefined}
@@ -2705,6 +2722,7 @@ function panelFor(
             fixture has no such action. */}
         {fixture.kind === 'chassis' ? (
           <div className="drawing-editor__footer">
+            <WriteOffActions chassisId={fixture.id} actions={actions} />
             <SupplyAction
               label={DEVICE_WORDS.remove}
               onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(fixture.id)) : undefined}
