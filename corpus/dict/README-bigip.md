@@ -106,12 +106,14 @@ What the reader loses by this, against the seventh round:
 - **A quoted word, or one that runs over a line break**, anywhere. An object whose name is
   quoted is lost whole. (Whether tmsh ever quotes a name the reader reads was not established:
   the synthetic sample quotes none.)
-- **A key that takes one value, said again on a later line of the same object** (a second
-  `hostname`, `tag`, `traffic-group` or `vlan` on one self), whatever the first line said: nothing,
-  `""`, a quoted or non-ASCII name, `{ }`, or the device's own `traffic-group-local-only`. The
-  first stands if it was read; the later lines are destroyed (#540's final check: a first line
-  that bound nothing let the second count as the first). tmsh prints each such key once per
-  object.
+- **A key that takes one value, said again for the same object** (a second `hostname`, `tag`,
+  `traffic-group` or `vlan` on one self): on a later line or the same one, in the same block or
+  the block again, with the object's name quoted or not (`"/Common/f"` and `/Common/f` are one
+  name). The first stands if it was read; every later one is destroyed. The first counts when the
+  reader read it as a statement, whatever it said after the key (nothing, `""`, a quoted or
+  non-ASCII name, `{ }`, or the device's own `traffic-group-local-only`), and when it was a line
+  destroyed as a long line's wrapped rest (#540's final check, #560). A first line inside a block
+  destroyed whole is not counted. tmsh prints each such key once per object.
 - **Everything after an object that opens while a block is still open** (`ltm profile http p {`
   then `net vlan v {`, or `sys global-settings {`: a module word and one more before the `{`):
   the paste was cut, or the object is inside the other; either way nothing more is read.

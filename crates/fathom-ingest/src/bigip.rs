@@ -203,6 +203,10 @@ struct Out {
     intern: BTreeMap<String, SegId>,
     stmts: Vec<Stmt>,
     forced: Vec<(usize, usize)>,
+    /// #560: each line inside a block destroyed as the wrapped rest of a long line, as the
+    /// block's words and its own, with its line. It is no statement, but it may have been a
+    /// key's first line, so a later line giving that key a value counts as said again.
+    wrapped: Vec<(Vec<String>, u32)>,
 }
 
 impl Out {
@@ -871,23 +875,39 @@ pub fn one_value_paths(dict: &Dictionary) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// The statements that give a one-value key a value again, on a later line of the same object:
-/// an earlier line already said the object's words and the key, whatever it said after them
-/// (`traffic-group`, `traffic-group ""`, `traffic-group traffic-group-local-only`, a quoted or
-/// non-ASCII name), and whether or not anything read it. A list's items on one line are not.
+/// How many of a wrapped line's own words [`said_again`] compares (#560): more than any key
+/// the dictionary says on one line.
+pub const WRAPPED_WORDS: usize = 8;
+
+/// The statements that give a one-value key a value again: an earlier statement of the same
+/// object already said the object's words and the key, on an earlier line or the same one,
+/// whatever it said after them (`traffic-group`, `traffic-group { }`, `traffic-group ""`,
+/// `traffic-group traffic-group-local-only`, a quoted or non-ASCII name), and whether or not
+/// anything read it. An earlier line destroyed as a long line's wrapped rest counts too (#560).
+/// Words are compared as [`unquoted`] reads them, so `net self "/Common/f"` and `net self
+/// /Common/f` are one object.
 fn said_again(
     out: &Out,
     matches: &[crate::dict::Match],
     dict: &Dictionary,
     original: usize,
 ) -> BTreeSet<usize> {
-    let mut first: BTreeMap<Vec<&str>, u32> = BTreeMap::new();
+    let mut first: BTreeSet<Vec<&str>> = BTreeSet::new();
+    let mut wrapped: BTreeMap<Vec<&str>, u32> = BTreeMap::new();
+    for (words, line) in &out.wrapped {
+        for n in 1..=words.len() {
+            if let Some(prefix) = words.get(..n) {
+                let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
+                wrapped.entry(prefix).or_insert(*line);
+            }
+        }
+    }
     let mut again = BTreeSet::new();
     for (at, stmt) in out.stmts.iter().enumerate().take(original) {
         let words: Vec<&str> = stmt
             .path
             .iter()
-            .map(|idx| crate::shape::seg_text(&out.tree, *idx))
+            .map(|idx| unquoted(crate::shape::seg_text(&out.tree, *idx)))
             .collect();
         let line = stmt.line.0;
         let key = matches
@@ -896,21 +916,33 @@ fn said_again(
             .and_then(|e| dict.entry(e))
             .and_then(key_of);
         if let Some((k, true)) = key {
-            if words
-                .get(..=k)
-                .and_then(|said| first.get(said))
-                .is_some_and(|l| *l != line)
-            {
+            if words.get(..=k).is_some_and(|said| {
+                first.contains(said) || wrapped.get(said).is_some_and(|l| *l < line)
+            }) {
                 again.insert(at);
             }
         }
         for n in 1..=words.len() {
             if let Some(prefix) = words.get(..n) {
-                first.entry(prefix.to_vec()).or_insert(line);
+                first.insert(prefix.to_vec());
             }
         }
     }
     again
+}
+
+/// A word as [`segs_of`] reads it unquoted: without double quotes round it, and with `/Common/`
+/// left off. A quoted word keeps its partition there, so `"/Common/f"` and `/Common/f` are only
+/// compared as one name through this.
+fn unquoted(word: &str) -> &str {
+    let bare = word
+        .strip_prefix('"')
+        .and_then(|w| w.strip_suffix('"'))
+        .unwrap_or(word);
+    match bare.strip_prefix("/Common/") {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => bare,
+    }
 }
 
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
@@ -1530,6 +1562,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         },
         intern: BTreeMap::new(),
         stmts: Vec::new(),
+        wrapped: Vec::new(),
         forced: Vec::new(),
     };
     let mut outcomes: Vec<Outcome> = Vec::new();
@@ -1725,6 +1758,22 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // destroyed whole. Its braces still count, by the one scan, so the blocks after it
             // read right.
             out.destroy(&capture, span, line.ordinal);
+            if whole_depth == 0 {
+                if let Some(b) = blocks.last() {
+                    let mut words: Vec<String> =
+                        b.ctx.iter().map(|(t, _)| unquoted(t).to_owned()).collect();
+                    // A key is said first on its line, so its first words are all a later
+                    // line can repeat; the rest are never compared, and a line of any length
+                    // costs the same.
+                    words.extend(
+                        text.split_whitespace()
+                            .map(|w| unquoted(w.trim_matches(['{', '}'])).to_owned())
+                            .filter(|w| !w.is_empty())
+                            .take(WRAPPED_WORDS),
+                    );
+                    out.wrapped.push((words, line.ordinal.0));
+                }
+            }
             if !tcl
                 && !began_quoted
                 && text.starts_with('#')

@@ -662,6 +662,45 @@ fn a_repeated_self_block_keeps_no_second_traffic_group() {
     }
 }
 
+/// #560, from the director's security round on #559: three hand-made shapes that still kept a
+/// second traffic group. A repeat on the same line, a first line destroyed as a long line's
+/// wrapped rest, and an object named once quoted and once not each count as the key said again.
+#[test]
+fn issue_560s_second_lines_are_destroyed() {
+    let secret = "Pw9Z.k2vXq7";
+    let long = "x".repeat(120);
+    let pastes = [
+        // 1. Both on one line.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{ }} traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{ address 10.0.0.2/24 traffic-group traffic-group-local-only traffic-group {secret} }}\n"),
+        // 2. A long password line, whose next line is destroyed as its wrapped rest.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {long}\n    traffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    description \"{long}\"\ntraffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        // 3. The object named quoted, then not.
+        format!("net self \"/Common/f\" {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self /Common/f {{\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/f {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self \"/Common/f\" {{\n    traffic-group {secret}\n}}\n"),
+    ];
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, secret), "{paste}---\n{}", out.capture.text());
+    }
+    // A device's own print still reads: one traffic group per self, its block on its own lines.
+    let out = read("cm traffic-group /Common/tg1 {\n    unit-id 1\n}\nnet self /Common/s1 {\n    address 10.0.0.2/24\n    traffic-group /Common/tg1\n}\nnet self /Common/s2 {\n    address 10.0.0.3/24\n    traffic-group /Common/tg1\n}\n");
+    let text = out.capture.text();
+    assert_eq!(
+        text.matches("    traffic-group /Common/tg1").count(),
+        2,
+        "{text}"
+    );
+    // A wrapped rest of any length is read in one pass: only its first words are kept to
+    // compare, so 200,000 of them cost what a few do.
+    let many = "w ".repeat(200_000);
+    let out = read(&format!(
+        "net self /Common/s1 {{\n    password {long}\n    {many}\n    traffic-group {secret}\n}}\n"
+    ));
+    assert!(!holds(&out, secret));
+}
+
 /// #540's final check: three second lines kept a secret on main, before and after #557. A line is
 /// kept now only when the binder used it, and a key that takes one value, said again on a later
 /// line of the same object, is destroyed whatever the first line said.
