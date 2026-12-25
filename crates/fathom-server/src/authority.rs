@@ -117,6 +117,8 @@ const TAG_PLAN_APPROVAL: &[u8] = b"fathom/plan/approval/v1";
 
 /// The hash tag of what a plan says (`plan_digest`): what an approval is over.
 const TAG_PLAN_DIGEST: &[u8] = b"fathom/plan/digest/v1";
+/// A purchase grant (ADR-0111 decision 2.2).
+const TAG_PURCHASE_GRANT: &[u8] = b"fathom/purchase/grant/v1";
 
 /// §3.4's row-seal subkey, and its three in-MAC tags.
 const KDF_ROW_LABEL: &[u8] = b"fathom/chain/kdf/row/v1";
@@ -665,6 +667,59 @@ pub fn plan_stop_bytes(facts: &PlanStopFacts<'_>) -> Vec<u8> {
     crypto::lp(&mut msg, facts.signer_key_fpr);
     crypto::u64_le(&mut msg, facts.at_unix as u64);
     crypto::u32_le(&mut msg, facts.auth_epoch as u32);
+    msg
+}
+
+/// One purchase grant (migration 0323, ADR-0111 decision 2).
+pub struct PurchaseGrantFacts<'a> {
+    pub organisation: &'a str,
+    pub root_pubkey_fpr: &'a [u8; 32],
+    pub act_id: &'a str,
+    pub subject: &'a str,
+    /// `person` or `team`.
+    pub sort: &'a str,
+    /// The set in its one order, comma-separated; `""` takes access away.
+    pub level: &'a str,
+    /// The end, in unix seconds, or 0 for none.
+    pub ends_unix: i64,
+    pub signer: &'a str,
+    pub signer_key_fpr: &'a [u8; 32],
+    pub at_unix: i64,
+    pub auth_epoch: i32,
+    /// For a team, the membership acts it covers (2.3). Not written for a person.
+    pub covers: &'a [String],
+}
+
+/// The bytes a root Steward signs to grant or take away access to Purchases.
+///
+/// ```text
+/// purchase_grant_bytes = LP("fathom/purchase/grant/v1")
+///                      ‖ LP(organisation_id) ‖ LP(root_pubkey_fpr)
+///                      ‖ LP(act_id) ‖ LP(subject_id) ‖ LP(sort) ‖ LP(level) ‖ u64(ends)
+///                      ‖ LP(signer_id) ‖ LP(signer_key_fpr)
+///                      ‖ u64(at_unix) ‖ u32(auth_epoch)
+///                      [ team only: ‖ u32(count) ‖ LP(membership_act_id) * count ]
+/// ```
+pub fn purchase_grant_bytes(facts: &PurchaseGrantFacts<'_>) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(384);
+    crypto::lp(&mut msg, TAG_PURCHASE_GRANT);
+    crypto::lp(&mut msg, facts.organisation.as_bytes());
+    crypto::lp(&mut msg, facts.root_pubkey_fpr);
+    crypto::lp(&mut msg, facts.act_id.as_bytes());
+    crypto::lp(&mut msg, facts.subject.as_bytes());
+    crypto::lp(&mut msg, facts.sort.as_bytes());
+    crypto::lp(&mut msg, facts.level.as_bytes());
+    crypto::u64_le(&mut msg, facts.ends_unix as u64);
+    crypto::lp(&mut msg, facts.signer.as_bytes());
+    crypto::lp(&mut msg, facts.signer_key_fpr);
+    crypto::u64_le(&mut msg, facts.at_unix as u64);
+    crypto::u32_le(&mut msg, facts.auth_epoch as u32);
+    if facts.sort == "team" {
+        crypto::u32_le(&mut msg, facts.covers.len() as u32);
+        for id in facts.covers {
+            crypto::lp(&mut msg, id.as_bytes());
+        }
+    }
     msg
 }
 

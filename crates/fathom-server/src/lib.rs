@@ -131,6 +131,8 @@ pub mod outbound_tls;
 pub mod passkeys;
 pub mod plan_approval;
 pub mod plan_stops;
+pub mod purchase_access;
+pub mod purchase_grants;
 pub mod repo;
 pub mod rls;
 pub mod roles;
