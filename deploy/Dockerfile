@@ -99,6 +99,11 @@ RUN mkdir -p /bootstrap-seed && \
 RUN mkdir -p /firmware-seed && \
     printf '%s\n' "Staged firmware images (ADR-0045). Fathom writes them; switches fetch them." \
       > /firmware-seed/README
+# The SCP/SFTP add-on's spool (docs/SSH-FETCH.md): grants Fathom writes for the sidecar. Empty and unused
+# unless the `ssh-fetch` profile runs; owned by 65532 for the same reason as the two above.
+RUN mkdir -p /ssh-spool-seed && \
+    printf '%s\n' "SCP/SFTP grants Fathom writes for the ssh-fetch sidecar. Short-lived; removed when a grant ends." \
+      > /ssh-spool-seed/README
 # The backups volume's seed (ADR-0070), for the same reason again.
 RUN mkdir -p /passbolt-seed && \
     printf '%s\n' "The Passbolt helper's socket (ADR-0071 part four). Nothing else is kept here." \
@@ -261,6 +266,7 @@ ENV FATHOM_BOOTSTRAP_TOKEN_FILE=/var/lib/fathom/bootstrap/first-operator-token
 # The second writable path: staged firmware images, owned by 65532 for the same
 # reason. The server uses it unless FATHOM_FIRMWARE_DIR names another or FATHOM_FIRMWARE=off.
 COPY --from=build --chown=65532:65532 /firmware-seed /var/lib/fathom/firmware
+COPY --from=build --chown=65532:65532 /ssh-spool-seed /var/lib/fathom/ssh-spool
 # The backups volume's mount point (ADR-0070), read-only here, owned by 65532
 # for the same reason: whichever container mounts a fresh named volume first
 # seeds its ownership, and the backup service, which writes it, is not root.

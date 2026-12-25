@@ -1364,6 +1364,20 @@ fn open_firmware(
                     config.firmware_organisation_max_bytes,
                     config.firmware_total_max_bytes,
                 )
+            })
+            .and_then(|store| {
+                // The opt-in SCP/SFTP add-on (deploy/ssh-fetch): off unless its spool is named.
+                match fathom_server::firmware::SshFetchConfig::from_env(|k| std::env::var(k).ok()) {
+                    Ok(Some(ssh)) => {
+                        tracing::info!(host = %ssh.host, port = ssh.port, "the SCP/SFTP add-on is on");
+                        Ok(store.with_ssh_fetch(Some(ssh)))
+                    }
+                    Ok(None) => Ok(store),
+                    Err(why) => Err(fathom_server::firmware::StoreUnusable {
+                        directory: std::path::PathBuf::from(dir),
+                        why,
+                    }),
+                }
             }) {
                 Ok(store) => {
                     tracing::info!(
@@ -1384,6 +1398,11 @@ fn open_firmware(
                          no longer matches is marked and logged, and is never sent"
                     );
                     fathom_server::firmware::spawn_recheck(pool.clone(), Arc::clone(&store));
+                    if let Some(cfg) = store.ssh_fetch() {
+                        // Expired and orphaned spool files go, and a closed window's stuck grants are retried,
+                        // with nobody pressing anything.
+                        fathom_server::firmware::ssh::spawn_sweep(pool.clone(), cfg.clone());
+                    }
                     Some(store)
                 }
                 // The image's own folder, not named by anyone, and not writable: a compose

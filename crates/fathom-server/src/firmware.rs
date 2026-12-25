@@ -102,7 +102,9 @@ use crate::repo::{self, FirmwareImageId, OrganisationId, RepoError, ScopeId};
 use crate::sessions::{self, SessionError, SessionStore, VerifiedSession};
 use crate::wire::parse_scope;
 
+pub mod ssh;
 mod windows;
+pub use ssh::{sha512_crypt, SshFetchConfig};
 
 // ---- Constants that are this module's own ----
 
@@ -195,6 +197,8 @@ pub struct FirmwareStore {
     upload_idle: std::time::Duration,
     fetch_base_url: Option<String>,
     client_address: crate::client_address::ClientAddress,
+    /// The opt-in SCP/SFTP add-on, when it is set up (`FATHOM_SSH_FETCH_*`).
+    ssh_fetch: Option<SshFetchConfig>,
     /// Uploads in flight, counted in this process. Several servers behind one
     /// load balancer each keep their own count, so the server-wide limit is per
     /// process; the per-organisation total is read from the database and holds
@@ -235,6 +239,17 @@ impl FirmwareStore {
     /// what the browser used. It is rendered into the `file copy` command, so a wrong
     /// value gives a command that does not work, not a security problem. The server
     /// cannot discover it.
+    /// Turn the SCP/SFTP add-on on (`FATHOM_SSH_FETCH_*`). Off unless this is called.
+    pub fn with_ssh_fetch(mut self, config: Option<SshFetchConfig>) -> Self {
+        self.ssh_fetch = config;
+        self
+    }
+
+    /// The add-on's configuration, when it is on.
+    pub fn ssh_fetch(&self) -> Option<&SshFetchConfig> {
+        self.ssh_fetch.as_ref()
+    }
+
     pub fn open(
         directory: PathBuf,
         max_image_bytes: u64,
@@ -275,6 +290,7 @@ impl FirmwareStore {
                 .map(|u| u.trim_end_matches('/').to_string())
                 .filter(|u| !u.is_empty()),
             client_address,
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         })
     }
@@ -444,6 +460,26 @@ pub fn router(state: FirmwareState) -> Router {
             post(issue_fetch_url_handler),
         )
         .route(
+            "/organisations/{organisation}/firmware/{image}/ssh-grants",
+            post(ssh::grant_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-access",
+            get(ssh::access_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-grants/{window}",
+            get(ssh::list_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-grants/plan/{design}/{plan}",
+            get(ssh::plan_list_handler),
+        )
+        .route(
+            "/organisations/{organisation}/firmware/ssh-grants/{grant}/end",
+            post(ssh::end_handler),
+        )
+        .route(
             "/organisations/{organisation}/firmware/windows",
             post(windows::open_handler),
         )
@@ -501,6 +537,14 @@ pub enum FirmwareError {
     /// A fetch URL needs an open firmware window (a maintenance that has been started) and
     /// there is none by that id.
     NoOpenWindow,
+    /// The SCP/SFTP add-on is not set up on this server (`FATHOM_SSH_FETCH_SPOOL` is not set).
+    SshOff,
+    /// This window already holds as many live SCP/SFTP grants as it may.
+    TooManyGrants,
+    /// This organisation already holds as many live SCP/SFTP grants as it may (the number is the limit).
+    OrgFull(i64),
+    /// The server already holds as many live SCP/SFTP grants, across every organisation, as the add-on takes.
+    SshFull,
     /// The image exists but is not staged, so there is nothing whole to serve or
     /// issue a URL for.
     NotStaged,
@@ -574,6 +618,17 @@ impl core::fmt::Display for FirmwareError {
             Self::NoOpenWindow => f.write_str(
                 "no open firmware window: start the maintenance first, then issue the URL",
             ),
+            Self::SshOff => f.write_str("the SCP/SFTP add-on is not set up on this server"),
+            Self::SshFull => {
+                f.write_str("this server's SCP/SFTP add-on is at its limit of live grants")
+            }
+            Self::OrgFull(n) => write!(
+                f,
+                "this organisation already holds its limit of {n} live SCP/SFTP grants"
+            ),
+            Self::TooManyGrants => {
+                f.write_str("this window already holds as many SCP/SFTP grants as it may")
+            }
             Self::NotStaged => f.write_str(
                 "that image has no complete, hash-checked copy held by this server, so there is \
                  nothing to serve",
@@ -724,6 +779,28 @@ impl IntoResponse for FirmwareError {
             Self::NoOpenWindow => (
                 StatusCode::CONFLICT,
                 "no open firmware window: start the maintenance first, then issue the URL\n",
+            )
+                .into_response(),
+            Self::SshOff => (
+                StatusCode::NOT_FOUND,
+                "the SCP/SFTP add-on is not set up on this server\n",
+            )
+                .into_response(),
+            Self::SshFull => (
+                StatusCode::CONFLICT,
+                "SCP/SFTP access is at its limit of 64 live grants on this server: end one, or wait for one to expire\n",
+            )
+                .into_response(),
+            Self::OrgFull(n) => (
+                StatusCode::CONFLICT,
+                format!(
+                    "this organisation already holds its limit of {n} live SCP/SFTP grants: end one, or wait for one to expire\n"
+                ),
+            )
+                .into_response(),
+            Self::TooManyGrants => (
+                StatusCode::CONFLICT,
+                "this window already holds as many SCP/SFTP grants as it may: end one first\n",
             )
                 .into_response(),
             Self::NotStaged => (
@@ -2656,9 +2733,11 @@ pub const ACTIVITY_LIMIT: i64 = 200;
 /// A maintenance's window entries are read apart, with a limit of their own: a firmware holder can
 /// open and close windows as often as they like, and those must never crowd an upload, a link or a
 /// download out of the 200 a Steward is shown.
-const WINDOW_ACTIVITY_TYPES: [EntryType; 2] = [
+const WINDOW_ACTIVITY_TYPES: [EntryType; 4] = [
     EntryType::FirmwareWindowOpened,
     EntryType::FirmwareWindowClosed,
+    EntryType::FirmwareSshGrantIssued,
+    EntryType::FirmwareSshGrantEnded,
 ];
 pub const WINDOW_ACTIVITY_LIMIT: i64 = 50;
 
@@ -2952,6 +3031,17 @@ async fn retire_handler(
         return Err(FirmwareError::NotStaged);
     }
     let computed = computed.ok_or(FirmwareError::NotStaged)?;
+    // Lock order (round 7 review): the image row (above), the grant rows in id order, then the chain.
+    let live: Vec<String> = tx
+        .query(
+            "SELECT id FROM firmware_ssh_grants \
+             WHERE organisation_id = $1 AND image_id = $2 AND ended_at IS NULL ORDER BY id FOR UPDATE",
+            &[&ctx.tenant().to_string(), &image.to_string()],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
 
     let tenant_key = keys::tenant_key(&tx, &state.ring, &ctx).await?;
     let metadata = retired_metadata(
@@ -2981,7 +3071,25 @@ async fn retire_handler(
     if updated != 1 {
         return Err(FirmwareError::NotStaged);
     }
-    tx.commit().await?;
+    // A retired image serves nothing, by any door: its SCP/SFTP grants end with it. As for Done, each spool file
+    // is renamed away here and only the grants that went are marked ended; one that will not go stays live and
+    // listed ("still ending") and the retire goes ahead (the https door is shut by the state above). The grants
+    // were locked above, before the chain entry (lock order: image, grants in id order, chain).
+    let ending = match state.store.ssh_fetch() {
+        Some(cfg) => ssh::Ending::begin(&cfg.spool, &live),
+        None => ssh::Ending {
+            renamed: live,
+            stuck: Vec::new(),
+        },
+    };
+    if !ending.renamed.is_empty() {
+        tx.execute(
+            "UPDATE firmware_ssh_grants SET ended_at = now() WHERE id = ANY($1)",
+            &[&ending.renamed],
+        )
+        .await?;
+    }
+    windows::commit_ending(tx, &state, &ending).await?;
 
     // After the commit, on purpose (above). A file that will not go is logged
     // and counted against the space totals until someone removes it.
@@ -3309,6 +3417,22 @@ async fn enter_recheck_custody(tx: &Transaction<'_>) -> Result<(), FirmwareError
     Ok(())
 }
 
+/// Turn on `app.firmware_ssh_sweep` (`0311`): the SCP/SFTP spool sweep reads every organisation's grant rows to
+/// decide what each spool file is, and reads only. Every write it makes is under the grant's own organisation.
+pub(crate) async fn enter_sweep_custody(tx: &Transaction<'_>) -> Result<(), FirmwareError> {
+    tx.execute(
+        "SELECT set_config('app.design_capability', 'no', true)",
+        &[],
+    )
+    .await?;
+    tx.execute(
+        "SELECT set_config('app.firmware_ssh_sweep', 'yes', true)",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Turn on `app.firmware_fetch_custody` (`0017` §D). The device's door, and the
 /// narrowest capability in this schema: one table names it.
 async fn enter_fetch_custody(tx: &Transaction<'_>) -> Result<(), FirmwareError> {
@@ -3452,6 +3576,7 @@ mod tests {
             upload_idle: std::time::Duration::from_secs(1),
             fetch_base_url: Some("https://example.invalid".to_string()),
             client_address: crate::client_address::ClientAddress::peer(),
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         };
         let path = store.image_path(FirmwareImageId::new());
@@ -3475,6 +3600,7 @@ mod tests {
             upload_idle: std::time::Duration::from_secs(1),
             fetch_base_url: Some("https://example.invalid".to_string()),
             client_address: crate::client_address::ClientAddress::peer(),
+            ssh_fetch: None,
             slots: std::sync::Mutex::new(Slots::default()),
         });
         let a = store

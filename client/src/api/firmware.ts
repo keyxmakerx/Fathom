@@ -411,9 +411,13 @@ export async function openFirmwareWindow(organisationId: string, designId: strin
 }
 
 /** Closes the plan's window, which spends the links it gave out that were not used: what Done does. */
-export async function closeFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<{ closed: boolean; urlsVoided: number }> {
+export async function closeFirmwareWindow(organisationId: string, designId: string, planId: string): Promise<{ closed: boolean; urlsVoided: number; sshStillEnding: number }> {
   const o = obj(json(await signedFetch('POST', `${windowsPath(organisationId)}/close`, canonicalBody({ design: designId, plan: planId })), 'the window'), 'the window');
-  return { closed: o.closed === true, urlsVoided: typeof o.urls_voided === 'number' ? o.urls_voided : 0 };
+  return {
+    closed: o.closed === true,
+    urlsVoided: typeof o.urls_voided === 'number' ? o.urls_voided : 0,
+    sshStillEnding: typeof o.ssh_still_ending === 'number' ? o.ssh_still_ending : 0,
+  };
 }
 
 /** The windows open now in a design. */
@@ -440,6 +444,123 @@ export async function issueFetchLink(organisationId: string, imageId: string, wi
     allowedSources: strings(o.allowed_sources),
     commands: parseCommands(o.commands),
   };
+}
+
+/** Whether the opt-in SCP/SFTP add-on is set up on this server, and what a person checks on first connect. */
+export interface SshAccess {
+  enabled: boolean;
+  host: string;
+  port: number;
+  /** "SHA256:…", as `ssh` prints it at the first-connection prompt. Null until the add-on has made its key. */
+  hostKeySha256: string | null;
+}
+
+export async function fetchSshAccess(organisationId: string): Promise<SshAccess> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-access`);
+  const o = obj(json(bytes, 'the SCP/SFTP setting'), 'the SCP/SFTP setting');
+  if (o.enabled !== true) return { enabled: false, host: '', port: 0, hostKeySha256: null };
+  return {
+    enabled: true,
+    host: strField(o, 'host', 'the SCP/SFTP setting'),
+    port: numField(o, 'port', 'the SCP/SFTP setting'),
+    hostKeySha256: typeof o.host_key_sha256 === 'string' ? o.host_key_sha256 : null,
+  };
+}
+
+/** One SCP/SFTP grant. The password is in this answer and nowhere else: show it once and drop it. */
+export interface SshGrant {
+  grant: string;
+  password: string;
+  sftpUser: string;
+  scpUser: string;
+  sftpUrl: string;
+  scpUrl: string;
+  file: string;
+  host: string;
+  port: number;
+  hostKeySha256: string | null;
+  allowedSources: string[];
+  expiresAtUnix: number;
+}
+
+/**
+ * Asks for SCP/SFTP access to one image, inside an open firmware window, from `allowedSources` only
+ * (never empty: the same rule as a link). The password comes back once.
+ */
+export async function issueSshGrant(organisationId: string, imageId: string, window: string, allowedSources: readonly string[]): Promise<SshGrant> {
+  const path = `${base(organisationId)}/firmware/${encodeURIComponent(imageId)}/ssh-grants`;
+  const bytes = await signedFetch('POST', path, canonicalBody({ allowed_sources: [...new Set(allowedSources)].sort(), window }));
+  const o = obj(json(bytes, 'the SCP/SFTP access'), 'the SCP/SFTP access');
+  return {
+    grant: strField(o, 'grant', 'the SCP/SFTP access'),
+    password: strField(o, 'password', 'the SCP/SFTP access'),
+    sftpUser: strField(o, 'sftp_user', 'the SCP/SFTP access'),
+    scpUser: strField(o, 'scp_user', 'the SCP/SFTP access'),
+    sftpUrl: strField(o, 'sftp_url', 'the SCP/SFTP access'),
+    scpUrl: strField(o, 'scp_url', 'the SCP/SFTP access'),
+    file: strField(o, 'file', 'the SCP/SFTP access'),
+    host: strField(o, 'host', 'the SCP/SFTP access'),
+    port: numField(o, 'port', 'the SCP/SFTP access'),
+    hostKeySha256: typeof o.host_key_sha256 === 'string' ? o.host_key_sha256 : null,
+    allowedSources: strings(o.allowed_sources),
+    expiresAtUnix: numField(o, 'expires_at_unix', 'the SCP/SFTP access'),
+  };
+}
+
+/** A live SCP/SFTP grant, as a Steward sees it: never a password or a hash. */
+export interface SshLiveGrant {
+  grant: string;
+  image: string;
+  sftpUser: string;
+  scpUser: string;
+  allowedSources: string[];
+  expiresAtUnix: number;
+  issuedAtUnix: number;
+  /** The window is over and the grant is still live only because its file would not go: it is being retried. */
+  ending: boolean;
+  /** Why the sidecar could not make this grant (a short fixed reason), when it could not: it is not live. */
+  failed: string | null;
+}
+
+/** The grants still live in one firmware window (Steward). */
+export async function listSshGrants(organisationId: string, window: string): Promise<SshLiveGrant[]> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-grants/${encodeURIComponent(window)}`);
+  return parseSshGrants(bytes);
+}
+
+/**
+ * The grants still live for a PLAN, across its windows, open or closed (Steward). One whose file would not go when Done
+ * ran is in a closed window: it still shows here, as "still ending", so it can be ended or tried again.
+ */
+export async function listSshGrantsForPlan(organisationId: string, designId: string, planId: string): Promise<SshLiveGrant[]> {
+  const bytes = await signedFetch('GET', `${base(organisationId)}/firmware/ssh-grants/plan/${encodeURIComponent(designId)}/${encodeURIComponent(planId)}`);
+  return parseSshGrants(bytes);
+}
+
+function parseSshGrants(bytes: Uint8Array): SshLiveGrant[] {
+  const o = obj(json(bytes, 'the SCP/SFTP grants'), 'the SCP/SFTP grants');
+  const rows = Array.isArray(o.grants) ? o.grants : [];
+  return rows.map((r) => {
+    const g = obj(r, 'an SCP/SFTP grant');
+    return {
+      grant: strField(g, 'grant', 'an SCP/SFTP grant'),
+      image: strField(g, 'image', 'an SCP/SFTP grant'),
+      sftpUser: strField(g, 'sftp_user', 'an SCP/SFTP grant'),
+      scpUser: strField(g, 'scp_user', 'an SCP/SFTP grant'),
+      allowedSources: strings(g.allowed_sources),
+      expiresAtUnix: numField(g, 'expires_at_unix', 'an SCP/SFTP grant'),
+      issuedAtUnix: numField(g, 'issued_at_unix', 'an SCP/SFTP grant'),
+      ending: g.ending === true,
+      failed: typeof g.failed === 'string' && g.failed.length > 0 ? g.failed.slice(0, 200) : null,
+    };
+  });
+}
+
+/** Ends one grant now (Steward): its accounts and sessions go, and the act is sealed. */
+export async function endSshGrant(organisationId: string, grant: string): Promise<{ ended: boolean }> {
+  const bytes = await signedFetch('POST', `${base(organisationId)}/firmware/ssh-grants/${encodeURIComponent(grant)}/end`);
+  const o = obj(json(bytes, 'the SCP/SFTP end'), 'the SCP/SFTP end');
+  return { ended: o.ended === true };
 }
 
 /**

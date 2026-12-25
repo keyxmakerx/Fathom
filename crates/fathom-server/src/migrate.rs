@@ -736,6 +736,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    // The opt-in SCP/SFTP add-on's grants, and the entry type that seals one (0310 is another thread's).
+    Migration {
+        version: 311,
+        name: "0311_firmware_ssh_grants.sql",
+        sql: include_str!("../migrations/0311_firmware_ssh_grants.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

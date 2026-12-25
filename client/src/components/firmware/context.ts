@@ -1,6 +1,6 @@
 import { createContext } from 'react';
 
-import type { FetchLink, FirmwareActivity, FirmwareImage } from '../../api/firmware';
+import type { FetchLink, FirmwareActivity, FirmwareImage, SshAccess, SshGrant, SshLiveGrant } from '../../api/firmware';
 import type { TargetPatch } from '../../document/firmware';
 import type { KitId } from './kits';
 import type { Document } from '../../document/model';
@@ -54,6 +54,14 @@ export interface FirmwareApi {
   retireImage(imageId: string): Promise<Refused | { fileDeleted: boolean }>;
   /** A one-time link, good only from `sources` (addresses or ranges; never empty), given inside a started maintenance (`planId` names it when the link is asked for from a plan). It is shown and dropped, never stored in the design. */
   issueLink(imageId: string, sources: readonly string[], warningsPassed?: readonly string[], planId?: string): Promise<FetchLink | Refused>;
+  /** Whether the opt-in SCP/SFTP add-on is set up here (null while it is being read). */
+  ssh: SshAccess | null;
+  /** SCP/SFTP access to one image, from `sources`, inside the started maintenance `planId`. The password is in the answer, once; it is shown and dropped. */
+  issueSsh(imageId: string, sources: readonly string[], planId: string): Promise<SshGrant | Refused>;
+  /** The grants still live for this maintenance (Steward). */
+  sshLive(planId: string): Promise<SshLiveGrant[] | Refused>;
+  /** Ends one now (Steward). */
+  endSsh(grant: string): Promise<{ ended: boolean } | Refused>;
   /**
    * Makes one plan for these devices (all of one model, or one device with its own chosen version),
    * or goes to that model's page when it has no chosen version. `intoPlan` adds the steps to a plan
