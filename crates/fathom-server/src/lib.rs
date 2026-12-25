@@ -133,6 +133,7 @@ pub mod plan_approval;
 pub mod plan_stops;
 pub mod purchase_access;
 pub mod purchase_grants;
+pub mod purchases;
 pub mod repo;
 pub mod rls;
 pub mod roles;

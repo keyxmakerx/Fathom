@@ -420,6 +420,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(purchase_routes::routes())
         .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
         .merge(mail_routes::routes())
@@ -498,6 +499,8 @@ mod vault_routes;
 mod mail_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
+// Purchases (ADR-0111): suppliers, purchases, lines, prices and who may see them.
+mod purchase_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
 mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
@@ -637,6 +640,14 @@ pub enum RouteError {
     Ai(crate::ai::AiError),
     /// A vault act refused: `vault_routes::vault_error_response`.
     Vault(crate::vault::VaultError),
+    /// A Purchases act refused (ADR-0111): `purchase_routes::purchase_error_response`.
+    Purchase(crate::purchases::PurchaseError),
+}
+
+impl From<crate::purchases::PurchaseError> for RouteError {
+    fn from(e: crate::purchases::PurchaseError) -> Self {
+        Self::Purchase(e)
+    }
 }
 
 impl From<crate::vault::VaultError> for RouteError {
@@ -685,6 +696,7 @@ impl IntoResponse for RouteError {
             Self::Invite(e) => invite_error_response(e),
             Self::Ai(e) => e.response(),
             Self::Vault(e) => vault_routes::vault_error_response(e),
+            Self::Purchase(e) => purchase_routes::purchase_error_response(e),
         }
     }
 }
