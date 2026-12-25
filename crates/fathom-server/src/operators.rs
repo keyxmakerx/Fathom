@@ -3479,7 +3479,7 @@ impl OperatorStore {
         let first_version = tx
             .query_opt(
                 "SELECT 1 FROM site_settings_versions \
-                  WHERE key = $1 AND applied_at IS NOT NULL AND cancelled_at IS NULL",
+                  WHERE key = $1 AND applied_at IS NOT NULL AND cancelled_at IS NULL LIMIT 1",
                 &[&key],
             )
             .await?
@@ -4027,7 +4027,7 @@ impl OperatorStore {
             .query_opt(
                 "SELECT 1 FROM site_settings_versions \
                   WHERE key = $1 AND id <> $2 AND applied_at IS NOT NULL \
-                    AND cancelled_at IS NULL",
+                    AND cancelled_at IS NULL LIMIT 1",
                 &[&row.facts.key, &row.facts.id],
             )
             .await?
