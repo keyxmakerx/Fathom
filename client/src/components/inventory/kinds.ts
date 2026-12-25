@@ -15,6 +15,8 @@ import { FIELD_TYPE_LABEL, fieldsOf, listFieldDefs, setFieldValues, type FieldDe
 import { edgesIn, edgesOut, findNode, parseNodeId, readChassisFields, readDeviceFields, readPhysicalPortFields, readPowerSupplyFields, type Document } from '../../document/model';
 import { opticOf, slotPath, type CardView, type Optic } from '../../document/cards';
 import { tagObject, tagsOf, untagObject } from '../../document/tags';
+import { CONDITION_LABEL, conditionOf, missingSinceOf, readCondition } from '../../document/stock';
+import { isoDayNumber } from './query';
 import { STATE_WORD, deviceFirmware, listTargets, stateOf } from '../../document/firmware';
 import type { SubnetRow, VlanRow } from '../../document/networks-derive';
 import { vlanLabel, type PrefixRow, type VlanKindRow } from '../../document/ipam';
@@ -136,7 +138,26 @@ export interface InvRow {
   facets?: Readonly<Record<string, readonly string[]>>;
   /** Where the row is (a cable has two ends). Undefined for kinds that have no place; empty when unplaced. */
   places?: readonly Place[];
+  /** A few words beside the row's name, such as "Not found" (ADR-0110), with more on hover. */
+  mark?: { words: string; title: string };
 }
+
+/** ADR-0110: what a fitted row says about its "not found since" mark, and what the filter line can ask. */
+function missingBits(doc: Document, id: string): { facets: Record<string, string[]>; nums: Record<string, number>; mark?: InvRow['mark'] } {
+  const since = missingSinceOf(doc, id);
+  if (since === null) return { facets: { state: ['fitted'], missing: [''] }, nums: {} };
+  const day = isoDayNumber(since);
+  return {
+    facets: { state: ['missing'], missing: [since] },
+    nums: day === null ? {} : { missing: day },
+    mark: { words: 'Not found', title: `Not found since ${since}` },
+  };
+}
+
+const missingFacets: FacetSpec[] = [
+  { key: 'state', label: 'State', hint: 'missing: marked not found; fitted: in place' },
+  { key: 'missing', label: 'Not found since', date: true },
+];
 
 const siteRoomRack: FacetSpec[] = [
   { key: 'site', label: 'Site' },
@@ -146,7 +167,8 @@ const siteRoomRack: FacetSpec[] = [
 
 /** What the filter line can ask about beyond the columns. */
 export const FACETS: Partial<Record<Kind, readonly FacetSpec[]>> = {
-  devices: [...siteRoomRack, { key: 'u', label: 'Unit', numeric: true }],
+  devices: [...siteRoomRack, { key: 'u', label: 'Unit', numeric: true }, ...missingFacets],
+  parts: missingFacets,
   ports: [...siteRoomRack, { key: 'role', label: 'What the device is' }, { key: 'connected', label: 'Connected' }],
   racks: [siteRoomRack[0]!, siteRoomRack[1]!],
   cables: [
@@ -219,6 +241,7 @@ const CORE_COLUMNS: Record<Kind, readonly Column[]> = {
     // ADR-0080 decision 11: Termix's view, filled in the browser; only listed when Termix is set here.
     core('termix', 'In Termix', 100),
     core('serial', 'Serial', 110, { editable: true }),
+    core('condition', 'Condition', 110, { editable: true, type: 'select', options: Object.values(CONDITION_LABEL) }),
     core('version', 'Running', 110),
     core('firmware', 'Firmware', 130),
     core('where', 'Where', 150),
@@ -407,6 +430,11 @@ function deviceInfo(doc: Document, chassisId: string): { deviceId: string; hostn
   };
 }
 
+const conditionWords = (doc: Document, chassisId: string): string => {
+  const c = conditionOf(doc, chassisId);
+  return c === null ? '' : CONDITION_LABEL[c];
+};
+
 export function deviceRows(doc: Document, view: ClosetView, defs: readonly FieldDefView[] = [], idx?: PlaceIndex): InvRow[] {
   const out: InvRow[] = [];
   const targets = listTargets(doc);
@@ -425,6 +453,7 @@ export function deviceRows(doc: Document, view: ClosetView, defs: readonly Field
         role: info.role,
         mgmt: info.mgmt,
         serial: info.serial,
+        condition: conditionWords(doc, chassisId),
         version: fw?.osVersion ?? '',
         firmware: fw && (fw.models.length > 0 || fw.ownTarget !== '') ? STATE_WORD[stateOf(fw, fwTarget)] : '',
         where: r.where === ABSENT ? '' : r.where,
@@ -437,10 +466,12 @@ export function deviceRows(doc: Document, view: ClosetView, defs: readonly Field
       const { tags } = withExtras(doc, 'devices', ownerId, cells, defs);
       const place = idx?.hosts.get(chassisId);
       const places = idx ? (place ? [place] : []) : undefined;
+      const gone = missingBits(doc, chassisId);
       out.push({
         places,
-        facets: places ? placeFacets(places) : undefined,
-        nums: place?.u != null ? { u: place.u } : undefined,
+        facets: { ...(places ? placeFacets(places) : {}), ...gone.facets },
+        nums: { ...(place?.u != null ? { u: place.u } : {}), ...gone.nums },
+        mark: gone.mark,
         key: `${r.selection.kind}:${chassisId}`,
         selection: r.selection,
         ownerId,
@@ -605,7 +636,10 @@ export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvR
           serial: card.serial ?? '',
           where: whereOf(place),
         };
+        const gone = missingBits(doc, card.id);
         out.push({
+          mark: gone.mark,
+          nums: gone.nums,
           key: `part:${card.id}`,
           selection: { kind: 'chassis', id: c.id },
           ownerId: card.id,
@@ -614,7 +648,7 @@ export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvR
           ids: { chassisId: c.id, part: { kind: 'card', id: card.id } },
           title: `${device} · ${cells.in}`,
           places,
-          facets: placeFacets(places),
+          facets: { ...placeFacets(places), ...gone.facets },
         });
         walk(card.cards);
       }
@@ -633,7 +667,10 @@ export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvR
         serial: f.serial ?? '',
         where: whereOf(place),
       };
+      const gone = missingBits(doc, supply.id);
       out.push({
+        mark: gone.mark,
+        nums: gone.nums,
         key: `part:${supply.id}`,
         selection: { kind: 'chassis', id: c.id },
         ownerId: supply.id,
@@ -642,7 +679,7 @@ export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvR
         ids: { chassisId: c.id, part: { kind: 'supply', id: supply.id } },
         title: `${device} · ${cells.in}`,
         places,
-        facets: placeFacets(places),
+        facets: { ...placeFacets(places), ...gone.facets },
       });
     }
   }
@@ -670,7 +707,8 @@ export function partRows(doc: Document, view: ClosetView, idx: PlaceIndex): InvR
       ids: { part: { kind: 'optic', id: port.id, optic } },
       title: `${device} · ${port.label} optic`,
       places,
-      facets: placeFacets(places),
+      // An optic has no mark of its own: a count notes it instead.
+      facets: { ...placeFacets(places), state: ['fitted'], missing: [''] },
     });
   }
   return out;
@@ -801,6 +839,11 @@ function coreChange(kind: Kind, row: InvRow, colKey: string, value: string): imp
     if (colKey === 'role') return { kind: 'device', id: deviceId, field: 'role', value: v };
     if (colKey === 'mgmt') return { kind: 'device', id: deviceId, field: 'management_address', value: v };
     if (colKey === 'serial' && row.ids.chassisId) return { kind: 'chassis', id: row.ids.chassisId, field: 'serial', value: v };
+    if (colKey === 'condition' && row.ids.chassisId) {
+      const condition = v === null ? null : readCondition(v);
+      if (condition === undefined) throw new CellRefusal('A condition is New, Refurbished or Used.');
+      return { kind: 'chassis-condition', id: row.ids.chassisId, value: condition };
+    }
   } else if (kind === 'racks' && row.ids.rackId) {
     if (colKey === 'name') return { kind: 'rack', id: row.ids.rackId, field: 'label', value: v };
     if (colKey === 'row') return { kind: 'rack', id: row.ids.rackId, field: 'row', value: v };

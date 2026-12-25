@@ -660,6 +660,15 @@
   text-overflow: ellipsis;
 }
 
+/* ADR-0110: marked not found, in words as well as colour. */
+.inv-table__notfound {
+  flex: none;
+  margin-left: var(--s2);
+  color: var(--caution);
+  font-size: var(--t-small);
+  font-weight: 700;
+}
+
 /* r127: the Sheet's way to a row's page, so a click in the grid only selects. Shown on the row's
    hover and on the active cell; always there on a touch screen, which has no hover. */
 .inv-table__open {

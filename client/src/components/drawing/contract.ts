@@ -262,6 +262,9 @@ export type EditorChange =
    * regardless of which panel raises it (rack, shelf occupant or surface
    * fixture) — `removeChassis` itself finds the `Device` that owns it. */
   | { kind: 'device-remove'; chassisId: string }
+  /** ADR-0110: a device's condition, and the "not found since" mark on a fitted thing (null: found it). */
+  | { kind: 'chassis-condition'; id: string; value: 'new' | 'refurbished' | 'used' | null }
+  | { kind: 'missing'; id: string; since: string | null }
   /** Sign-off rua-ui-audit: an empty rack, shelf or surface removed (`removeHolder`); refused,
    * with what is still on it, until it is empty. One undo step. */
   | { kind: 'holder-remove'; id: string }

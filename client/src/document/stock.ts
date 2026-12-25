@@ -1272,6 +1272,17 @@ export function setMissing(doc: Document, id: string, since: string | null, opts
   return b.ops.length === 0 ? doc : finish(b, v === undefined ? 'found it' : 'mark not found');
 }
 
+/** The condition recorded on a chassis, or null. */
+export const conditionOf = (doc: Document, chassisId: string): Condition | null => oneOf(CONDITIONS, fieldText(doc, chassisId, 'Chassis.condition'));
+
+/** Sets or clears a fitted device's condition. One undo step; nothing when nothing changes. */
+export function setCondition(doc: Document, chassisId: string, condition: Condition | null, opts?: Actor): Document {
+  if (!live(doc, chassisId) || parseNodeId(chassisId).kind !== 'Chassis') throw new StockRefusal('That device is not in the design any more.');
+  const b = begin(doc, opts);
+  putField(b, chassisId, 'Chassis.condition', condition === null ? undefined : token(condition));
+  return b.ops.length === 0 ? doc : finish(b, 'set Chassis.condition');
+}
+
 /** Today, as the mark is written. */
 export const todayDay = (now = Date.now()): string => dayOf(now);
 
