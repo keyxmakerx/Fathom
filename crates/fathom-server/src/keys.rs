@@ -42,6 +42,8 @@ const AAD_DESIGN: &[u8] = b"fathom/key/aad/design/v1";
 /// Domain tag for an **organisation content key's** binding — the key that
 /// encrypts organisation-chain entry metadata (§7.3).
 const AAD_ORG_CONTENT: &[u8] = b"fathom/key/aad/org-content/v1";
+/// Domain tag for an organisation's **purchases key** (ADR-0111 decision 1.6).
+const AAD_PURCHASES: &[u8] = b"fathom/key/aad/purchases/v1";
 
 /// The two roots this server holds, loaded once at startup.
 ///
@@ -414,17 +416,6 @@ fn design_key_aad(tenant: &str, design: &str, epoch: i32) -> Vec<u8> {
     aad
 }
 
-/// `LP(tag) ‖ LP(tenant_id) ‖ u32(epoch)` — what an organisation content key
-/// is bound to. Same shape as [`tenant_key_aad`] with its own tag, so the two
-/// cannot be confused for one another by a row that was moved.
-fn org_content_key_aad(tenant: &str, epoch: i32) -> Vec<u8> {
-    let mut aad = Vec::new();
-    crypto::lp(&mut aad, AAD_ORG_CONTENT);
-    crypto::lp(&mut aad, tenant.as_bytes());
-    crypto::u32_le(&mut aad, epoch as u32);
-    aad
-}
-
 /// The tenant's active data key, created on first use.
 ///
 /// **The organisation id comes from `ctx` and nowhere else**: not from a row,
@@ -671,11 +662,60 @@ pub(crate) async fn org_content_key_for(
     tenant: &str,
     tenant_key: &DataKey,
 ) -> Result<DataKey, KeyStoreError> {
+    org_key_for(tx, tenant, tenant_key, &ORG_CONTENT_KEY).await
+}
+
+/// A key held one per organisation per epoch and wrapped under the tenant key: its table and
+/// the words that are its own. The table names are fixed here, never a caller's.
+struct OrgKeyKind {
+    table: &'static str,
+    label: &'static [u8],
+    what: &'static str,
+    id_what: &'static str,
+    epoch_what: &'static str,
+}
+
+const ORG_CONTENT_KEY: OrgKeyKind = OrgKeyKind {
+    table: "org_content_keys",
+    label: AAD_ORG_CONTENT,
+    what: "organisation content key",
+    id_what: "organisation content key id",
+    epoch_what: "organisation content key epoch",
+};
+
+/// ADR-0111 decision 1.6: Purchases have their own key, so that it can one day be rotated.
+const PURCHASE_KEY: OrgKeyKind = OrgKeyKind {
+    table: "purchase_keys",
+    label: AAD_PURCHASES,
+    what: "purchases key",
+    id_what: "purchases key id",
+    epoch_what: "purchases key epoch",
+};
+
+/// `LP(tag) ‖ LP(tenant_id) ‖ u32(epoch)`, the shape of [`tenant_key_aad`] with the kind's own
+/// tag, so no wrapped key can be taken for another by a row that was moved.
+fn org_key_aad(label: &[u8], tenant: &str, epoch: i32) -> Vec<u8> {
+    let mut aad = Vec::new();
+    crypto::lp(&mut aad, label);
+    crypto::lp(&mut aad, tenant.as_bytes());
+    crypto::u32_le(&mut aad, epoch as u32);
+    aad
+}
+
+/// The organisation's active key of `kind`, created on first use.
+async fn org_key_for(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    tenant_key: &DataKey,
+    kind: &OrgKeyKind,
+) -> Result<DataKey, KeyStoreError> {
     let row = tx
         .query_opt(
-            "SELECT key_epoch, key_id, wrapped_key, wrap_nonce \
-             FROM org_content_keys \
-             WHERE organisation_id = $1 AND status = 'active'",
+            &format!(
+                "SELECT key_epoch, key_id, wrapped_key, wrap_nonce FROM {} \
+                 WHERE organisation_id = $1 AND status = 'active'",
+                kind.table
+            ),
             &[&tenant],
         )
         .await?;
@@ -689,12 +729,12 @@ pub(crate) async fn org_content_key_for(
             &tenant_key.key,
             &wrapped,
             &nonce,
-            &org_content_key_aad(tenant, epoch),
-            "organisation content key",
+            &org_key_aad(kind.label, tenant, epoch),
+            kind.what,
         )?;
         let id = key.id();
         if id.to_string() != id_text {
-            return Err(KeyStoreError::Corrupt("organisation content key id"));
+            return Err(KeyStoreError::Corrupt(kind.id_what));
         }
         return Ok(DataKey { key, epoch, id });
     }
@@ -702,13 +742,20 @@ pub(crate) async fn org_content_key_for(
     let epoch = 1;
     let key = Key32::random()?;
     let id = key.id();
-    let wrapped = crypto::wrap_key(&tenant_key.key, &org_content_key_aad(tenant, epoch), &key)?;
+    let wrapped = crypto::wrap_key(
+        &tenant_key.key,
+        &org_key_aad(kind.label, tenant, epoch),
+        &key,
+    )?;
 
     tx.execute(
-        "INSERT INTO org_content_keys \
-             (organisation_id, key_epoch, key_id, wrapped_key, wrap_nonce, tenant_key_epoch, \
-              wrap_version, aead_alg_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        &format!(
+            "INSERT INTO {} \
+                 (organisation_id, key_epoch, key_id, wrapped_key, wrap_nonce, tenant_key_epoch, \
+                  wrap_version, aead_alg_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            kind.table
+        ),
         &[
             &tenant,
             &epoch,
@@ -728,6 +775,98 @@ pub(crate) async fn org_content_key_for(
     Ok(DataKey { key, epoch, id })
 }
 
+/// Open the key of `kind` at one epoch.
+async fn org_key_at_epoch(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    tenant_key: &DataKey,
+    epoch: i32,
+    kind: &OrgKeyKind,
+) -> Result<Key32, KeyStoreError> {
+    let row = tx
+        .query_opt(
+            &format!(
+                "SELECT wrapped_key, wrap_nonce FROM {} \
+                 WHERE organisation_id = $1 AND key_epoch = $2",
+                kind.table
+            ),
+            &[&tenant, &epoch],
+        )
+        .await?
+        .ok_or(KeyStoreError::Corrupt(kind.epoch_what))?;
+    let wrapped: Vec<u8> = row.get(0);
+    let nonce: Vec<u8> = row.get(1);
+    unwrap(
+        &tenant_key.key,
+        &wrapped,
+        &nonce,
+        &org_key_aad(kind.label, tenant, epoch),
+        kind.what,
+    )
+}
+
+/// Count one AEAD message under an organisation's key of `kind`: a detector, never the nonce
+/// source (§12.3).
+async fn count_write_under_org_key(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    epoch: i32,
+    kind: &OrgKeyKind,
+) -> Result<i64, KeyStoreError> {
+    let row = tx
+        .query_one(
+            &format!(
+                "UPDATE {} SET writes_under_key = writes_under_key + 1 \
+                 WHERE organisation_id = $1 AND key_epoch = $2 RETURNING writes_under_key",
+                kind.table
+            ),
+            &[&tenant, &epoch],
+        )
+        .await?;
+    let count: i64 = row.get(0);
+    if count >= crypto::WRITES_UNDER_KEY_BUDGET {
+        tracing::warn!(
+            organisation = %tenant,
+            key_epoch = epoch,
+            writes = count,
+            budget = crypto::WRITES_UNDER_KEY_BUDGET,
+            key = kind.what,
+            "a key has passed its random-nonce write budget; mint the next epoch. This counter \
+             is a detector and is not the nonce source."
+        );
+    }
+    Ok(count)
+}
+
+/// The organisation's active purchases key, created on first use (ADR-0111 decision 1.6).
+pub async fn purchase_key(
+    tx: &Transaction<'_>,
+    ctx: &TenantContext,
+    tenant_key: &DataKey,
+) -> Result<DataKey, KeyStoreError> {
+    org_key_for(tx, &ctx.tenant().to_string(), tenant_key, &PURCHASE_KEY).await
+}
+
+/// The purchases key at one epoch, for reading a row written under it.
+pub async fn purchase_key_at_epoch(
+    tx: &Transaction<'_>,
+    ctx: &TenantContext,
+    tenant_key: &DataKey,
+    epoch: i32,
+) -> Result<Key32, KeyStoreError> {
+    let tenant = ctx.tenant().to_string();
+    org_key_at_epoch(tx, &tenant, tenant_key, epoch, &PURCHASE_KEY).await
+}
+
+/// Count one AEAD message under a purchases key.
+pub async fn count_write_under_purchase_key(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    epoch: i32,
+) -> Result<i64, KeyStoreError> {
+    count_write_under_org_key(tx, tenant, epoch, &PURCHASE_KEY).await
+}
+
 /// Open a **retired** organisation content key, for reading an entry written
 /// under an older epoch.
 ///
@@ -741,23 +880,7 @@ pub async fn org_content_key_at_epoch(
     epoch: i32,
 ) -> Result<Key32, KeyStoreError> {
     let tenant = ctx.tenant().to_string();
-    let row = tx
-        .query_opt(
-            "SELECT wrapped_key, wrap_nonce FROM org_content_keys \
-             WHERE organisation_id = $1 AND key_epoch = $2",
-            &[&tenant, &epoch],
-        )
-        .await?
-        .ok_or(KeyStoreError::Corrupt("organisation content key epoch"))?;
-    let wrapped: Vec<u8> = row.get(0);
-    let nonce: Vec<u8> = row.get(1);
-    unwrap(
-        &tenant_key.key,
-        &wrapped,
-        &nonce,
-        &org_content_key_aad(&tenant, epoch),
-        "organisation content key",
-    )
+    org_key_at_epoch(tx, &tenant, tenant_key, epoch, &ORG_CONTENT_KEY).await
 }
 
 /// Open a **tenant key** from a copy of its row, under a master key supplied by
@@ -1060,6 +1183,7 @@ const CUSTODY_LOCK: &str = "fathom:master-key-custody";
 /// | `chain_master_keys` (0008) | nothing — key *ids* again, for the chain master | untouched: the chain master is a different root and a re-wrap does not change it |
 /// | `design_keys` (0007) | the tenant key | no, and it needs none — §4's two-level hierarchy |
 /// | `org_content_keys` (0009) | the tenant key | no, same reason |
+/// | `purchase_keys` (0320) | the tenant key | no, same reason |
 /// | `design_payload` (0007) | the design key | never — a re-wrap re-encrypts nothing |
 ///
 /// So: **one table**, and the report's count is of its rows. Every epoch is
@@ -1447,25 +1571,7 @@ pub async fn count_write_under_org_content_key(
     tenant: &str,
     epoch: i32,
 ) -> Result<i64, KeyStoreError> {
-    let row = tx
-        .query_one(
-            "UPDATE org_content_keys SET writes_under_key = writes_under_key + 1 \
-             WHERE organisation_id = $1 AND key_epoch = $2 RETURNING writes_under_key",
-            &[&tenant, &epoch],
-        )
-        .await?;
-    let count: i64 = row.get(0);
-    if count >= crypto::WRITES_UNDER_KEY_BUDGET {
-        tracing::warn!(
-            organisation = %tenant,
-            key_epoch = epoch,
-            writes = count,
-            budget = crypto::WRITES_UNDER_KEY_BUDGET,
-            "an organisation content key has passed its random-nonce write budget; mint the \
-             next epoch. This counter is a detector and is not the nonce source."
-        );
-    }
-    Ok(count)
+    count_write_under_org_key(tx, tenant, epoch, &ORG_CONTENT_KEY).await
 }
 
 /// Count one write under a design key — **a detector, never the nonce source**

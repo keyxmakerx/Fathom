@@ -1,7 +1,8 @@
-//! Rows sealed under the organisation content key: the pieces every organisation-wide sealed list
-//! shares (faceplate templates, migration `0076`; the organisation's drawn models, `0240`).
+//! Rows sealed under an organisation's own key: the pieces every organisation-wide sealed list
+//! shares (faceplate templates, migration `0076`; the organisation's drawn models, `0240`, both
+//! under the content key; Purchases, `0320`, under the purchases key).
 //!
-//! A row's body is canonical JSON sealed with ChaCha20-Poly1305 under the organisation content
+//! A row's body is canonical JSON sealed with ChaCha20-Poly1305 under the list's
 //! key at the epoch it was written in (storage §12.3). Its associated data starts with the list's
 //! own label and binds the tenant, the row's ids, its maker and the key epoch, so a body moved to
 //! another row, organisation or epoch does not open. A list is changed one transaction at a time
@@ -35,6 +36,13 @@ pub fn aad(label: &[u8], parts: &[&[u8]], epoch: i32) -> Vec<u8> {
     a
 }
 
+/// Which of the organisation's keys a list is sealed under.
+#[derive(Clone, Copy)]
+pub enum OrgKey {
+    Content,
+    Purchases,
+}
+
 /// Seals `body` under the organisation content key now. `aad` is given the epoch the key is at.
 pub async fn seal(
     tx: &Transaction<'_>,
@@ -42,8 +50,22 @@ pub async fn seal(
     body: &Json,
     aad: impl Fn(i32) -> Vec<u8>,
 ) -> Result<Sealed, DesignError> {
+    seal_under(tx, auth, OrgKey::Content, body, aad).await
+}
+
+/// [`seal`] under the key named.
+pub async fn seal_under(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    which: OrgKey,
+    body: &Json,
+    aad: impl Fn(i32) -> Vec<u8>,
+) -> Result<Sealed, DesignError> {
     let tenant = auth.ctx.tenant().to_string();
-    let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
+    let key = match which {
+        OrgKey::Content => keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?,
+        OrgKey::Purchases => keys::purchase_key(tx, auth.ctx, auth.tenant_key).await?,
+    };
     let nonce = crypto::random_nonce()?;
     let ciphertext = crypto::seal(
         &key.key,
@@ -51,7 +73,10 @@ pub async fn seal(
         &body.to_canonical_bytes(),
         &aad(key.epoch),
     )?;
-    keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?;
+    match which {
+        OrgKey::Content => keys::count_write_under_org_content_key(tx, &tenant, key.epoch).await?,
+        OrgKey::Purchases => keys::count_write_under_purchase_key(tx, &tenant, key.epoch).await?,
+    };
     Ok(Sealed {
         ciphertext,
         nonce: nonce.to_vec(),
@@ -59,16 +84,23 @@ pub async fn seal(
     })
 }
 
-/// Opens rows sealed under the organisation content key, fetching each epoch's key once.
+/// Opens rows sealed under one of the organisation's keys, fetching each epoch's key once.
 pub struct Opener<'a> {
     auth: &'a Authority<'a>,
+    which: OrgKey,
     keys: BTreeMap<i32, crypto::Key32>,
 }
 
 impl<'a> Opener<'a> {
+    /// For rows under the organisation content key.
     pub fn new(auth: &'a Authority<'a>) -> Self {
+        Self::under(auth, OrgKey::Content)
+    }
+
+    pub fn under(auth: &'a Authority<'a>, which: OrgKey) -> Self {
         Opener {
             auth,
+            which,
             keys: BTreeMap::new(),
         }
     }
@@ -85,10 +117,15 @@ impl<'a> Opener<'a> {
         what: &'static str,
     ) -> Result<Json, DesignError> {
         if let std::collections::btree_map::Entry::Vacant(slot) = self.keys.entry(epoch) {
-            slot.insert(
-                keys::org_content_key_at_epoch(tx, self.auth.ctx, self.auth.tenant_key, epoch)
-                    .await?,
-            );
+            let (ctx, tenant_key) = (self.auth.ctx, self.auth.tenant_key);
+            slot.insert(match self.which {
+                OrgKey::Content => {
+                    keys::org_content_key_at_epoch(tx, ctx, tenant_key, epoch).await?
+                }
+                OrgKey::Purchases => {
+                    keys::purchase_key_at_epoch(tx, ctx, tenant_key, epoch).await?
+                }
+            });
         }
         let nonce: [u8; crypto::NONCE_LEN] =
             nonce.try_into().map_err(|_| DesignError::Corrupt(what))?;
