@@ -81,6 +81,7 @@ pub mod corrections;
 pub mod counts;
 pub mod crypto;
 pub mod db;
+pub mod design_ai_block;
 pub mod design_api;
 pub mod design_payload;
 pub mod designs;

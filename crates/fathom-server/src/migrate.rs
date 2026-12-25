@@ -736,6 +736,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    // A design marked "never to a model", and its two chain entry types (ADR-0109 decision 4).
+    Migration {
+        version: 331,
+        name: "0331_design_ai_blocks.sql",
+        sql: include_str!("../migrations/0331_design_ai_blocks.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

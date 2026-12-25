@@ -2980,11 +2980,13 @@ pub async fn ai_designs(
         .await?;
     let mut names = designs::NameOpener::new(auth);
     let mut out = Vec::new();
+    // Designs marked never to a model are left out, and not counted or named.
+    let blocked = crate::design_ai_block::blocked_ids(tx, auth).await?;
     for row in rows {
         let id: String = row.get(0);
         let scope_text: String = row.get(1);
         let path: String = row.get(2);
-        if !covers(&key.scopes, &path) || session.policy.hides(&path) {
+        if blocked.contains(&id) || !covers(&key.scopes, &path) || session.policy.hides(&path) {
             continue;
         }
         let scope = parse_scope(&scope_text)?;
@@ -3036,6 +3038,10 @@ pub(crate) async fn readable_place(
     let (scope, path) = design_place(tx, &organisation, design)
         .await?
         .ok_or(AiError::NotFound)?;
+    // A design marked never to a model reads as one that is not there (ADR-0109 decision 4).
+    if crate::design_ai_block::is_blocked(tx, auth, design).await? {
+        return Err(AiError::NotFound);
+    }
     // A folder a Steward keeps from AI reads as one the key does not reach.
     if !covers(&session.key.scopes, &path)
         || session.policy.hides(&path)
@@ -3156,13 +3162,20 @@ pub async fn order_jobs_for(
 }
 
 /// [`order_jobs_for`] for a signed-in connection, for `my_work` and `read_work` (ADR-0086
-/// decision 5; sign-off ai-drafts-2, tier A).
+/// decision 5; sign-off ai-drafts-2, tier A). With any design marked never to a model the jobs stay
+/// hidden, as with a folder kept from AI: a job can name a device in any design.
 pub async fn ai_order_jobs(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     session: &AiSession,
     only: Option<&str>,
 ) -> Result<crate::orders::AiJobs, AiError> {
+    if crate::design_ai_block::any_blocked(tx, auth).await? {
+        return Ok(crate::orders::AiJobs {
+            items: Vec::new(),
+            notices: Vec::new(),
+        });
+    }
     order_jobs_for(
         tx,
         auth,

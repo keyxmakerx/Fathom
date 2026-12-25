@@ -422,6 +422,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(orders_routes::routes())
         .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
+        .merge(ai_block_routes::routes())
         .merge(mail_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
@@ -477,6 +478,7 @@ mod ai_routes;
 mod body;
 mod device_read_routes;
 // The engine version each design reads with (ADR-0044 Rule 4).
+mod ai_block_routes;
 mod discovery_routes;
 mod drawn_model_routes;
 mod engine_pin_routes;

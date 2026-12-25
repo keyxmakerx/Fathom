@@ -8758,3 +8758,149 @@ async fn an_ai_leaves_words_on_a_held_order_job_its_person_reads_and_dismisses()
         .await
     ));
 }
+
+/// ADR-0109 decision 4 (migration 0331). A design marked "never to a model" is left out of an AI
+/// list and answers a read exactly as a design that was never made. Anyone who can Draw on it
+/// marks it; a reader cannot; only a Steward clears it. Each change is on the organisation chain.
+#[tokio::test]
+async fn a_design_marked_never_to_a_model_is_not_listed_and_reads_as_not_found() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let drawer = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "drawer",
+        Some(place.building_a),
+        Capability::Draw,
+    )
+    .await;
+    let reader = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "reader",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 41).await;
+    let ids = [drawer.account.to_string(), reader.account.to_string()];
+    let (status, body) = set_policy(
+        addr,
+        &steward,
+        estate.organisation,
+        true,
+        &[&ids[0], &ids[1]],
+        &["layout"],
+        &[],
+        0,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let drawer_session = sign_in(addr, &drawer).await;
+    let reader_session = sign_in(addr, &reader).await;
+    let app_key = make_key(
+        addr,
+        &drawer_session,
+        estate.organisation,
+        &[],
+        &["layout"],
+        false,
+    )
+    .await
+    .expect("a key");
+    let path = format!(
+        "/organisations/{}/designs/{}/ai-block",
+        estate.organisation, place.design_a
+    );
+    let set = |blocked: bool| canon(vec![("blocked", Json::Bool(blocked))]);
+
+    // Before: listed and readable.
+    let (_, body) = ai_call(addr, &app_key, "GET", "/ai/v1/designs", b"").await;
+    assert!(text(&body).contains(&place.design_a.to_string()));
+    let (status, body) = browser(addr, &reader_session, "GET", &path, b"").await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("\"blocked\":false") && text(&body).contains("\"mayClear\":false")
+    );
+
+    // A reader cannot mark it; a Draw-holder can.
+    let (status, _) = browser(addr, &reader_session, "POST", &path, &set(true)).await;
+    assert_eq!(status, "403");
+    let (status, body) = browser(addr, &drawer_session, "POST", &path, &set(true)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    assert!(text(&body).contains("\"blocked\":true"));
+
+    // Now left out of the list, and not found, the same answer as a design never made.
+    let (_, body) = ai_call(addr, &app_key, "GET", "/ai/v1/designs", b"").await;
+    assert!(
+        !text(&body).contains(&place.design_a.to_string()),
+        "{}",
+        text(&body)
+    );
+    let (b_status, b_body) = ai_call(
+        addr,
+        &app_key,
+        "GET",
+        &format!("/ai/v1/designs/{}", place.design_a),
+        b"",
+    )
+    .await;
+    let invented = DesignId(fathom_server::ids::new_ulid());
+    let (n_status, n_body) = ai_call(
+        addr,
+        &app_key,
+        "GET",
+        &format!("/ai/v1/designs/{invented}"),
+        b"",
+    )
+    .await;
+    assert_eq!((b_status.as_str(), &b_body), (n_status.as_str(), &n_body));
+    assert_eq!(b_status, "404");
+
+    // The Draw-holder cannot clear it; a Steward can.
+    let (status, body) = browser(addr, &drawer_session, "POST", &path, &set(false)).await;
+    assert_eq!(status, "403", "{}", text(&body));
+    assert!(text(&body).contains("only a Steward"));
+    let (status, body) = browser(addr, &steward, "POST", &path, &set(false)).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let (status, _) = ai_call(
+        addr,
+        &app_key,
+        "GET",
+        &format!("/ai/v1/designs/{}", place.design_a),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+
+    // Marked twice files once; the chain holds one blocked and one unblocked entry for this design.
+    let (status, _) = browser(addr, &drawer_session, "POST", &path, &set(true)).await;
+    assert_eq!(status, "200");
+    let (status, _) = browser(addr, &drawer_session, "POST", &path, &set(true)).await;
+    assert_eq!(status, "200");
+    let su = support::superuser_client_on_test_database().await;
+    let rows = su
+        .query(
+            "SELECT entry_type FROM chain_entries WHERE chain_id = $1 \
+             AND entry_type IN ('design_ai_blocked', 'design_ai_unblocked') ORDER BY seq",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("chain rows");
+    let kinds: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert_eq!(
+        kinds,
+        [
+            "design_ai_blocked",
+            "design_ai_unblocked",
+            "design_ai_blocked"
+        ]
+    );
+}

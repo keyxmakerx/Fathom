@@ -160,11 +160,15 @@ pub async fn suggest(
     }
     // A connection that is not shown order jobs (a folder-limited one, one below the notes level,
     // one in an organisation with a no-AI folder) cannot leave a note on one either.
-    if !crate::ai::order_jobs_allowed(
-        &session.key.scopes,
-        &crate::ai::tiers(&session.key, &session.policy),
-        &session.policy.no_ai_scopes,
-    ) {
+    if crate::design_ai_block::any_blocked(tx, auth)
+        .await
+        .map_err(|e| AiError::from(crate::repo::RepoError::from(e)))?
+        || !crate::ai::order_jobs_allowed(
+            &session.key.scopes,
+            &crate::ai::tiers(&session.key, &session.policy),
+            &session.policy.no_ai_scopes,
+        )
+    {
         return Err(AiError::NotFound);
     }
     // An order's jobs are work being done: the `doing` kind, at Ideas or more.

@@ -661,6 +661,10 @@ pub enum EntryType {
     /// 4): the `design`, the `engine`, the `version`, the one it was `from` (null at a first
     /// reading), `why` (`read`, `followed` or `chosen`) and the `actor`.
     DesignEnginePinned,
+    /// Someone who can Draw marked a design never to a model, or a Steward cleared the mark
+    /// (migration `0331`, ADR-0109 decision 4): the `design` and the `actor`, never any text.
+    DesignAiBlocked,
+    DesignAiUnblocked,
     /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
     /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
     /// its address or login.
@@ -826,6 +830,8 @@ impl EntryType {
             Self::OrderTypeSaved => "order_type_saved",
             Self::OrderEvent => "order_event",
             Self::DesignEnginePinned => "design_engine_pinned",
+            Self::DesignAiBlocked => "design_ai_blocked",
+            Self::DesignAiUnblocked => "design_ai_unblocked",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
             Self::ViewLinksAllowed => "view_links_allowed",
@@ -964,6 +970,8 @@ impl EntryType {
             "order_type_saved" => Some(Self::OrderTypeSaved),
             "order_event" => Some(Self::OrderEvent),
             "design_engine_pinned" => Some(Self::DesignEnginePinned),
+            "design_ai_blocked" => Some(Self::DesignAiBlocked),
+            "design_ai_unblocked" => Some(Self::DesignAiUnblocked),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
             "view_links_allowed" => Some(Self::ViewLinksAllowed),
@@ -1111,6 +1119,8 @@ impl EntryType {
             | Self::OrderTypeSaved
             | Self::OrderEvent
             | Self::DesignEnginePinned
+            | Self::DesignAiBlocked
+            | Self::DesignAiUnblocked
             | Self::DeviceReadSourceSet
             | Self::DeviceReadSwept
             | Self::ViewLinksAllowed

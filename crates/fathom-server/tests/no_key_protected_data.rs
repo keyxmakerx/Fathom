@@ -477,6 +477,12 @@ const TABLES: &[TableClaim] = &[
               version number, who set it and when. No design content, no credential, no key.",
     },
     TableClaim {
+        name: "design_ai_blocks",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "the designs marked never to a model (migration 0331): an organisation id, a design \
+              id, who marked it and when. No design content, no credential, no key.",
+    },
+    TableClaim {
         name: "member_termix",
         protection: Protection::NoKeyProtectedMaterial,
         why: "Termix switched off for one person (0056): ids, one boolean, who set it and when. \
