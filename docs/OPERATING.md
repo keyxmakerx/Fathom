@@ -626,6 +626,9 @@ together, even though they must never be *stored* together. Restore the database
 server. A mismatch tells you immediately which key or which database is the wrong one; it never
 guesses.
 
+**After a restore, review Purchases access** in each organisation: the restored grants are those of
+the dump, so access removed since then is back.
+
 ## Rekey
 
 **There is no `rekey` verb in the binary today.** `fathom-server`'s subcommands are `healthcheck
