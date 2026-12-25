@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Index current to ADR-0110 (2026-12-25); numbers 0097-0099, 0104 and 0105 were never issued. Two numbers were issued twice, so the second record of each pair was renumbered: prefixes and VLANs (was 0063) is now 0067, and the work-account sign-off rounds (was 0065) is now 0068. Code citing ADR-0063 means live co-editing; ADR-0065 means one sign-in; ADR-0066 means learning, lessons and Ansible.
+Index current to ADR-0111 (2026-12-25); numbers 0097-0099, 0104 and 0105 were never issued. Two numbers were issued twice, so the second record of each pair was renumbered: prefixes and VLANs (was 0063) is now 0067, and the work-account sign-off rounds (was 0065) is now 0068. Code citing ADR-0063 means live co-editing; ADR-0065 means one sign-in; ADR-0066 means learning, lessons and Ansible.
 
 > **Status:** Accepted
 > **Date:** 2026-07-28
@@ -142,6 +142,7 @@ question was not in the register. *R* is the reversal cost from `73` §1.2 — R
 | **[0108](adr-0108-the-admin-console-rework.md)** | The Admin console rework: Health first, a section list, a second admin's signature, setup codes | Accepted |  |  |
 | **[0109](adr-0109-an-in-app-ai.md)** | An in-app AI: whether to build one, which provider, where the key lives, what leaves the server | Accepted (2026-12-22; several providers; nothing built) |  |  |
 | **[0110](adr-0110-missing-and-written-off.md)** | Missing, written off, and condition on spares | Accepted |  |  |
+| **[0111](adr-0111-purchases.md)** | Purchases: orders to suppliers, packing slips and their files | Proposed |  |  |
 
 ## What is not reopened
 
