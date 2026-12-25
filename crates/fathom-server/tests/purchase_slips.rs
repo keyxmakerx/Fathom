@@ -2303,3 +2303,272 @@ async fn a_slips_words_and_a_files_name_and_bytes_are_stored_sealed() {
         }
     }
 }
+
+#[tokio::test]
+async fn edit_records_anyway_when_a_corrected_number_or_a_join_finds_the_clash() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = f.org.stewards[0].account;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let known = recorded!(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &f.purchase,
+        receive(&f.line, "PS-104", 2)
+    );
+    let theirs = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-200", 3)
+    );
+    let why = "Made up: the supplier reused it";
+
+    // Receive alone corrects their own number, but records no number anyway.
+    let refused = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", why)
+    });
+    assert!(
+        matches!(refused, Err(PurchaseError::Authority(_))),
+        "{refused:?}"
+    );
+    let plain = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", "")
+    });
+    assert_eq!(already(plain), known);
+    let view = run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", why)
+    })
+    .expect("recorded anyway")
+    .body;
+    let kept = |view: &purchases::PurchaseView, id: &str| {
+        let slip = view.seen().slips.iter().find(|s| s.id == id).unwrap();
+        (slip.number.clone(), slip.reason.clone())
+    };
+    assert_eq!(
+        kept(&view, &theirs),
+        ("ps 104".to_string(), why.to_string())
+    );
+
+    // A join: without a reason it is refused; with one, the joined slip keeps it.
+    let mut typed = start("Typed Supplier", "PS-104");
+    typed.shown = vec![known.clone(), theirs.clone()];
+    let started = run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &typed)
+    })
+    .unwrap()
+    .body;
+    let (unjoined, slip) = (started.purchase.seen().id.clone(), started.slip);
+    let join = |reason: &'static str| {
+        let (pool, ring, unjoined, supplier) = (&pool, &ring, &unjoined, &f.supplier);
+        async move {
+            run!(pool, ring, org, steward, |tx, auth| {
+                purchases::change(
+                    &tx,
+                    &auth,
+                    unjoined,
+                    1,
+                    supplier,
+                    &Header::default(),
+                    reason,
+                )
+            })
+        }
+    };
+    assert!(matches!(
+        join("").await,
+        Err(PurchaseError::SlipRecorded(_))
+    ));
+    let view = join("Made up: two deliveries, one number")
+        .await
+        .expect("joined")
+        .body;
+    assert_eq!(view.seen().typed_supplier, None);
+    assert_eq!(
+        kept(&view, &slip),
+        (
+            "PS-104".to_string(),
+            "Made up: two deliveries, one number".to_string()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_receiver_records_an_item_not_on_the_order_as_a_line_made_with_the_slip() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = f.org.stewards[0].account;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let extra = |part: &str, backorder: Option<i64>| StartLine {
+        part: part.to_string(),
+        backorder,
+        ..StartLine::default()
+    };
+    let on_new = |place: usize| NewUnit {
+        line: String::new(),
+        new_line: Some(place),
+        serial: String::new(),
+    };
+    let mut r = receive(&f.line, "PS-1", 2);
+    r.new_lines = vec![extra("MU-SFP-10", None), extra("MU-PSU-1", Some(3))];
+    r.units.extend([on_new(0), on_new(0)]);
+    let done = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &f.purchase, &r)
+    })
+    .expect("recorded")
+    .body;
+    let lines = &done.purchase.seen().lines;
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        (lines[1].text.part.as_str(), lines[1].received),
+        ("MU-SFP-10", 2)
+    );
+    assert_eq!(lines[1].text.quantity, 0, "nothing ordered");
+    assert_eq!((lines[2].received, lines[2].backorder), (0, Some(3)));
+    assert!(matches!(
+        done.purchase,
+        purchases::PurchaseView::Receiver(_)
+    ));
+
+    // Sent again it is the same slip and adds nothing; with other words it is refused.
+    let again = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &f.purchase, &r)
+    })
+    .expect("the same answer")
+    .body;
+    assert_eq!(again.slip, done.slip);
+    assert_eq!(again.purchase.seen().lines.len(), 3);
+    let mut other = r.clone();
+    other.new_lines[0].part = "MU-SFP-25".to_string();
+    let reused = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &f.purchase, &other)
+    });
+    assert!(reused.is_err(), "{reused:?}");
+
+    // A new line needs something received or back-ordered on this slip.
+    let version = done.purchase.seen().version;
+    let mut empty = receive(&f.line, "PS-2", version);
+    empty.new_lines = vec![extra("MU-EMPTY", None)];
+    let refused = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &f.purchase, &empty)
+    });
+    assert!(
+        matches!(refused, Err(PurchaseError::Invalid(_))),
+        "{refused:?}"
+    );
+
+    // A receiver adds no line any other way.
+    let line = LineText {
+        part: "MU-OTHER".to_string(),
+        quantity: 1,
+        ..LineText::default()
+    };
+    let added = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchases::add_line(&tx, &auth, &f.purchase, version, &line)
+    });
+    assert!(
+        matches!(added, Err(PurchaseError::Authority(_))),
+        "{added:?}"
+    );
+
+    // Over the wire.
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let browser = sign_in(addr, &receiver).await;
+    let body = obj(&[
+        ("receiveId", s(&id())),
+        ("ifVersion", n(version)),
+        ("number", s("PS-3")),
+        ("newLines", Json::Arr(vec![obj(&[("part", s("MU-FAN-2"))])])),
+        ("units", Json::Arr(vec![obj(&[("newLine", n(0))])])),
+    ]);
+    let made = browser
+        .made(
+            &format!("/organisations/{org}/purchases/{}/slips", f.purchase),
+            body,
+        )
+        .await;
+    assert_eq!(
+        at(&made, &["received", "purchase", "lines", "3", "part"]),
+        &s("MU-FAN-2")
+    );
+    assert_eq!(
+        at(&made, &["received", "purchase", "lines", "3", "quantity"]),
+        &Json::Null
+    );
+
+    // Counted under the 500 lines.
+    superuser(
+        "INSERT INTO purchase_lines (organisation_id, id, purchase_id, created_by, updated_by, \
+                                     key_epoch, nonce, ciphertext) \
+         SELECT organisation_id, '01JQZ' || lpad(i::text, 21, '0'), purchase_id, created_by, \
+                updated_by, key_epoch, nonce, ciphertext \
+           FROM (SELECT * FROM purchase_lines WHERE purchase_id = $1 LIMIT 1) one, \
+                generate_series(1, 496) i",
+        &[&f.purchase],
+    )
+    .await;
+    let now = run!(&pool, &ring, org, steward, |tx, auth| {
+        async {
+            let at: i64 = tx
+                .query_one(
+                    "SELECT version FROM purchases WHERE id = $1",
+                    &[&f.purchase],
+                )
+                .await?
+                .get(0);
+            let mut over = receive(&f.line, "PS-4", at);
+            over.units.clear();
+            over.new_lines = vec![extra("MU-OVER", Some(1))];
+            purchase_slips::record(&tx, &auth, &f.purchase, &over).await
+        }
+    });
+    full(now, "500 lines");
+}
+
+#[tokio::test]
+async fn a_slip_started_purchase_with_no_slip_left_stops_counting_as_waiting() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = f.org.stewards[0].account;
+    let org = f.org.id;
+    let begin = |number: String| {
+        let (pool, ring) = (&pool, &ring);
+        async move {
+            let mine = start("Typed Supplier", &number);
+            run!(pool, ring, org, steward, |tx, auth| {
+                purchase_slips::start_from_slip(&tx, &auth, &mine)
+            })
+        }
+    };
+    let mut made = Vec::new();
+    for i in 0..20 {
+        let one = begin(format!("PS-{i}")).await.expect("under the cap").body;
+        made.push((one.purchase.seen().id.clone(), one.slip));
+    }
+    full(begin("PS-20".to_string()).await, "20 purchases you started");
+
+    // Its only slip voided: it waits on nothing.
+    let (purchase, slip) = made[0].clone();
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::void(&tx, &auth, &purchase, &slip, 1)
+    })
+    .expect("voided");
+    begin("PS-21".to_string()).await.expect("room again");
+    full(begin("PS-22".to_string()).await, "20 purchases you started");
+    // And voided whole.
+    let purchase = made[1].0.clone();
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchases::turn(&tx, &auth, &purchase, 1, Turn::Void)
+    })
+    .expect("voided");
+    begin("PS-23".to_string()).await.expect("room again");
+}

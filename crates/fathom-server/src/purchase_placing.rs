@@ -289,9 +289,10 @@ pub(crate) async fn decide(
                 Some(LAPSED)
             } else if unit.claim_by.as_deref() != Some(me.as_str()) || auth.is_none() {
                 Some(NOT_YOURS)
-            } else if unit.home.is_some() || unit.gone {
-                Some(GONE)
-            } else if unit.offer.as_deref().is_some_and(|e| !entries.contains(e)) {
+            } else if unit.home.is_some()
+                || unit.gone
+                || unit.offer.as_deref().is_some_and(|e| !entries.contains(e))
+            {
                 Some(GONE)
             } else {
                 // The right to claim, checked again now (7.2): Receive or Edit, or Draw alone
