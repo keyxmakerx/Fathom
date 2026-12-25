@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { CountView } from '../../api/counts';
 import type { Document } from '../../document/model';
 import { notesOf } from '../../document/notes';
+import { missingSinceOf } from '../../document/stock';
 import { undo } from '../../document/undo';
 import { acceptCount } from './decide';
 import { closet, DESIGN, ORIGIN } from './fixture';
@@ -59,7 +60,7 @@ function rig(opts: { fresh?: CountView | Refused; apply?: { refused: string } | 
 }
 
 describe('accepting a count at the desk', () => {
-  it('writes the notes as one undo step, saves, then marks the count accepted, in that order', async () => {
+  it('writes the note and the mark as one undo step, saves, then marks the count accepted, in that order', async () => {
     const r = rig();
     const out = await acceptCount(r.deps, finished(), picks);
     expect(out).toMatchObject({ ok: true, wrote: 1 });
@@ -68,10 +69,10 @@ describe('accepting a count at the desk', () => {
     expect(after.batches.length).toBe(c.doc.batches.length + 1);
     expect(after.batches[after.batches.length - 1]!.label).toBe('accepted the count of R1');
     expect(notesOf(after, deviceOf(c.chassis.c))).toHaveLength(1);
-    expect(notesOf(after, deviceOf(c.chassis.b))).toHaveLength(1);
+    expect(missingSinceOf(after, c.chassis.b)).not.toBeNull();
     const back = undo(after, after.batches[after.batches.length - 1]!.id, { actor: 'acct-draw', now: Date.now() });
     expect(notesOf(back, deviceOf(c.chassis.c))).toEqual([]);
-    expect(notesOf(back, deviceOf(c.chassis.b))).toEqual([]);
+    expect(missingSinceOf(back, c.chassis.b)).toBeNull();
   });
 
   it('a count with nothing to write is just marked accepted: no edit, no undo step', async () => {
@@ -100,7 +101,7 @@ describe('accepting a count at the desk', () => {
     const r = rig({ decide: { refused: 'Someone else changed this count first.', conflict: true } });
     const out = await acceptCount(r.deps, finished(), picks);
     expect(out).toMatchObject({ ok: false, reload: true });
-    expect(out.ok === false && out.message).toMatch(/notes were added, but someone else decided/);
+    expect(out.ok === false && out.message).toMatch(/changes were made, but someone else decided/);
   });
 
   it('a read-only refusal reading the count stops before any edit', async () => {

@@ -9,7 +9,19 @@ import type { CountView } from '../../api/counts';
 import type { Document } from '../../document/model';
 import { BUCKET_WORDS, scopeLabel, scopeNoun, scopeOf, type CounterContext } from './classify';
 import { acceptCount } from './decide';
-import { elsewhereKey, elsewhereNote, missingKey, missingNote, reviewCount, type Review } from './review';
+import {
+  countDay,
+  elsewhereKey,
+  elsewhereNote,
+  elsewhereTickable as canTickElsewhere,
+  foundKey,
+  missingKey,
+  missingNote,
+  notSeenTickable,
+  reviewCount,
+  type NotSeenRow,
+  type Review,
+} from './review';
 import { isRefused } from './useCounts';
 import type { VerifyApi } from './useVerify';
 import './verify.css';
@@ -201,7 +213,7 @@ export function CountPage({ api, doc, getDoc, ctx, countId, actor, apply, onOpen
     setTicked(new Set());
     setDone(
       out.wrote > 0
-        ? `Accepted. The notes were added as one change; Undo takes them all back.${out.skipped.length ? ` No note could be written for ${out.skipped.join(', ')}.` : ''}`
+        ? `Accepted. It was all written as one change; Undo takes it all back.${out.skipped.length ? ` No note could be written for ${out.skipped.join(', ')}.` : ''}`
         : 'Accepted. Nothing in the design needed changing.',
     );
     void store.refresh();
@@ -269,9 +281,17 @@ export interface CountBodyProps {
 export function CountBody(props: CountBodyProps) {
   const { count, review, canDraw, you, ticked, busy, error, done, confirmDismiss, onToggle, onAccept, onAskDismiss, onDismiss, onOpenItem, onBack } = props;
   const canAct = canDraw && count.state === 'finished';
-  const elsewhereTickable = review.elsewhere.filter((r) => r.noteOn !== null).map((r) => elsewhereKey(r.node));
-  const missingTickable = review.notSeen.filter((r) => r.noteOn !== null).map((r) => missingKey(r.node));
-  const allTickable = [...elsewhereTickable, ...missingTickable];
+  const elsewhereTickable = review.elsewhere.filter(canTickElsewhere).map((r) => elsewhereKey(r.node));
+  const missingTickable = review.notSeen.filter(notSeenTickable).map((r) => missingKey(r.node));
+  const foundTickable = review.found.filter((r) => r.missing !== null).map((r) => foundKey(r.node));
+  const allTickable = [...elsewhereTickable, ...missingTickable, ...foundTickable];
+  const sinceWords = (since: string) => (since === '' ? '' : ` since ${since}`);
+  const notSeenWords = (r: NotSeenRow): string => {
+    if (r.missing !== null) return `It is already marked missing${sinceWords(r.missing)}.`;
+    if (r.as === 'mark') return canAct ? `Mark missing? Accepting marks it missing since ${countDay(count)}.` : 'Mark missing?';
+    if (r.noteOn === null) return 'Fathom cannot hold a note on this kind of thing yet.';
+    return canAct ? `Mark missing? Accepting adds the note “${missingNote(review.label, count)}”.` : 'Mark missing?';
+  };
   const who = you ? 'You' : count.startedByName;
   const tickedHere = new Set([...ticked].filter((k) => allTickable.includes(k)));
   return (
@@ -305,12 +325,24 @@ export function CountBody(props: CountBodyProps) {
       </h4>
       <ul className="inv-page__list" data-testid="bucket-found">
         {review.found.length === 0 ? <li className="inv-page__muted">Nothing was found.</li> : null}
-        {review.found.map((r) => (
-          <li key={r.node}>
-            <span>{r.title}</span>
-            <span className="inv-page__muted">{r.where}</span>
-          </li>
-        ))}
+        {review.found.map((r) =>
+          r.missing !== null && count.state !== 'dismissed' ? (
+            <li key={r.node}>
+              <label>
+                {canAct ? <input type="checkbox" checked={ticked.has(foundKey(r.node))} disabled={busy} onChange={() => onToggle(foundKey(r.node))} aria-label={`Clear the missing mark on ${r.title}`} /> : null}
+                <span>{r.title}</span>
+              </label>
+              <span className="inv-page__muted">
+                {r.where}. It was marked missing{sinceWords(r.missing)}.{canAct ? ' Accepting clears the mark.' : ''}
+              </span>
+            </li>
+          ) : (
+            <li key={r.node}>
+              <span>{r.title}</span>
+              <span className="inv-page__muted">{r.where}</span>
+            </li>
+          ),
+        )}
       </ul>
 
       <h4 className="verify-page__head">
@@ -323,12 +355,13 @@ export function CountBody(props: CountBodyProps) {
           return (
             <li key={r.node}>
               <label>
-                {canAct ? <input type="checkbox" checked={ticked.has(key)} disabled={r.noteOn === null || busy} onChange={() => onToggle(key)} aria-label={`Note that ${r.title} was seen in ${review.label}`} /> : null}
+                {canAct ? <input type="checkbox" checked={ticked.has(key)} disabled={!canTickElsewhere(r) || busy} onChange={() => onToggle(key)} aria-label={`Note that ${r.title} was seen in ${review.label}`} /> : null}
                 <span>{r.title}</span>
               </label>
               <span className="inv-page__muted">
                 The records put it at {r.recordsSay}.{' '}
                 {r.noteOn === null ? 'Fathom cannot hold a note on this kind of thing yet.' : `Accepting adds the note “${elsewhereNote(review.label, r)}”.`}
+                {r.missing !== null && count.state !== 'dismissed' ? ` It was marked missing${sinceWords(r.missing)}; accepting clears the mark.` : ''}
               </span>
               <button type="button" className="inv-page__link-inline" onClick={() => onOpenItem(r.node)}>
                 Open it
@@ -361,13 +394,12 @@ export function CountBody(props: CountBodyProps) {
           return (
             <li key={r.node}>
               <label>
-                {canAct ? <input type="checkbox" checked={ticked.has(key)} disabled={r.noteOn === null || busy} onChange={() => onToggle(key)} aria-label={`Mark ${r.title} missing`} /> : null}
+                {canAct ? <input type="checkbox" checked={ticked.has(key)} disabled={!notSeenTickable(r) || busy} onChange={() => onToggle(key)} aria-label={`Mark ${r.title} missing`} /> : null}
                 <span>{r.title}</span>
                 {r.serial ? <span className="inv-page__mono"> {r.serial}</span> : null}
               </label>
               <span className="inv-page__muted">
-                {r.recordsSay}.{' '}
-                {r.noteOn === null ? 'Fathom cannot hold a note on this kind of thing yet.' : canAct ? `Mark missing? Accepting adds the note “${missingNote(review.label, count)}”.` : 'Mark missing?'}
+                {r.recordsSay}. {notSeenWords(r)}
               </span>
             </li>
           );
