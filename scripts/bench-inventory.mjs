@@ -20,8 +20,10 @@ const RUNS = Number(arg('runs', '3'));
 const JSON_OUT = arg('json', null);
 // --profile-open: a CPU profile of opening a row, its top self time printed (needs --runs 1 to be readable).
 const PROFILE_OPEN = process.argv.includes('--profile-open');
+// --trace-open: a browser trace of opening a row, its main-thread time by kind of work (style, layout, paint, script).
+const TRACE_OPEN = process.argv.includes('--trace-open');
 
-const harness = await openBuiltHarness({ minify: true });
+const harness = await openBuiltHarness({ minify: !PROFILE_OPEN });
 const median = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length === 0 ? NaN : s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
@@ -64,7 +66,18 @@ try {
       await cdp.send('Profiler.setSamplingInterval', { interval: 300 });
       await cdp.send('Profiler.start');
     }
+    if (TRACE_OPEN) await harness.browser.startTracing(page, { categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'] });
     await timed('open a row', () => page.locator('.inv-table__row').first().locator('[role=gridcell]').nth(1).click(), { fn: () => document.querySelector('.inv-page') != null });
+    if (TRACE_OPEN) {
+      const trace = JSON.parse((await harness.browser.stopTracing()).toString());
+      const events = (trace.traceEvents ?? trace).filter((e) => e.ph === 'X' && e.dur != null);
+      const main = new Map();
+      for (const e of events) if (e.name === 'RunTask') main.set(`${e.pid}:${e.tid}`, (main.get(`${e.pid}:${e.tid}`) ?? 0) + e.dur);
+      const [thread] = [...main].sort((a, b) => b[1] - a[1])[0] ?? [];
+      const by = new Map();
+      for (const e of events) if (`${e.pid}:${e.tid}` === thread) by.set(e.name, (by.get(e.name) ?? 0) + e.dur / 1000);
+      for (const [k, ms] of [...by].sort((a, b) => b[1] - a[1]).slice(0, 16)) console.log(`      ${String(Math.round(ms)).padStart(5)} ms  ${k}`);
+    }
     if (cdp) {
       const { profile } = await cdp.send('Profiler.stop');
       const self = new Map();
