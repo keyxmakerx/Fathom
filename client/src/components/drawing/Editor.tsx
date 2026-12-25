@@ -1,4 +1,6 @@
 import { CONNECTION_KINDS, CONNECTION_KIND_WORD, type ConnectionKind } from '../../api/estate';
+import { CONDITION_LABEL, readCondition } from '../../document/stock';
+import { MissingMark } from './MissingMark';
 import { vendorName } from '../../document/vendorName';
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
@@ -1955,6 +1957,23 @@ function elementsOf(selection: Selection, view: ClosetView): string {
   return ids.join(' ');
 }
 
+/** ADR-0110: how a device came: new, refurbished or used. */
+function ConditionField({ chassis, actions }: { chassis: ChassisView; actions: EditorActions }) {
+  if (!chassis.condition && !actions.onEdit) return null;
+  return (
+    <div className="drawing-editor__field">
+      <div className="drawing-editor__field-label">Condition</div>
+      <EditableValue
+        value={readCondition(chassis.condition ?? '') ? CONDITION_LABEL[readCondition(chassis.condition ?? '')!] : ''}
+        placeholder={ABSENT}
+        editorKind="select"
+        options={Object.values(CONDITION_LABEL)}
+        onCommit={actions.onEdit ? (v) => actions.onEdit!({ kind: 'chassis-condition', id: chassis.id, value: v === null ? null : (readCondition(v) ?? null) }) : undefined}
+      />
+    </div>
+  );
+}
+
 /** ADR-0110: a device on a shelf, a wall or in a rack leaves the drawing with a record. */
 function WriteOffActions({ chassisId, actions }: { chassisId: string; actions: EditorActions }) {
   if (!actions.onWriteOff) return null;
@@ -2234,6 +2253,7 @@ function panelFor(
           />
         </div>
         <TypedNote shown={shelf.label.length > 0} why />
+        <MissingMark id={shelf.id} since={shelf.missingSince} actions={actions} />
 
         <Field label="Rack" value={`${rack.label} · U${shelf.positionU}`} />
         <NumberField label="Height (U)" value={shelf.heightU} onCommit={actions.onEdit ? (n) => actions.onEdit!({ kind: 'shelf-size', id: shelf.id, heightU: n }) : undefined} />
@@ -2352,6 +2372,7 @@ function panelFor(
             <FirmwareChip deviceId={chassis.deviceId} />
             <ReadingChip deviceId={chassis.deviceId} />
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
+            {chassis.missingSince ? <span className="dev-tag missing-mark__words">Not found since {chassis.missingSince}</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
           <StatusLine chassisId={chassis.id} />
@@ -2400,6 +2421,9 @@ function panelFor(
                     />
                   </div>
                   <TypedNote shown={(chassis.serial ?? '').length > 0} />
+
+                  <ConditionField chassis={chassis} actions={actions} />
+                  <MissingMark id={chassis.id} since={chassis.missingSince} actions={actions} />
 
                   <div className="drawing-editor__group">Location</div>
                   {/* Rack/face are placement-only — nothing to show for a chassis
@@ -2512,6 +2536,7 @@ function panelFor(
                                   label="remove"
                                   onCommit={actions.onEdit ? () => actions.onEdit!({ kind: 'supply-remove', id: inlet.supplyId! }) : undefined}
                                 />
+                                <MissingMark id={inlet.supplyId} since={inlet.missingSince} actions={actions} />
                               </>
                             ) : (
                               'fitted'
@@ -2632,6 +2657,8 @@ function panelFor(
           </div>
         ) : null}
 
+        {occupant.chassis ? <ConditionField chassis={occupant.chassis} actions={actions} /> : null}
+        <MissingMark id={occupant.id} since={occupant.chassis?.missingSince ?? occupant.missingSince} actions={actions} />
         <PlacedOnControl itemId={occupant.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device on a shelf removes exactly
@@ -2715,6 +2742,8 @@ function panelFor(
         {fixture.kind === 'chassis' ? <DnsSection deviceId={fixture.id} actions={actions} /> : null}
         {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
+        {fixture.chassis ? <ConditionField chassis={fixture.chassis} actions={actions} /> : null}
+        <MissingMark id={fixture.id} since={fixture.chassis?.missingSince ?? fixture.missingSince} actions={actions} />
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device fixed to a surface removes
