@@ -1573,10 +1573,11 @@ async fn an_access_prepared_before_an_empty_set_and_committed_at_the_same_moment
         .await
         .expect("the empty set is written");
 
+    let holder = support::backend_pid(&other_tx).await;
     let (answer, ()) = tokio::join!(
         purchase_grants::commit(&tx, &auth, &prepared, &signature),
         async {
-            support::waits_on_a_lock(&watcher, pid).await;
+            support::waits_on_a_lock(&watcher, pid, holder).await;
             other_tx.commit().await.expect("the empty set commits");
         }
     );
@@ -1730,11 +1731,12 @@ async fn two_saves_of_one_po_number_at_the_same_moment_make_one_purchase() {
         watch: &other_watch,
     };
     let pid = support::backend_pid(&other_tx).await;
+    let holder = support::backend_pid(&tx).await;
     let number = po("ps 104");
     let (second, ()) = tokio::join!(
         purchases::create(&other_tx, &other_auth, &supplier, &number),
         async {
-            support::waits_on_a_lock(&watcher, pid).await;
+            support::waits_on_a_lock(&watcher, pid, holder).await;
             tx.commit().await.expect("the first commits");
         }
     );
