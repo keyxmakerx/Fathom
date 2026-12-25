@@ -107,21 +107,20 @@ What the reader loses by this, against the seventh round:
   quoted is lost whole. (Whether tmsh ever quotes a name the reader reads was not established:
   the synthetic sample quotes none.)
 - **A key that takes one value, said again for the same object** (a second `hostname`, `tag`,
-  `traffic-group` or `vlan` on one self): on a later line or the same one, first on its line or
-  after other words (`address 10.0.0.3/24 traffic-group …`), in the same block or the block
-  again, with the object's name quoted or not (`"/Common/f"` and `/Common/f` are one name). The
-  first stands if it was read; every later one is destroyed. The first counts whatever it said
-  after the key (nothing, `""`, a quoted or non-ASCII name, `{ }`, or the device's own
-  `traffic-group-local-only`), and also when it was a line destroyed as a long line's wrapped
-  rest, read past any `> ` or `- ` marking it and split at control bytes as the reader splits
-  (#540's final check, #560, #566). tmsh prints each such key once per object.
+  `traffic-group`, `vlan`, `gw` or SNAT `pool`: `bigip::one_value_paths` lists them). The rule:
+  once the reader has read a statement giving the key, every later one is destroyed, on a later
+  line or the same one, in the same block or the block again, with the object's name quoted or
+  not (`"/Common/f"` and `/Common/f` are one name). The first counts whatever it gave (nothing,
+  `""`, a quoted or non-ASCII name, `{ }`, the device's own `traffic-group-local-only`). Past the
+  rule, and failing closed,
+  the reader also counts some firsts it did not read, such as a line destroyed as a long line's
+  wrapped rest (#540's final check, #560, #566); the rule does not depend on them. tmsh
+  prints each such key once per object.
 
-  **Not counted, so a second value is kept:** a first that the reader destroyed with the whole
-  of what held it, so that it was never read. Two shapes do this: a one-line command typed at a
-  prompt (`bigip(tmos)# modify net self s1 traffic-group traffic-group-local-only`, or `create
-  net self s1 { traffic-group … }`), then the object's real block; and a first line inside a
-  block read whole. The real block's line is then the only value read, and it is kept as any
-  single `traffic-group` line is, which is no more than a paste with that one line keeps.
+  **What the rule leaves:** where no earlier statement was read, because whatever said the key
+  was destroyed unread (typed at a prompt, in a credential's tail, in a block read whole, and
+  the like), the later value is the only one read. It is bound as the field and kept, as a paste
+  holding that one line would be, and no more.
 - **Everything after an object that opens while a block is still open** (`ltm profile http p {`
   then `net vlan v {`, or `sys global-settings {`: a module word and one more before the `{`):
   the paste was cut, or the object is inside the other; either way nothing more is read.

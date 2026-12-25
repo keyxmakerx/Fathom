@@ -2343,3 +2343,47 @@ fn a_long_block_path_costs_linear_time_per_line() {
         );
     }
 }
+
+/// #566's security round 2 (2026-12-25): four shapes where a second value stands. In each, the
+/// value kept is the one value the binder read, bound as the field (the self's traffic group,
+/// the device's hostname, the virtual's SNAT pool), and no earlier value reached the design: the
+/// earlier one was destroyed unread. That is the class README-bigip.md names, a paste no worse
+/// than one holding the single line. None is a value kept as unread text.
+#[test]
+fn round_two_of_566_keeps_only_a_value_it_read() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    // (the paste, the line kept, an earlier value that must not be in the design, where it had one)
+    let read_once = [
+        // 1. A key after other words that opens braces.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), None),
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ traffic-group-local-only }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        (format!("sys global-settings {{\n    gui-setup disabled hostname {{ }}\n    hostname {s}\n}}\n"), format!("    hostname {s}"), None),
+        // 2. The nested SNAT pool, after other words or as a wrapped rest.
+        (format!("ltm virtual /Common/v {{\n    destination 10.0.0.9:80\n    mirror disabled source-address-translation {{ pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        (format!("ltm virtual /Common/v {{\n    description {x}\nsource-address-translation {{ type snat pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        // 3. A key inside a credential's destroyed tail.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password x traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        // 4. A block holding only a comment.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{\n    # c\n    }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("# c")),
+    ];
+    for (paste, kept, earlier) in &read_once {
+        let out = read(paste);
+        let text = out.capture.text();
+        let design = format!("{:?}", out.fragment);
+        assert!(text.lines().any(|l| l == kept), "{paste:?}---\n{text}");
+        assert!(
+            design.contains(&format!("Identifier(\"{s}\")")),
+            "{paste:?}: not read as a field"
+        );
+        assert!(
+            earlier.is_none_or(|e| !design.contains(e)),
+            "{paste:?}: an earlier value was read too"
+        );
+    }
+    // The braces form said twice on one line is a value said again, and destroyed.
+    let out = read(&format!(
+        "net self /Common/s1 {{ address 10.0.0.2/24 traffic-group {{ }} traffic-group {s} }}\n"
+    ));
+    assert!(!holds(&out, s));
+}
