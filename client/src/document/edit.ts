@@ -147,7 +147,7 @@ function commitField(
 }
 
 export type DeviceFieldKey = 'hostname' | 'role' | 'management_address' | 'os_version' | 'platform';
-export type ChassisFieldKey = 'serial';
+export type ChassisFieldKey = 'serial' | 'hostname';
 
 /**
  * `Device.hostname` (`Identifier`), `Device.role` (the enum above) or

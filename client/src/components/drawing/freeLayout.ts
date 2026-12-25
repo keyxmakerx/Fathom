@@ -91,6 +91,13 @@ export function sidePoint(r: Rect, side: Side): { x: number; y: number } {
   }
 }
 
+/** The distance between two boxes' nearest edges; 0 when they touch or overlap. */
+export function rectGap(a: Rect, b: Rect): number {
+  const dx = Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w));
+  const dy = Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h));
+  return Math.hypot(dx, dy);
+}
+
 /** Which sides of two boxes a line between them leaves and enters, by the way they face. */
 export function lineSides(a: Rect, b: Rect): { a: Side; b: Side } {
   const ca = centreOf(a);

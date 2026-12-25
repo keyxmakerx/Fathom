@@ -2183,10 +2183,17 @@ fn trace_hop_records(
         };
         let detail = one(&h.detail);
         let nodes = one(&h.nodes);
+        // The scope slot's lines: the scope, why some policies are not placed, and (#444) an HA
+        // pair's unit names, tab-separated.
         let scope = format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             h.scope.replace(['\r', '\n'], " "),
-            h.unplaced_why.replace(['\r', '\n'], " ")
+            h.unplaced_why.replace(['\r', '\n'], " "),
+            h.pair
+                .iter()
+                .map(|u| u.replace(['\r', '\n', '\t'], " "))
+                .collect::<Vec<_>>()
+                .join("\t")
         );
         let rec = face_slots(
             blob,

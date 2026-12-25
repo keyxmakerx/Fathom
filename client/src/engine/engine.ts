@@ -161,6 +161,10 @@ export interface TraceHop {
   /** Rules that could not be placed on this hop (an unscoped set). */
   unplaced: TracePolicy[];
   unplacedWhy: string;
+  /** #444: at an HA pair, its units' names (the hop names the pair, never a unit); empty elsewhere. */
+  pair?: string[];
+  /** #444: the hop before it in the walk is at the same pair, which has said why it names no unit. */
+  pairSaid?: true;
 }
 
 /** One walk of a trace's own, or of a pool member's (its hops, and why it stopped short). */
@@ -216,8 +220,11 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
       }
       hops = walk.hops;
     } else if (row.role === FACES.FACE_TR_HOP) {
-      const [scope = '', unplacedWhy = ''] = row.strings[7].split('\n');
+      const [scope = '', unplacedWhy = '', pair = ''] = row.strings[7].split('\n');
+      const before = hops[hops.length - 1];
+      const said = pair !== '' && before !== undefined && (before.pair?.length ?? 0) > 0 && before.title === row.strings[2];
       hops.push({
+        ...(said ? { pairSaid: true as const } : {}),
         n: parseCount(row.strings[0], 'trace hop number'),
         kind: row.strings[1] as TraceHop['kind'],
         title: row.strings[2],
@@ -229,6 +236,7 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
         policies: [],
         unplaced: [],
         unplacedWhy,
+        pair: pair === '' ? [] : pair.split('\t'),
       });
     } else if (row.role === FACES.FACE_TR_POL) {
       const hop = hops[hops.length - 1];

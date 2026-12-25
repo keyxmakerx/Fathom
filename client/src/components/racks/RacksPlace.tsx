@@ -2013,6 +2013,10 @@ export function RacksPlace(props: RacksPlaceProps) {
       if (target.kind === 'rack') {
         if (value === '') return; // a rack always has a name
         result = handleEdit({ kind: 'rack', id: target.id, field: 'label', value });
+      } else if (findNode(doc, target.id)?.fields['Chassis.hostname'] !== undefined) {
+        // #444: a unit of an HA pair has its own name; its pair's device keeps its own.
+        if (value === '') return; // a unit always has a name
+        result = handleEdit({ kind: 'chassis', id: target.id, field: 'hostname', value });
       } else {
         const deviceId = edgesIn(doc, target.id, 'HasChassis')[0]?.from;
         if (deviceId === undefined) return;

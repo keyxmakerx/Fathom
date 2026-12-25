@@ -183,10 +183,24 @@ async function runProof(ctx, sent) {
   const boxes = await A.locator('.free-box').count();
   const marked = (await unplaced.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
   const ties = await A.locator('.free-line--pair').count();
+  const bands = await A.locator('.pair-band').count();
   const style = await unplaced.first().evaluate((el) => getComputedStyle(el).borderStyle).catch(() => '');
-  check('H9. after Join both units are on the canvas, the second beside the first, dashed, saying it is not placed yet, tied as a pair',
-    boxes === 2 && marked.length === 1 && /not placed yet/i.test(marked[0] ?? '') && /bigip-b\.example\.net/.test(marked[0] ?? '') && style === 'dashed' && ties === 1,
-    `${boxes} boxes, marked ${JSON.stringify(marked)}, border ${style}, ${ties} tie(s)`);
+  check('H9. after Join both units are on the canvas, the second beside the first, dashed, saying it is not placed yet, in one band (no tie)',
+    boxes === 2 && marked.length === 1 && /not placed yet/i.test(marked[0] ?? '') && /bigip-b\.example\.net/.test(marked[0] ?? '') && style === 'dashed' && ties === 0 && bands === 1,
+    `${boxes} boxes, marked ${JSON.stringify(marked)}, border ${style}, ${ties} tie(s), ${bands} band(s)`);
+  // #444 P3: the band names the pair by its group and its traffic group, holds the floating
+  // address, and encloses both units.
+  const band = (await A.locator('.pair-band').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+  const encloses = await A.evaluate(() => {
+    const b = document.querySelector('.pair-band')?.getBoundingClientRect();
+    if (!b) return false;
+    return [...document.querySelectorAll('.free-box')].every((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left >= b.left && r.right <= b.right && r.top >= b.top && r.bottom <= b.bottom;
+    });
+  });
+  check('H11. the band says HA pair · lb-pair1 · traffic-group-1, holds float 10.20.0.10, and encloses both units',
+    /ha pair · lb-pair1 · traffic-group-1/i.test(band) && /float 10\.20\.0\.10/i.test(band) && encloses, `${band} · encloses ${encloses}`);
   const near = async (name) => {
     const rects = await A.locator('.free-box').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
     if (rects.length === 0) return shot(name);
@@ -206,6 +220,64 @@ async function runProof(ctx, sent) {
   await near('bigip-ha-joined-pair-dark');
   await A.emulateMedia({ colorScheme: 'light' });
 
+  // The setup's last change toast is not part of what the trace shots show.
+  for (const close of await A.locator('.change-toast__close').all()) await close.click().catch(() => {});
+  // #444 P3: a trace at the pair names the pair, never a unit, and says why.
+  await A.locator('.react-flow__node-freeBox', { hasText: 'bigip-a.example.net' }).click({ button: 'right', position: { x: 20, y: 10 } });
+  await A.locator('.drawing-context-menu__item', { hasText: 'Trace from here' }).click();
+  await A.getByTestId('trace-panel').waitFor({ timeout: 10000 });
+  await A.getByTestId('trace-to').fill('10.20.0.10');
+  await settle(A, 1200);
+  const hops = (await A.getByTestId('trace-hop').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  const notes = (await A.getByTestId('trace-pair').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  check('H12. the trace to the floating address starts and ends at lb-pair1, tagged HA pair, naming neither unit as the hop',
+    hops.length >= 2 && hops.every((h) => /lb-pair1/.test(h) && /ha pair/i.test(h)) && !hops.some((h) => /^\d+ bigip-/.test(h)),
+    hops.join(' | '));
+  check('H13. the first step at the pair (only) says Fathom doesn\'t record which unit is active, naming both units',
+    notes.length === 1 && notes.every((n) => /doesn't record which unit is active/.test(n) && n.includes('bigip-a.example.net') && n.includes('bigip-b.example.net')),
+    notes.join(' | '));
+  const heading = (await A.locator('.trace-panel__title').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const pill = (await A.getByText(/^Trace from /).first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  check('H16. a trace started from a unit is headed as from the pair, in the panel and the bar',
+    /^lb-pair1 → 10\.20\.0\.10/.test(heading) && /trace from lb-pair1/i.test(pill) && !/bigip-a/.test(heading + pill), `${heading} · ${pill}`);
+  const markAt = await A.evaluate(() => {
+    const dot = document.querySelector('[data-testid=trace-dot]')?.getBoundingClientRect();
+    const band = document.querySelector('.pair-band')?.getBoundingClientRect();
+    const unit = [...document.querySelectorAll('.free-box')].map((el) => el.getBoundingClientRect())[0];
+    if (!dot || !band || !unit) return null;
+    const cx = dot.left + dot.width / 2;
+    const cy = dot.top + dot.height / 2;
+    return { band: Math.hypot(cx - band.left, cy - band.top), unit: Math.hypot(cx - unit.left, cy - unit.top) };
+  });
+  check('H15. the trace marks the pair on the band\'s corner, not on a unit\'s',
+    markAt !== null && markAt.band < 40 && markAt.unit > 40, JSON.stringify(markAt));
+  check('H18. the trace\'s first step at the pair says it starts from this pair', /from this pair/.test(hops[0] ?? '') && !/from this device/.test(hops.join(' ')), hops[0] ?? '');
+  await A.locator('.change-toast__close').first().click({ timeout: 1000 }).catch(() => {});
+  await settle(A, 400);
+  const toasts = await A.locator('.change-toast').count();
+  check('H19. no change toast is on screen for the trace shots', toasts === 0, `${toasts} toast(s)`);
+  await shot('bigip-ha-trace-light');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await shot('bigip-ha-trace-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.keyboard.press('Escape');
+  await settle(A, 500);
+
+  // #444 P3: each unit renames itself; the other unit and the pair keep their names.
+  await A.locator('.react-flow__node-freeBox', { hasText: 'bigip-b.example.net' }).locator('.free-box__name').dblclick();
+  const input = A.locator('input.inline-name');
+  await input.waitFor({ timeout: 5000 });
+  await input.fill('lb-west-b');
+  await input.press('Enter');
+  await settle(A, 1500);
+  const names = (await A.locator('.free-box__name').allInnerTexts()).map((t) => t.trim()).sort();
+  const bandAfter = (await A.locator('.pair-band').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check('H14. renaming the second unit renames it alone; the first unit and the band keep their names',
+    JSON.stringify(names) === JSON.stringify(['bigip-a.example.net', 'lb-west-b']) && /lb-pair1/i.test(bandAfter), `${names.join(', ')} · ${bandAfter}`);
+  await A.keyboard.press('Escape');
+  await settle(A, 300);
+  await near('bigip-ha-renamed-light');
+
   await settle(A, 2000);
   await A.reload({ waitUntil: 'domcontentloaded' });
   await A.getByTestId('shell-pill').waitFor({ timeout: 30000 });
@@ -215,11 +287,27 @@ async function runProof(ctx, sent) {
   await settle(A, 500);
   const rows = (await A.locator('.inv-table__row').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
   await shot('bigip-ha-inventory-light');
-  const units = rows.filter((r) => /bigip-/.test(r));
-  check('H6. after a reload, the pair lists both units, each by its own name',
-    units.length === 2 && units.some((r) => r.startsWith('bigip-a.example.net')) && units.some((r) => r.startsWith('bigip-b.example.net')), rows.join(' | '));
+  const units = rows.filter((r) => /bigip-|lb-west-b/.test(r));
+  check('H6. after a reload, the pair lists both units, each by its own name (the second as renamed)',
+    units.length === 2 && units.some((r) => r.startsWith('bigip-a.example.net')) && units.some((r) => r.startsWith('lb-west-b')), rows.join(' | '));
   const notPlaced = (await A.locator('.inventory-place button', { hasText: /^Not placed/ }).first().innerText()).replace(/\s+/g, ' ');
   check('H10. both units are still listed under Not placed', /\b2$/.test(notPlaced.trim()), notPlaced);
+
+  // Phone width: what the pair looks like there (the canvas and its trace, where they show).
+  await A.setViewportSize({ width: 390, height: 844 });
+  await settle(A, 800);
+  await A.locator('.phone-tabs__tab', { hasText: 'Canvas' }).click();
+  await A.locator('.react-flow').first().waitFor({ timeout: 20000 });
+  await settle(A, 1000);
+  await A.getByRole('button', { name: 'Fit to view' }).click();
+  await settle(A, 1500);
+  const phoneBand = await A.locator('.pair-band').count();
+  check('H17. at phone width the canvas still draws the pair in its band', phoneBand === 1, `${phoneBand} band(s)`);
+  await shot('bigip-ha-phone-canvas-light');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await shot('bigip-ha-phone-canvas-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.setViewportSize({ width: 1440, height: 900 });
 
   const carried = sent.filter((r) => leaks(r.body.toString('latin1')).length > 0).map((r) => r.url);
   check('H7. no request the page sent carries a credential from either paste', carried.length === 0, carried.join(' | '));

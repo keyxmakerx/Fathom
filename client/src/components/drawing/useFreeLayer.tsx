@@ -11,6 +11,7 @@ import '../../styles/multiPanel.css';
 import { AREA_DEFAULT_H, AREA_DEFAULT_W, AREA_MIN_H, AREA_MIN_W } from '../../document/freeform';
 import type { ClosetView, DrawingActions, Selection } from './contract';
 import { ContextMenu } from './ContextMenu';
+import { PairBandNode, pairBandTitle, type PairBandNodeData } from './PairBandNode';
 import { FreeBoxNode, type FreeBoxNodeData } from './FreeBoxNode';
 import {
   BOX_H,
@@ -31,6 +32,7 @@ import {
   overlaps,
   parseFreeNodeId,
   rectFromPoints,
+  rectGap,
   sidePoint,
   spreadRects,
   type AlignMode,
@@ -46,7 +48,7 @@ import type { GripDrag } from './useGripDrag';
 import { WordMenu } from './WordMenu';
 import { rackDevices } from '../../document/view';
 
-export const FREE_NODE_TYPES = { freeBox: FreeBoxNode, label: LabelNode };
+export const FREE_NODE_TYPES = { freeBox: FreeBoxNode, label: LabelNode, pairBand: PairBandNode };
 export const FREE_EDGE_TYPES = { line: LineEdge };
 
 type Point = { x: number; y: number };
@@ -94,6 +96,15 @@ const idOf = (nodeId: string): string => parseFreeNodeId(nodeId)?.id ?? nodeId;
 /** Nothing to draw, as one value, so a view without free things hands the same list each render. */
 const NO_BOXES: NonNullable<ClosetView['free']> = [];
 const NO_LABELS: NonNullable<ClosetView['labels']> = [];
+const NO_PAIRS: NonNullable<ClosetView['pairs']> = [];
+/** #444: an HA pair's band is drawn when each of its units is within this of another; units
+ * further apart are tied by a dashed line instead, so the band never sweeps over other boxes. */
+const PAIR_NEAR = 192;
+const BAND_PAD = 24;
+const BAND_TOP = 32;
+/** Below the units: room for a unit's "Not placed yet" words, then the floating addresses. */
+const BAND_BOTTOM = 36;
+const BAND_FLOATS = 64;
 
 export interface FreeLayer {
   nodes: RFNode[];
@@ -159,6 +170,7 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
   const boxes = view.free ?? NO_BOXES;
   const labels = view.labels ?? NO_LABELS;
   const lines = view.lines ?? [];
+  const pairs = view.pairs ?? NO_PAIRS;
   const boxById = useMemo(() => new Map(boxes.map((b) => [b.id, b])), [boxes]);
   const labelById = useMemo(() => new Map(labels.map((l) => [l.id, l])), [labels]);
 
@@ -393,10 +405,49 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
 
   // ---- the nodes and the lines ---------------------------------------------
 
+  // #444: each HA pair whose units sit together gets one band round them; the others a tie.
+  const bands = useMemo(() => {
+    const out: { id: string; rect: Rect; title: string; data: PairBandNodeData }[] = [];
+    const apart: string[][] = [];
+    for (const p of pairs) {
+      const rects = p.unitIds.map((u) => rectOf(freeNodeId(u)));
+      const near = rects.every((r, i) => rects.some((o, j) => j !== i && rectGap(r, o) <= PAIR_NEAR));
+      if (!near) {
+        apart.push(p.unitIds);
+        continue;
+      }
+      const x = Math.min(...rects.map((r) => r.x)) - BAND_PAD;
+      const y = Math.min(...rects.map((r) => r.y)) - BAND_TOP;
+      const w = Math.max(...rects.map((r) => r.x + r.w)) + BAND_PAD - x;
+      const h = Math.max(...rects.map((r) => r.y + r.h)) + (p.floats.length > 0 ? BAND_FLOATS : BAND_BOTTOM) - y;
+      const data: PairBandNodeData = { name: p.name, groups: p.groups, floats: p.floats, unit: p.unitIds[0]!, w, h };
+      out.push({ id: `pairband:${p.deviceId}`, rect: { x, y, w, h }, title: pairBandTitle(data), data });
+    }
+    return { out, apart };
+  }, [pairs, rectOf]);
+  const inBand = useMemo(() => new Set(pairs.filter((p) => !bands.apart.includes(p.unitIds)).flatMap((p) => p.unitIds)), [pairs, bands]);
+
   const squares = canDraw && selectedIds.length === 1 && selectedIds[0]!.startsWith('free:') && freeDrag === null;
 
   const nodes = useMemo<RFNode[]>(() => {
     const out: RFNode[] = [];
+    // Behind everything, even an area: a band is drawn round its units, never over a box.
+    for (const b of bands.out) {
+      out.push({
+        id: b.id,
+        type: 'pairBand',
+        position: { x: b.rect.x, y: b.rect.y },
+        data: b.data,
+        ariaLabel: b.title,
+        selectable: false,
+        draggable: false,
+        focusable: false,
+        zIndex: -1,
+        width: b.rect.w,
+        height: b.rect.h,
+        measured: { width: b.rect.w, height: b.rect.h },
+      } satisfies RFNode);
+    }
     // React Flow hides a node it has no size for, and this layer rebuilds its nodes on every change
     // without being told the sizes back, so each rebuild would hide every box for a frame (and drop
     // the focus of a note being typed into). Hand back the size React Flow already measured.
@@ -470,26 +521,31 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
       } satisfies RFNode);
     }
     return out;
-  }, [labels, boxes, editing, canDraw, selSet, posOf, sizeOf, squares, squareEnd, squareMove, actions, rf]);
+  }, [bands, labels, boxes, editing, canDraw, selSet, posOf, sizeOf, squares, squareEnd, squareMove, actions, rf]);
 
   const edges = useMemo<RFEdge[]>(
     () => {
       const nameOf = (id: string) => boxById.get(id)?.hostname ?? '';
       // #444: a unit not placed yet is tied to its pair's unit by a dashed line that is not a line
       // of the design: nothing selects it, and it goes once the unit is placed.
-      const ties = boxes.flatMap((b) => {
-        if (!b.pairOf || !boxById.has(b.pairOf.id)) return [];
-        const sides = lineSides(rectOf(freeNodeId(b.pairOf.id)), rectOf(freeNodeId(b.id)));
+      // A pair drawn apart (no band round it) is tied unit to unit instead.
+      const tied: [string, string][] = boxes.flatMap((b) => (b.pairOf && boxById.has(b.pairOf.id) && !inBand.has(b.id) ? [[b.pairOf.id, b.id] as [string, string]] : []));
+      for (const units of bands.apart) for (let i = 1; i < units.length; i += 1) tied.push([units[i - 1]!, units[i]!]);
+      const seenTie = new Set<string>();
+      const ties = tied.flatMap(([a, b]) => {
+        if (seenTie.has(b)) return [];
+        seenTie.add(b);
+        const sides = lineSides(rectOf(freeNodeId(a)), rectOf(freeNodeId(b)));
         return [
           {
-            id: `pair:${b.id}`,
+            id: `pair:${b}`,
             type: 'line',
-            source: freeNodeId(b.pairOf.id),
+            source: freeNodeId(a),
             sourceHandle: sides.a,
-            target: freeNodeId(b.id),
+            target: freeNodeId(b),
             targetHandle: sides.b,
             className: 'free-line--pair',
-            ariaLabel: `HA pair: ${nameOf(b.pairOf.id) || 'unnamed'} and ${b.hostname || 'unnamed'}`,
+            ariaLabel: `HA pair: ${nameOf(a) || 'unnamed'} and ${nameOf(b) || 'unnamed'}`,
             selectable: false,
             focusable: false,
             zIndex: 1,
@@ -525,7 +581,7 @@ export function useFreeLayer({ view, canDraw, rf, containerRef, selected, onSele
         } satisfies RFEdge;
       })];
     },
-    [boxes, lines, boxById, rectOf, selected, onSelect],
+    [boxes, lines, boxById, rectOf, selected, onSelect, bands, inBand],
   );
 
   const fitIds = useMemo(() => [...boxes.map((b) => ({ id: freeNodeId(b.id) })), ...labels.map((l) => ({ id: labelNodeId(l.id) }))], [boxes, labels]);

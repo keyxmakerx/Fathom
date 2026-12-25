@@ -5,10 +5,10 @@
 use fathom_ir::bag::FieldBag;
 use fathom_ir::generated::ir_types::{DeviceField, EdgeKind, NodeKind};
 use fathom_wasm::protocol::{
-    decode_reply, ReplyView, ERR_WELD_REFUSED, FACE_JOIN, PASTE_PLATFORMS,
+    decode_reply, ReplyView, ERR_WELD_REFUSED, FACE_JOIN, FACE_TR_HOP, PASTE_PLATFORMS,
 };
 use fathom_wasm::shell::Shell;
-use fathom_wasm::{OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_PASTE_INTO};
+use fathom_wasm::{OP_EQUIP_ADD, OP_EXPORT_PLAIN, OP_PASTE_INTO, OP_TRACE};
 
 #[allow(dead_code)]
 mod common;
@@ -310,4 +310,66 @@ fn a_look_alike_group_name_joins_no_pair() {
         "cm device-group lb-pair1 {",
     );
     assert!(!join_of(&shell.handle(OP_PASTE_INTO, &into_frame(&device, &b))).is_empty());
+}
+
+/// #444 P3, option A: a trace at the pair names the pair (its device group, without the
+/// partition) and its units, never one unit, because which one is active is not recorded. One
+/// unit pasted is no pair yet, and its hop keeps the device's name.
+#[test]
+fn a_trace_at_the_pair_names_the_pair_and_both_units() {
+    let mut shell = common::all_booted_shell();
+    let device = place(&mut shell);
+    shell.handle(
+        OP_PASTE_INTO,
+        &into_frame(
+            &device,
+            &unit("bigip-a.example.net", "10.20.0.11", "80", "Mq7vR2pX9kLw"),
+        ),
+    );
+    let start = |shell: &mut Shell| {
+        rows(&shell.handle(OP_TRACE, format!("{device}\n10.20.0.21\n6 80").as_bytes()))
+            .into_iter()
+            .find(|r| r.role == FACE_TR_HOP)
+            .expect("a first hop")
+    };
+    let one = start(&mut shell);
+    assert_eq!(one.strings[1], "start");
+    assert_eq!(one.strings[2], "bigip-a.example.net", "one unit is no pair");
+    assert_eq!(one.strings[7].split('\n').nth(2).unwrap_or(""), "");
+    assert_eq!(one.strings[3], "from this device", "one unit is a device");
+
+    shell.handle(
+        OP_PASTE_INTO,
+        &into_frame(
+            &device,
+            &unit("bigip-b.example.net", "10.20.0.12", "80", "Zt4nB8qY1cHs"),
+        ),
+    );
+    let pair = start(&mut shell);
+    assert_eq!(pair.strings[2], "lb-pair1", "the pair, by its group");
+    assert_eq!(
+        pair.strings[3], "from this pair",
+        "its words name the pair too"
+    );
+    let mut units: Vec<&str> = pair.strings[7]
+        .split('\n')
+        .nth(2)
+        .unwrap_or("")
+        .split('\t')
+        .collect();
+    units.sort_unstable();
+    assert_eq!(units, ["bigip-a.example.net", "bigip-b.example.net"]);
+
+    // The floating address has one holder, the pair, so a walk to it ends there.
+    let to_float: Vec<_> =
+        rows(&shell.handle(OP_TRACE, format!("{device}\n10.20.0.10\n").as_bytes()))
+            .into_iter()
+            .filter(|r| r.role == FACE_TR_HOP)
+            .collect();
+    let end = to_float.last().expect("hops");
+    assert_eq!(
+        (end.strings[1].as_str(), end.strings[2].as_str()),
+        ("end", "lb-pair1"),
+        "{to_float:#?}"
+    );
 }
