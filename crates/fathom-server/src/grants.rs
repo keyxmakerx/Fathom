@@ -1864,6 +1864,7 @@ pub async fn second_grant(
     let (ring, ctx, tenant_key) = (auth.ring, auth.ctx, auth.tenant_key);
     let organisation = auth.organisation();
     let seconder = auth.actor();
+    lock_authority_head(tx, &organisation).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
@@ -1964,6 +1965,7 @@ pub async fn set_suspension(
     let ring = auth.ring;
     let organisation = auth.organisation();
     let actor = auth.actor();
+    lock_authority_head(tx, &organisation).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
@@ -2180,6 +2182,7 @@ pub async fn suspend_grant_by_operator(
     let organisation = organisation.to_string();
     repo::enter_operator_tenant_scope(tx, &organisation).await?;
 
+    lock_authority_head(tx, &organisation).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
@@ -2221,6 +2224,7 @@ pub async fn revoke_grant(
     let (ring, ctx, tenant_key) = (auth.ring, auth.ctx, auth.tenant_key);
     let organisation = auth.organisation();
     let actor = auth.actor();
+    lock_authority_head(tx, &organisation).await?;
     let grant = read_grant(tx, grant_id)
         .await?
         .ok_or(AuthorityError::NotAuthorised)?;
@@ -2897,6 +2901,20 @@ pub(crate) async fn is_sole_steward_appointment(
     let state = read_authority_state(tx, organisation).await?;
     let covering = covering_scopes(tx, organisation, scope).await?;
     Ok(server_choices(&state, capability, &covering, now)?.sole_steward_appointment)
+}
+
+/// Take the authority head's row lock, held to commit.
+///
+/// Every act that changes authority takes it **before** it reads the state it decides on.
+/// Under READ COMMITTED each statement sees what is committed when it starts, so without the
+/// lock another act can commit between the check and the write. Taking it first also gives
+/// every act one order: the head, then the organisation's chain.
+pub(crate) async fn lock_authority_head(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<(), AuthorityError> {
+    next_epoch(tx, organisation).await?;
+    Ok(())
 }
 
 /// The authority head's epoch today (0 when the organisation has none).

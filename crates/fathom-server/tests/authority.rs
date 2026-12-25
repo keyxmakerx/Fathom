@@ -3850,3 +3850,98 @@ async fn insert_seconding_directly(
     .await
     .expect("the application role can write this table -- the fence is at use");
 }
+
+/// A steward whose own grant is being revoked cannot second, suspend or revoke in the gap before
+/// that revocation commits: each act waits for the head, then finds the authority gone.
+#[tokio::test]
+async fn a_steward_being_revoked_cannot_slip_in_one_last_act() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(98);
+    let watcher = support::superuser_client_on_test_database().await;
+
+    for act in ["second", "suspend", "revoke"] {
+        let (estate, _subject, _subject_key, pending) =
+            a_pending_steward_grant(&pool, &ring, 98).await;
+        let leaving = &estate.stewards[1];
+        let organisation = estate.organisation.to_string();
+        let at = now_unix();
+
+        // The act, signed while its signer is still a steward.
+        let mut client = pool.get().await.expect("connection");
+        let (tx, ctx, tenant_key) =
+            acting(&mut client, &ring, estate.organisation, leaving.account).await;
+        let watch = EpochWatch::new();
+        let auth = Authority {
+            ring: &ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &watch,
+        };
+        let pending_bytes = grant_bytes_for(&tx, &ring, &pending).await;
+        let granter_fpr = authority::key_fingerprint(&estate.stewards[0].key.public_key());
+        let signature = leaving.key.sign(&match act {
+            "second" => authority::second_bytes(&pending_bytes, &granter_fpr),
+            "suspend" => authority::suspend_bytes(&organisation, &pending, &pending_bytes, at),
+            _ => authority::revoke_bytes(&organisation, &pending, &pending_bytes, at),
+        });
+        let pid = support::backend_pid(&tx).await;
+
+        // Their own grant, revoked at once (it is their own) and not yet committed.
+        let mut other_client = pool.get().await.expect("connection");
+        let (other_tx, other_ctx, other_key) = acting(
+            &mut other_client,
+            &ring,
+            estate.organisation,
+            leaving.account,
+        )
+        .await;
+        let own: String = other_tx
+            .query_one(
+                "SELECT id FROM scope_grants WHERE organisation_id = $1 AND subject_id = $2",
+                &[&organisation, &leaving.account.to_string()],
+            )
+            .await
+            .expect("their grant")
+            .get(0);
+        let own_bytes = grant_bytes_for(&other_tx, &ring, &own).await;
+        let own_signature = leaving.key.sign(&authority::revoke_bytes(
+            &organisation,
+            &own,
+            &own_bytes,
+            at,
+        ));
+        let other_watch = EpochWatch::new();
+        let other_auth = Authority {
+            ring: &ring,
+            ctx: &other_ctx,
+            tenant_key: &other_key,
+            watch: &other_watch,
+        };
+        grants::revoke_grant(&other_tx, &other_auth, &own, &own_signature, at)
+            .await
+            .expect("their own grant is revoked");
+
+        let (answer, ()) = tokio::join!(
+            async {
+                match act {
+                    "second" => grants::second_grant(&tx, &auth, &pending, &signature).await,
+                    "suspend" => {
+                        grants::set_suspension(&tx, &auth, &pending, true, &signature, at).await
+                    }
+                    _ => grants::revoke_grant(&tx, &auth, &pending, &signature, at)
+                        .await
+                        .map(|_| ()),
+                }
+            },
+            async {
+                support::waits_on_a_lock(&watcher, pid).await;
+                other_tx.commit().await.expect("the revocation commits");
+            }
+        );
+        assert!(
+            matches!(answer, Err(AuthorityError::NotAuthorised)),
+            "{act}: {answer:?}"
+        );
+        tx.rollback().await.expect("rollback");
+    }
+}
