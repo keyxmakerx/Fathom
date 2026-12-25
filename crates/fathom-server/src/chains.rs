@@ -892,6 +892,18 @@ fn available_keys(
 // The one site entry this order writes
 // ---------------------------------------------------------------------------
 
+/// Take an organisation chain's lock without appending anything.
+///
+/// For a transaction that files on both chains but writes the site entry first. **The order is
+/// always the authority head, then the organisation's chain, then the site chain.** Most such
+/// transactions append in that order; one that cannot takes this lock before its site entry.
+pub(crate) async fn lock_org(
+    tx: &Transaction<'_>,
+    organisation: &str,
+) -> Result<(), ChainStoreError> {
+    lock(tx, ChainRef::Org { organisation }).await
+}
+
 /// Record that this deployment started (§7.2).
 ///
 /// §7.2 lists thirty-odd site entry types. This is the one this order emits;

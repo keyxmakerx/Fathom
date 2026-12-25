@@ -1147,8 +1147,9 @@ async fn an_act_signed_before_the_authority_moved_is_refused_even_when_both_comm
                 .await
                 .expect("the other act is written");
 
+            let holder = support::backend_pid(&other_tx).await;
             let (answer, ()) = tokio::join!(async { $commit.await.map(|_| ()) }, async {
-                support::waits_on_a_lock(&watcher, pid).await;
+                support::waits_on_a_lock(&watcher, pid, holder).await;
                 other_tx.commit().await.expect("the other act commits");
             });
             assert!(

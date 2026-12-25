@@ -3921,6 +3921,7 @@ async fn a_steward_being_revoked_cannot_slip_in_one_last_act() {
             .await
             .expect("their own grant is revoked");
 
+        let holder = support::backend_pid(&other_tx).await;
         let (answer, ()) = tokio::join!(
             async {
                 match act {
@@ -3934,7 +3935,7 @@ async fn a_steward_being_revoked_cannot_slip_in_one_last_act() {
                 }
             },
             async {
-                support::waits_on_a_lock(&watcher, pid).await;
+                support::waits_on_a_lock(&watcher, pid, holder).await;
                 other_tx.commit().await.expect("the revocation commits");
             }
         );
