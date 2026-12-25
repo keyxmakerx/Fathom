@@ -14,23 +14,10 @@
 //! Lock order (decision 7.3): Unsorted entries by id, the purchase list, purchases by id, and the
 //! organisation's chain last.
 //!
-//! # Where placing (part 3, ADR-0111 7) plugs in
-//!
-//! The columns are in `0321`: `purchase_units.home_node`, `offer_entry_id`, `claim_node`,
-//! `claim_by`, `claim_until`, the table `purchase_node_ids`, and
-//! `unsorted_entries.purchase_unit`. Nothing sets them yet. What already reads them:
-//! [`correct_units`] refuses a slip with a home, an offer or a running claim; [`void_slip`] and a
-//! purchase's void refuse a home ([`refuse_held`]) and end offers and claims ([`release`]).
-//!
-//! What part 3 adds:
-//! - a claim and an offer, each under the purchase's lock, refusing a unit that has a home, has
-//!   `removed_at`, or whose slip or purchase is voided;
-//! - the write check of 7.3, called from every path in `crate::designs` that writes an existing
-//!   design, in that write's transaction and under its design lock;
-//! - `unsorted_entries.purchase_unit`, set where an offer inserts the entry, and left out of the
-//!   older sorting route in `crate::unsorted`;
-//! - putting a unit back, which clears `home_node`;
-//! - the unit's state (waiting, offered, placed) in what [`read`] answers.
+//! Claims, offers, homes and putting back are [`crate::purchase_units`]; the check a design write
+//! runs is [`crate::purchase_placing`]. Here, [`correct_units`] refuses a slip with a home, an
+//! offer or a running claim, and a void of a slip or purchase refuses a home ([`refuse_held`])
+//! and ends offers and claims ([`release`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,10 +27,12 @@ use fathom_canon::Json;
 use crate::chain::EntryType;
 use crate::crypto;
 use crate::grants::{Authority, AuthorityError};
+use crate::heads::HeadStore;
 use crate::ids;
 use crate::org_sealed;
 use crate::purchase_access::{self, Access, Need};
 use crate::purchase_grants::Level;
+use crate::purchase_units::{self, Placement};
 use crate::purchases::{
     self, actor, answer, corrupt, not_there, object, str_of, tenant, text, typed, Answer, LineText,
     Opener, PurchaseError, PurchaseView, State, MAX_LINES, MAX_QUANTITY, VOIDED,
@@ -75,10 +64,13 @@ const MOVED: &str = "something changed while this was being done; try again";
 // What is asked
 // ---------------------------------------------------------------------------
 
-/// A unit that arrived, against a line the purchase has.
+/// A unit that arrived, against a line the purchase has, or one the slip adds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewUnit {
+    /// Empty when `new_line` says which.
     pub line: String,
+    /// The place in [`Receive::new_lines`] of the line it is on.
+    pub new_line: Option<usize>,
     /// May be empty.
     pub serial: String,
 }
@@ -99,6 +91,9 @@ pub struct Receive {
     pub number: String,
     pub units: Vec<NewUnit>,
     pub backorders: Vec<Backorder>,
+    /// Items the order did not have: a line each, with no ordered quantity and no price, made
+    /// by recording this slip. Each has a unit or a back-order count.
+    pub new_lines: Vec<StartLine>,
     /// The slips the person was shown when asked "Is it one of these?" (8.3).
     pub shown: Vec<String>,
     /// Why this is recorded although the number is already there; Edit only (8.2).
@@ -160,6 +155,10 @@ pub struct SlipSummary {
     pub number: String,
     /// How many units are on it.
     pub units: i64,
+    /// How many of them have a home, and how many are offered to Unsorted. From the units
+    /// alone: no design is opened for a list (7.1).
+    pub placed: i64,
+    pub offered: i64,
     pub backorders: Vec<Backorder>,
     /// Why it was recorded over another of the same number; usually empty.
     pub reason: String,
@@ -188,6 +187,8 @@ impl SlipSummary {
             ("createdBy", text(&self.created_by)),
             ("id", text(&self.id)),
             ("number", text(&self.number)),
+            ("offered", Json::Int(self.offered)),
+            ("placed", Json::Int(self.placed)),
             ("reason", text(&self.reason)),
             ("units", Json::Int(self.units)),
             ("updatedAt", Json::Int(self.updated_at)),
@@ -210,6 +211,8 @@ pub struct Unit {
     pub id: String,
     pub line: String,
     pub serial: String,
+    /// Where it is, as this reader is told it.
+    pub place: Placement,
 }
 
 /// One slip with its units.
@@ -230,11 +233,12 @@ impl SlipDetail {
                 self.units
                     .iter()
                     .map(|u| {
-                        object(vec![
-                            ("id", text(&u.id)),
-                            ("line", text(&u.line)),
-                            ("serial", text(&u.serial)),
-                        ])
+                        let mut m = BTreeMap::new();
+                        u.place.fields(&mut m);
+                        m.insert("id".to_string(), text(&u.id));
+                        m.insert("line".to_string(), text(&u.line));
+                        m.insert("serial".to_string(), text(&u.serial));
+                        Json::Obj(m)
                     })
                     .collect(),
             ),
@@ -457,6 +461,38 @@ impl SlipBody {
     }
 }
 
+/// A slip's lines cleaned: the words, and what was printed as back-ordered.
+fn slip_lines(raw: &[StartLine]) -> Result<Vec<(LineText, Option<i64>)>, PurchaseError> {
+    raw.iter()
+        .map(|l| {
+            let words = LineText {
+                part: l.part.clone(),
+                model: l.model.clone(),
+                description: l.description.clone(),
+                note: l.note.clone(),
+                quantity: 0,
+                use_at: String::new(),
+            };
+            Ok((words.cleaned_words()?, l.backorder.map(count).transpose()?))
+        })
+        .collect()
+}
+
+/// The lines as a receive's digest covers them.
+fn slip_lines_json(lines: &[(LineText, Option<i64>)]) -> Json {
+    Json::Arr(
+        lines
+            .iter()
+            .map(|(words, backorder)| {
+                object(vec![
+                    ("backorder", backorder.map_or(Json::Null, Json::Int)),
+                    ("words", words.body()),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn number_hash(auth: &Authority<'_>, number: &str) -> Option<Vec<u8>> {
     purchases::fact_hash(auth, b"slip-number", number)
 }
@@ -531,11 +567,13 @@ impl SlipRow {
         )
     }
 
-    fn summary(&self, body: SlipBody, units: i64) -> SlipSummary {
+    fn summary(&self, body: SlipBody, units: i64, placed: i64, offered: i64) -> SlipSummary {
         SlipSummary {
             id: self.id.clone(),
             number: body.number,
             units,
+            placed,
+            offered,
             backorders: body.backorders,
             reason: body.reason,
             created_by: self.created_by.clone(),
@@ -607,13 +645,25 @@ pub(crate) async fn summaries(
         )
         .await?;
     let counts = unit_counts(tx, &tenant, purchase).await?;
+    let held: BTreeMap<String, (i64, i64)> = tx
+        .query(
+            "SELECT slip_id, count(home_node), count(offer_entry_id) FROM purchase_units \
+              WHERE organisation_id = $1 AND purchase_id = $2 AND removed_at IS NULL \
+              GROUP BY slip_id",
+            &[&tenant, &purchase],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), (r.get(1), r.get(2))))
+        .collect();
     let mut opener = Opener::new(auth);
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let row = SlipRow::read(r);
         let body = row.body(tx, &tenant, &mut opener).await?;
         let units = counts.get(&row.id).map_or(0, |lines| lines.values().sum());
-        out.push(row.summary(body, units));
+        let (placed, offered) = held.get(&row.id).copied().unwrap_or_default();
+        out.push(row.summary(body, units, placed, offered));
     }
     Ok(out)
 }
@@ -648,10 +698,12 @@ pub(crate) async fn tally(
     Ok(out)
 }
 
-/// One slip with its units. Any level.
+/// One slip with its units, and where each is. Any level. `heads` serves a design already in
+/// memory.
 pub async fn read(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
     purchase: &str,
     slip: &str,
 ) -> Result<Answer<SlipDetail>, PurchaseError> {
@@ -662,30 +714,40 @@ pub async fn read(
     let body = row.body(tx, &tenant, &mut opener).await?;
     let rows = tx
         .query(
-            "SELECT id, line_id, revision, created_by, key_epoch, nonce, ciphertext \
-               FROM purchase_units \
-              WHERE organisation_id = $1 AND purchase_id = $2 AND slip_id = $3 \
-                AND removed_at IS NULL \
-              ORDER BY position, id",
+            &format!(
+                "SELECT {UNIT_COLUMNS} FROM purchase_units \
+                  WHERE organisation_id = $1 AND purchase_id = $2 AND slip_id = $3 \
+                    AND removed_at IS NULL \
+                  ORDER BY position, id"
+            ),
             &[&tenant, &purchase, &slip],
         )
         .await?;
+    let ids: Vec<String> = rows.iter().map(|u| u.get(0)).collect();
+    let mut places = purchase_units::placements(tx, auth, &access, heads, &ids).await?;
     let mut units = Vec::with_capacity(rows.len());
     for u in &rows {
-        let (id, line): (String, String) = (u.get(0), u.get(1));
-        let (revision, epoch): (i64, i32) = (u.get(2), u.get(4));
-        let by: String = u.get(3);
-        let nonce: Vec<u8> = u.get(5);
-        let ciphertext: Vec<u8> = u.get(6);
-        let aad = unit_aad(&tenant, purchase, slip, &id, &line, revision, &by, epoch);
-        let mut sealed = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
+        let (id, _, line, serial) = open_unit(tx, &tenant, &mut opener, u).await?;
+        let place = places.remove(&id).unwrap_or_default();
         units.push(Unit {
-            serial: str_of(&mut sealed, "serial")?,
+            serial,
             id,
             line,
+            place,
         });
     }
-    let summary = row.summary(body, units.len() as i64);
+    let held = |f: fn(&Unit) -> bool| units.iter().filter(|u| f(u)).count() as i64;
+    let summary = row.summary(
+        body,
+        units.len() as i64,
+        held(|u| {
+            matches!(
+                u.place.state,
+                purchase_units::Where::Placed | purchase_units::Where::Gone
+            )
+        }),
+        held(|u| u.place.state == purchase_units::Where::Unsorted),
+    );
     Ok(answer(
         &access,
         SlipDetail {
@@ -694,6 +756,82 @@ pub async fn read(
             units,
         },
     ))
+}
+
+const UNIT_COLUMNS: &str =
+    "id, purchase_id, slip_id, line_id, revision, created_by, key_epoch, nonce, ciphertext";
+
+/// A row of [`UNIT_COLUMNS`] opened: its id, purchase, line and serial.
+async fn open_unit(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    opener: &mut Opener<'_>,
+    u: &tokio_postgres::Row,
+) -> Result<(String, String, String, String), PurchaseError> {
+    let (id, purchase, slip, line): (String, String, String, String) =
+        (u.get(0), u.get(1), u.get(2), u.get(3));
+    let (revision, epoch): (i64, i32) = (u.get(4), u.get(6));
+    let by: String = u.get(5);
+    let nonce: Vec<u8> = u.get(7);
+    let ciphertext: Vec<u8> = u.get(8);
+    let aad = unit_aad(tenant, &purchase, &slip, &id, &line, revision, &by, epoch);
+    let mut sealed = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
+    Ok((id, purchase, line, str_of(&mut sealed, "serial")?))
+}
+
+/// What an offer puts in Unsorted for each of `units`, in order: part, model and serial.
+pub(crate) async fn offer_words(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    units: &[String],
+) -> Result<Vec<unsorted::Offered>, PurchaseError> {
+    let tenant = tenant(auth);
+    let mut opener = Opener::new(auth);
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT {UNIT_COLUMNS} FROM purchase_units \
+                      WHERE organisation_id = $1 AND id = $2"
+                ),
+                &[&tenant, unit],
+            )
+            .await?
+            .ok_or_else(not_there)?;
+        let (unit, purchase, line, serial) = open_unit(tx, &tenant, &mut opener, &row).await?;
+        let words = purchases::line_words(tx, auth, &purchase, &line, &mut opener).await?;
+        out.push(unsorted::Offered {
+            unit,
+            part: words.part,
+            model: words.model,
+            serial,
+        });
+    }
+    Ok(out)
+}
+
+/// A slip's number, who recorded it and when.
+pub(crate) struct Label {
+    pub(crate) number: String,
+    pub(crate) by: String,
+    pub(crate) at: i64,
+}
+
+pub(crate) async fn label(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    purchase: &str,
+    slip: &str,
+) -> Result<Label, PurchaseError> {
+    let tenant = tenant(auth);
+    let row = slip_row(tx, &tenant, purchase, slip, false).await?;
+    let body = row.body(tx, &tenant, &mut Opener::new(auth)).await?;
+    Ok(Label {
+        number: body.number,
+        by: row.created_by,
+        at: row.created_at,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -880,13 +1018,44 @@ pub(crate) async fn refuse_renamed(
 }
 
 /// Before `purchase` is joined to a supplier whose name hashes to `new`. Under the list lock.
+/// With a `reason` the join goes ahead, and each of its slips that clashes keeps it (8.2, 8.4).
 pub(crate) async fn refuse_joined(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     purchase: &str,
     new: &[u8],
+    reason: &str,
 ) -> Result<(), PurchaseError> {
-    refuse_moved(tx, auth, "mp.id = $2", "p.id <> $2", purchase, new).await
+    let found = refuse_moved(tx, auth, "mp.id = $2", "p.id <> $2", purchase, new).await;
+    match found {
+        Err(PurchaseError::SlipRecorded(_)) if !reason.is_empty() => {}
+        other => return other,
+    }
+    let tenant = tenant(auth);
+    let mine: Vec<String> = tx
+        .query(
+            &format!(
+                "SELECT m.id FROM purchase_slips m \
+                  WHERE m.organisation_id = $1 AND m.purchase_id = $2 AND m.voided_at IS NULL \
+                    AND m.number_hash IN ( \
+                        SELECT sl.number_hash {LIVE} AND p.id <> $2 \
+                           AND coalesce(s.name_hash, p.typed_name_hash) = $3 \
+                           AND sl.number_hash IS NOT NULL)"
+            ),
+            &[&tenant, &purchase, &new],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let mut opener = Opener::new(auth);
+    for slip in mine {
+        let row = slip_row(tx, &tenant, purchase, &slip, true).await?;
+        let mut body = row.body(tx, &tenant, &mut opener).await?;
+        body.reason = reason.to_string();
+        rewrite_slip(tx, auth, &row, &body, &row.number_hash, false).await?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1069,42 +1238,62 @@ pub async fn record(
     if r.units.len() > MAX_UNITS {
         return Err(too_many_units());
     }
+    if r.new_lines.len() as i64 > MAX_LINES {
+        return Err(PurchaseError::Full("a purchase takes up to 500 lines"));
+    }
+    let new_lines = slip_lines(&r.new_lines)?;
+    // Each unit is on a line the purchase has, or on one of the new ones.
     let units = r
         .units
         .iter()
-        .enumerate()
-        .map(|(i, u)| {
-            Ok(Fresh {
-                position: i as i32,
-                line: line_id(&u.line)?,
-                serial: serial(&u.serial)?,
-            })
+        .map(|u| {
+            let on = match u.new_line {
+                Some(i) if i < new_lines.len() && u.line.is_empty() => Err(i),
+                Some(_) => return Err(PurchaseError::Invalid("unit's line")),
+                None => Ok(line_id(&u.line)?),
+            };
+            Ok((on, serial(&u.serial)?))
         })
         .collect::<Result<Vec<_>, PurchaseError>>()?;
     let backorders = backorders(&r.backorders)?;
-    if units.is_empty() && backorders.is_empty() {
+    let lines_back = new_lines.iter().any(|(_, backorder)| backorder.is_some());
+    if units.is_empty() && backorders.is_empty() && !lines_back {
         return Err(PurchaseError::Invalid(
             "slip (it needs a unit or a back-order count)",
         ));
     }
-    let digest = receive_digest(
-        auth,
-        vec![
-            ("purchase", text(purchase)),
-            ("number", text(&number)),
-            ("reason", text(&reason)),
-            ("backorders", backorders_json(&backorders)),
-            (
-                "units",
-                Json::Arr(
-                    units
-                        .iter()
-                        .map(|u| object(vec![("line", text(&u.line)), ("serial", text(&u.serial))]))
-                        .collect(),
-                ),
+    for (i, (_, backorder)) in new_lines.iter().enumerate() {
+        if backorder.is_none() && !units.iter().any(|(on, _)| *on == Err(i)) {
+            return Err(PurchaseError::Invalid(
+                "new line (it needs a unit or a back-order count)",
+            ));
+        }
+    }
+    let mut sent = vec![
+        ("purchase", text(purchase)),
+        ("number", text(&number)),
+        ("reason", text(&reason)),
+        ("backorders", backorders_json(&backorders)),
+        (
+            "units",
+            Json::Arr(
+                units
+                    .iter()
+                    .map(|(on, serial)| {
+                        let line = match on {
+                            Ok(line) => ("line", text(line)),
+                            Err(i) => ("newLine", Json::Int(*i as i64)),
+                        };
+                        object(vec![line, ("serial", text(serial))])
+                    })
+                    .collect(),
             ),
-        ],
-    );
+        ),
+    ];
+    if !new_lines.is_empty() {
+        sent.push(("newLines", slip_lines_json(&new_lines)));
+    }
+    let digest = receive_digest(auth, sent);
 
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
     if let Some((on, slip)) = retried(tx, &tenant, &receive, &digest).await? {
@@ -1119,12 +1308,16 @@ pub async fn record(
     let lines = lines_of(tx, &tenant, purchase).await?;
     let named = units
         .iter()
-        .map(|u| &u.line)
+        .filter_map(|(on, _)| on.as_ref().ok())
         .chain(backorders.iter().map(|b| &b.line));
     for line in named {
         if !lines.contains(line) {
             return Err(not_there());
         }
+    }
+    // Counted under the purchase lock (decision 1.7).
+    if (lines.len() + new_lines.len()) as i64 > MAX_LINES {
+        return Err(PurchaseError::Full("a purchase takes up to 500 lines"));
     }
     let number_hash = number_hash(auth, &number);
     let name = row.name_hash(tx, &tenant).await?;
@@ -1146,6 +1339,31 @@ pub async fn record(
     if held >= MAX_SLIPS {
         return Err(PurchaseError::Full("a purchase takes up to 200 slips"));
     }
+    let words: Vec<LineText> = new_lines.iter().map(|(w, _)| w.clone()).collect();
+    let new_ids = purchases::insert_lines(tx, auth, purchase, &words).await?;
+    let backorders = backorders
+        .into_iter()
+        .chain(
+            new_lines
+                .iter()
+                .zip(&new_ids)
+                .filter_map(|((_, backorder), line)| {
+                    backorder.map(|count| Backorder {
+                        line: line.clone(),
+                        count,
+                    })
+                }),
+        )
+        .collect();
+    let units: Vec<Fresh> = units
+        .into_iter()
+        .enumerate()
+        .map(|(i, (on, serial))| Fresh {
+            position: i as i32,
+            line: on.unwrap_or_else(|new| new_ids[new].clone()),
+            serial,
+        })
+        .collect();
     let body = SlipBody {
         number,
         reason: if overridden { reason } else { String::new() },
@@ -1187,18 +1405,7 @@ pub async fn start_from_slip(
     if s.units.len() > MAX_UNITS {
         return Err(too_many_units());
     }
-    let mut lines = Vec::with_capacity(s.lines.len());
-    for l in &s.lines {
-        let words = LineText {
-            part: l.part.clone(),
-            model: l.model.clone(),
-            description: l.description.clone(),
-            note: l.note.clone(),
-            quantity: 0,
-            use_at: String::new(),
-        };
-        lines.push((words.cleaned_words()?, l.backorder.map(count).transpose()?));
-    }
+    let lines = slip_lines(&s.lines)?;
     let units = s
         .units
         .iter()
@@ -1215,20 +1422,7 @@ pub async fn start_from_slip(
             ("supplier", text(&supplier)),
             ("number", text(&number)),
             ("reason", text(&reason)),
-            (
-                "lines",
-                Json::Arr(
-                    lines
-                        .iter()
-                        .map(|(words, backorder)| {
-                            object(vec![
-                                ("backorder", backorder.map_or(Json::Null, Json::Int)),
-                                ("words", words.body()),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
+            ("lines", slip_lines_json(&lines)),
             (
                 "units",
                 Json::Arr(
@@ -1253,12 +1447,16 @@ pub async fn start_from_slip(
     let number_hash = number_hash(auth, &number);
     let name = purchases::supplier_hash(auth, &supplier);
     let overridden = refuse_duplicates(tx, auth, &number_hash, &name, &reason, &shown).await?;
-    // Waiting: no supplier joined yet, and neither closed nor voided. Under the list lock.
+    // Waiting: no supplier joined yet, neither closed nor voided, and with a slip that is not
+    // voided. Under the list lock.
     let waiting = tx
         .query_one(
-            "SELECT count(*), count(*) FILTER (WHERE created_by = $2) FROM purchases \
-              WHERE organisation_id = $1 AND supplier_id IS NULL AND voided_at IS NULL \
-                AND closed_at IS NULL",
+            "SELECT count(*), count(*) FILTER (WHERE p.created_by = $2) FROM purchases p \
+              WHERE p.organisation_id = $1 AND p.supplier_id IS NULL AND p.voided_at IS NULL \
+                AND p.closed_at IS NULL \
+                AND EXISTS (SELECT 1 FROM purchase_slips sl \
+                             WHERE sl.organisation_id = p.organisation_id \
+                               AND sl.purchase_id = p.id AND sl.voided_at IS NULL)",
             &[&tenant, &actor(auth)],
         )
         .await?;
@@ -1391,7 +1589,8 @@ fn at_version(on: &purchases::Row, if_version: i64) -> Result<(), PurchaseError>
     }
 }
 
-/// Correct a slip's number: their own with Receive, any with Edit; at any time.
+/// Correct a slip's number: their own with Receive, any with Edit; at any time. `reason`, Edit
+/// only, keeps a number that is already there (decisions 8.2 and 8.4).
 pub async fn correct_number(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1399,21 +1598,33 @@ pub async fn correct_number(
     slip: &str,
     if_version: i64,
     number: &str,
+    reason: &str,
 ) -> Result<Answer<PurchaseView>, PurchaseError> {
     let access = purchase_access::require(tx, auth, Need::Receive).await?;
     let tenant = tenant(auth);
     let number = slip_number(number)?;
+    let reason = reason_text(reason)?;
+    may_give(&access, &reason)?;
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
     let (on, row) = locked_slip(tx, auth, &access, purchase, slip).await?;
     let hash = number_hash(auth, &number);
+    let changed = hash != row.number_hash;
+    let mut overridden = false;
     // A clash is looked for only when the compared form changes (decision 8.4).
-    if let (Some(new), true) = (&hash, hash != row.number_hash) {
+    if let (Some(new), true) = (&hash, changed) {
         let name = on.name_hash(tx, &tenant).await?;
-        refuse_same(tx, auth, new, name.as_deref(), slip).await?;
+        match refuse_same(tx, auth, new, name.as_deref(), slip).await {
+            Err(PurchaseError::SlipRecorded(_)) if !reason.is_empty() => overridden = true,
+            other => other?,
+        }
     }
     at_version(&on, if_version)?;
     let mut body = row.body(tx, &tenant, &mut Opener::new(auth)).await?;
     body.number = number;
+    // The reason belongs to the number it kept.
+    if changed {
+        body.reason = if overridden { reason } else { String::new() };
+    }
     rewrite_slip(tx, auth, &row, &body, &hash, false).await?;
     purchases::touch(tx, auth, purchase).await?;
     purchases::record(tx, auth, &[("purchase", purchase), ("slip", slip)]).await?;

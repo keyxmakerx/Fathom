@@ -30,10 +30,14 @@
 //!   `{"receiveId", "supplierName", "number", "lines": [{part, model, description, note,
 //!   backorder?}], "units": [{"line": place in "lines", "serial"?}], "shown"?, "reason"?}`.
 //! - `POST .../{purchase}/slips`: `{"receiveId", "ifVersion", "number", "units": [{"line": id,
-//!   "serial"?}], "backorders"?: [{line, count}], "shown"?, "reason"?}`. Both answer
-//!   `{"level", "received": {"purchase", "slip": id}}`.
-//! - `GET .../{purchase}/slips/{slip}`: the slip and its units.
-//! - `POST .../slips/{slip}/number`: `{"ifVersion", "number"}`; `/units`: `{"ifVersion",
+//!   "serial"?} | {"newLine": place in "newLines", "serial"?}], "newLines"?: [{part, model,
+//!   description, note, backorder?}], "backorders"?: [{line, count}], "shown"?, "reason"?}`.
+//!   Both answer `{"level", "received": {"purchase", "slip": id}}`.
+//! - `GET .../{purchase}/slips/{slip}`: the slip and its units. Each unit has `"state"`
+//!   (`waiting`, `unsorted`, `placed`, `gone`), `"design"`, `"node"`, `"entry"` (null to anyone
+//!   who cannot read that design), `"checked"` (whether the design was opened to see the node
+//!   is live), `"claimUntil"` and `"claimMine"`.
+//! - `POST .../slips/{slip}/number`: `{"ifVersion", "number", "reason"?}`; `/units`: `{"ifVersion",
 //!   "units": [{"id"?, "line", "serial"?}], "backorders"?}`, the slip as it should be; `/void`:
 //!   `{"ifVersion"}`. `ifVersion` is the purchase's.
 //! - `POST .../{purchase}/files?kind=order|slip|slip_priced`: the body is
@@ -41,6 +45,21 @@
 //!   "file": id or null}}`.
 //! - `GET .../{purchase}/files/{file}`: a download. `POST .../files/{file}/kind`:
 //!   `{"ifRevision", "kind"}`; `/delete`: `{"ifRevision"}`.
+//! - A purchase change also takes `"reason"?`: Edit only, it joins a supplier although one of
+//!   the slips is then there twice.
+//! - `GET .../{purchase}/units/{unit}`: `{"level", "unit": {id, state, design, node, entry,
+//!   checked, claimUntil, claimMine}}`. `POST .../units/{unit}/take-back`: `{}`; `/put-back`:
+//!   `{"reason"}`. Both answer the same shape.
+//! - `POST /organisations/{o}/designs/{d}/purchase-claims`: `{"items": [{"unit" or "entry": id,
+//!   "kind": "stock-item"|"chassis"}]}`, answers `{"claims": [{unit or entry, node, until}]}`;
+//!   `.../release`: `{"nodes": [..]}`, answers `{"released": [..]}`. Refused units answer 409
+//!   `{"refused": [{unit or entry, why}]}`.
+//! - `GET|POST .../designs/{d}/purchase-offers`: the waiting entries made from units,
+//!   `{"offers": [{entry, part, model, serial, addedBy, addedByName, createdAt, stale,
+//!   claimUntil, claimMine}]}`; POST takes `{"units": [..]}` and answers `{"level", "offered":
+//!   [{unit, entry}]}`. `POST .../purchase-offers/{entry}/discard`: `{}`.
+//! - `GET .../designs/{d}/came-from/{node}`: `{"level", "cameFrom": null or {purchase, slip,
+//!   unit, supplier, poNumber, slipNumber, receivedBy, receivedAt}}`.
 //! - `GET /organisations/{o}/purchase-grants`, `POST .../propose` with `{"subject", "sort",
 //!   "level": [..], "ends", "covers": [..], "key"}`, and `POST .../sign` with the proposal's
 //!   fields and `"signature"`. A root Steward's.
@@ -56,16 +75,18 @@ use fathom_canon::Json;
 
 use super::body::{fpr, malformed, need_int, need_str, opt_str, signature};
 use super::{
-    authority_refusal_response, begin_org, download_response, json_response, object_body,
-    DesignApiState, RouteError, Signed,
+    authority_refusal_response, begin_org, design_error_response, download_response, json_response,
+    object_body, parse_design, DesignApiState, RouteError, Signed,
 };
 use crate::crypto::{hex, unhex};
+use crate::designs::DesignError;
 use crate::grants::Authority;
 use crate::purchase_files::{self, Kind, MAX_NAME_CHARS};
 use crate::purchase_grants::{self, GrantProposal, GrantRequest, GrantView, Level, Sort};
 use crate::purchase_slips::{
     self, Backorder, NewUnit, Receive, Received, Start, StartLine, StartUnit, UnitEdit,
 };
+use crate::purchase_units::{self, ClaimFrom, ClaimItem, NodeChoice};
 use crate::purchases::{
     self, Answer, Clash, Header, LineText, Price, PurchaseError, PurchaseView, Turn,
 };
@@ -176,6 +197,38 @@ pub(super) fn routes() -> Router<DesignApiState> {
             post(delete_file_handler),
         )
         .route(
+            "/organisations/{organisation}/purchases/{purchase}/units/{unit}",
+            get(read_unit_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/units/{unit}/take-back",
+            post(take_back_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/units/{unit}/put-back",
+            post(put_back_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/purchase-claims",
+            post(claim_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/purchase-claims/release",
+            post(release_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/purchase-offers",
+            get(offers_handler).post(offer_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/purchase-offers/{entry}/discard",
+            post(discard_offer_handler),
+        )
+        .route(
+            "/organisations/{organisation}/designs/{design}/came-from/{node}",
+            get(came_from_handler),
+        )
+        .route(
             "/organisations/{organisation}/purchase-grants",
             get(grants_handler),
         )
@@ -201,6 +254,16 @@ pub(super) fn purchase_error_response(e: PurchaseError) -> Response {
             ("clash", text("slip")),
             ("recorded", found.to_json()),
         ])),
+        PurchaseError::Units(refused) => conflict(object(vec![(
+            "refused",
+            Json::Arr(refused.iter().map(|r| r.to_json()).collect()),
+        )])),
+        // An offer is an Unsorted entry, with that list's caps.
+        PurchaseError::Store(
+            inner @ (DesignError::UnsortedCap(_)
+            | DesignError::UnsortedConflict { .. }
+            | DesignError::NoSuchUnsorted),
+        ) => design_error_response(inner),
         PurchaseError::Question(found) => conflict(object(vec![(
             "question",
             Json::Arr(found.iter().map(|c| c.to_json()).collect()),
@@ -370,7 +433,14 @@ async fn change_handler(
     let which = id(&which)?;
     let mut m = object_body(
         &signed.body,
-        &["ifVersion", "supplier", "poNumber", "deliverTo", "contact"],
+        &[
+            "ifVersion",
+            "supplier",
+            "poNumber",
+            "deliverTo",
+            "contact",
+            "reason",
+        ],
     )?;
     let version = need_int(&mut m, "ifVersion")?;
     let supplier = need_str(&mut m, "supplier")?;
@@ -379,8 +449,9 @@ async fn change_handler(
         deliver_to: need_str(&mut m, "deliverTo")?,
         contact: need_str(&mut m, "contact")?,
     };
+    let reason = words(&mut m, "reason")?;
     let out = in_org!(state, signed, organisation, |tx, auth| {
-        purchases::change(&tx, &auth, &which, version, &supplier, &header).await?
+        purchases::change(&tx, &auth, &which, version, &supplier, &header, &reason).await?
     });
     Ok(purchase(out))
 }
@@ -540,6 +611,31 @@ fn backorder_list(m: &mut BTreeMap<String, Json>) -> Result<Vec<Backorder>, Rout
         .collect()
 }
 
+/// Lines as a slip prints them. Absent is none.
+fn slip_line_list(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Vec<StartLine>, RouteError> {
+    objects(
+        m,
+        key,
+        &["part", "model", "description", "note", "backorder"],
+    )?
+    .into_iter()
+    .map(|mut l| {
+        let backorder = match l.remove("backorder") {
+            None | Some(Json::Null) => None,
+            Some(Json::Int(n)) => Some(n),
+            Some(_) => return Err(malformed("request body")),
+        };
+        Ok(StartLine {
+            part: words(&mut l, "part")?,
+            model: words(&mut l, "model")?,
+            description: words(&mut l, "description")?,
+            note: words(&mut l, "note")?,
+            backorder,
+        })
+    })
+    .collect()
+}
+
 fn received(answer: Answer<Received>) -> Response {
     answered("received", answer, |r| {
         object(vec![
@@ -562,6 +658,7 @@ async fn record_slip_handler(
             "ifVersion",
             "number",
             "units",
+            "newLines",
             "backorders",
             "shown",
             "reason",
@@ -571,15 +668,29 @@ async fn record_slip_handler(
         receive_id: need_str(&mut m, "receiveId")?,
         if_version: need_int(&mut m, "ifVersion")?,
         number: words(&mut m, "number")?,
-        units: objects(&mut m, "units", &["line", "serial"])?
+        units: objects(&mut m, "units", &["line", "newLine", "serial"])?
             .into_iter()
             .map(|mut u| {
+                // One or the other: a line there is, or one this slip adds.
+                let new_line = match u.remove("newLine") {
+                    None => None,
+                    Some(Json::Int(n)) => {
+                        Some(usize::try_from(n).map_err(|_| malformed("request body"))?)
+                    }
+                    Some(_) => return Err(malformed("request body")),
+                };
+                let line = match new_line {
+                    None => need_str(&mut u, "line")?,
+                    Some(_) => words(&mut u, "line")?,
+                };
                 Ok(NewUnit {
-                    line: need_str(&mut u, "line")?,
+                    line,
+                    new_line,
                     serial: words(&mut u, "serial")?,
                 })
             })
             .collect::<Result<_, RouteError>>()?,
+        new_lines: slip_line_list(&mut m, "newLines")?,
         backorders: backorder_list(&mut m)?,
         shown: optional_strings(&mut m, "shown")?,
         reason: words(&mut m, "reason")?,
@@ -607,27 +718,7 @@ async fn start_slip_handler(
             "reason",
         ],
     )?;
-    let lines = objects(
-        &mut m,
-        "lines",
-        &["part", "model", "description", "note", "backorder"],
-    )?
-    .into_iter()
-    .map(|mut l| {
-        let backorder = match l.remove("backorder") {
-            None | Some(Json::Null) => None,
-            Some(Json::Int(n)) => Some(n),
-            Some(_) => return Err(malformed("request body")),
-        };
-        Ok(StartLine {
-            part: words(&mut l, "part")?,
-            model: words(&mut l, "model")?,
-            description: words(&mut l, "description")?,
-            note: words(&mut l, "note")?,
-            backorder,
-        })
-    })
-    .collect::<Result<_, RouteError>>()?;
+    let lines = slip_line_list(&mut m, "lines")?;
     let units = objects(&mut m, "units", &["line", "serial"])?
         .into_iter()
         .map(|mut u| {
@@ -660,7 +751,7 @@ async fn read_slip_handler(
 ) -> Result<Response, RouteError> {
     let (which, slip) = (id(&which)?, id(&slip)?);
     let out = in_org!(state, signed, organisation, |tx, auth| {
-        purchase_slips::read(&tx, &auth, &which, &slip).await?
+        purchase_slips::read(&tx, &auth, Some(&state.live.heads), &which, &slip).await?
     });
     Ok(answered("slip", out, |s| s.to_json()))
 }
@@ -671,11 +762,12 @@ async fn slip_number_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let (which, slip) = (id(&which)?, id(&slip)?);
-    let mut m = object_body(&signed.body, &["ifVersion", "number"])?;
+    let mut m = object_body(&signed.body, &["ifVersion", "number", "reason"])?;
     let version = need_int(&mut m, "ifVersion")?;
     let number = need_str(&mut m, "number")?;
+    let reason = words(&mut m, "reason")?;
     let out = in_org!(state, signed, organisation, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &which, &slip, version, &number).await?
+        purchase_slips::correct_number(&tx, &auth, &which, &slip, version, &number, &reason).await?
     });
     Ok(purchase(out))
 }
@@ -722,6 +814,165 @@ async fn slip_void_handler(
         purchase_slips::void(&tx, &auth, &which, &slip, version).await?
     });
     Ok(purchase(out))
+}
+
+// ---- where units go ----
+
+fn unit_where(answer: Answer<purchase_units::UnitWhere>) -> Response {
+    answered("unit", answer, |u| u.to_json())
+}
+
+async fn read_unit_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, unit)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, unit) = (id(&which)?, id(&unit)?);
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::where_is(&tx, &auth, Some(&state.live.heads), &which, &unit).await?
+    });
+    Ok(unit_where(out))
+}
+
+async fn take_back_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, unit)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, unit) = (id(&which)?, id(&unit)?);
+    object_body(&signed.body, &[])?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::take_back(&tx, &auth, &which, &unit).await?
+    });
+    Ok(unit_where(out))
+}
+
+async fn put_back_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, unit)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, unit) = (id(&which)?, id(&unit)?);
+    let mut m = object_body(&signed.body, &["reason"])?;
+    let reason = need_str(&mut m, "reason")?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::put_back(&tx, &auth, Some(&state.live.heads), &which, &unit, &reason)
+            .await?
+    });
+    Ok(unit_where(out))
+}
+
+fn claim_items(m: &mut BTreeMap<String, Json>) -> Result<Vec<ClaimItem>, RouteError> {
+    objects(m, "items", &["unit", "entry", "kind"])?
+        .into_iter()
+        .map(|mut i| {
+            let from = match (opt_str(&mut i, "unit")?, opt_str(&mut i, "entry")?) {
+                (Some(unit), None) => ClaimFrom::Unit(unit),
+                (None, Some(entry)) => ClaimFrom::Entry(entry),
+                _ => return Err(malformed("request body")),
+            };
+            let kind =
+                NodeChoice::parse(&need_str(&mut i, "kind")?).ok_or_else(|| malformed("kind"))?;
+            Ok(ClaimItem { from, kind })
+        })
+        .collect()
+}
+
+async fn claim_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let mut m = object_body(&signed.body, &["items"])?;
+    let items = claim_items(&mut m)?;
+    let claims = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::claim(&tx, &auth, design, &items).await?
+    });
+    Ok(json_response(object(vec![(
+        "claims",
+        Json::Arr(claims.iter().map(|c| c.to_json()).collect()),
+    )])))
+}
+
+async fn release_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let mut m = object_body(&signed.body, &["nodes"])?;
+    let nodes = strings(&mut m, "nodes")?;
+    let released = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::release(&tx, &auth, design, &nodes).await?
+    });
+    Ok(json_response(object(vec![(
+        "released",
+        Json::Arr(released.iter().map(|n| text(n)).collect()),
+    )])))
+}
+
+async fn offers_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let offers = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::offers(&tx, &auth, design).await?
+    });
+    Ok(json_response(object(vec![(
+        "offers",
+        Json::Arr(offers.iter().map(|o| o.to_json()).collect()),
+    )])))
+}
+
+async fn offer_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let mut m = object_body(&signed.body, &["units"])?;
+    let units = strings(&mut m, "units")?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::offer(&tx, &auth, design, &units).await?
+    });
+    Ok(answered("offered", out, |all| {
+        Json::Arr(
+            all.iter()
+                .map(|(unit, entry)| object(vec![("entry", text(entry)), ("unit", text(unit))]))
+                .collect(),
+        )
+    }))
+}
+
+async fn discard_offer_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, entry)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let entry = id(&entry)?;
+    object_body(&signed.body, &[])?;
+    in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::discard(&tx, &auth, design, &entry).await?
+    });
+    Ok(json_response(object(vec![("discarded", Json::Str(entry))])))
+}
+
+async fn came_from_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, design, node)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let design = parse_design(&design)?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_units::came_from(&tx, &auth, design, &node).await?
+    });
+    Ok(answered("cameFrom", out, |c| {
+        c.map_or(Json::Null, |c| c.to_json())
+    }))
 }
 
 // ---- files ----

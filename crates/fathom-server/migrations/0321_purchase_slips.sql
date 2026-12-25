@@ -146,6 +146,25 @@ ALTER TABLE purchase_units ADD CONSTRAINT purchase_units_claim_was_given_out
     FOREIGN KEY (organisation_id, id, claim_node)
     REFERENCES purchase_node_ids (organisation_id, unit_id, node_id) ON DELETE RESTRICT;
 
+-- The reason a unit was put back to waiting (7.4): sealed under the purchases key, one row each
+-- time. The chain holds ids and a keyed digest of the reason.
+CREATE TABLE IF NOT EXISTS purchase_put_backs (
+    organisation_id text        NOT NULL REFERENCES organisations(id) ON DELETE RESTRICT,
+    id              text        NOT NULL CHECK (char_length(id) = 26),
+    unit_id         text        NOT NULL,
+    node_id         text        NOT NULL,
+    done_by         text        NOT NULL,
+    done_at         timestamptz NOT NULL DEFAULT clock_timestamp(),
+    key_epoch       int         NOT NULL,
+    nonce           bytea       NOT NULL CHECK (octet_length(nonce) = 12),
+    ciphertext      bytea       NOT NULL,
+    PRIMARY KEY (organisation_id, id),
+    FOREIGN KEY (organisation_id, unit_id, node_id)
+        REFERENCES purchase_node_ids (organisation_id, unit_id, node_id) ON DELETE RESTRICT,
+    FOREIGN KEY (organisation_id, key_epoch)
+        REFERENCES purchase_keys (organisation_id, key_epoch)
+);
+
 -- ---------------------------------------------------------------------------
 -- E. The mark on an Unsorted entry made from a unit (7.5). It outlives the offer, so a stale
 --    entry is still known for what it is. Set only at INSERT: the app has no UPDATE on it.
@@ -166,6 +185,8 @@ ALTER TABLE purchase_units    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE purchase_units    FORCE  ROW LEVEL SECURITY;
 ALTER TABLE purchase_node_ids ENABLE ROW LEVEL SECURITY;
 ALTER TABLE purchase_node_ids FORCE  ROW LEVEL SECURITY;
+ALTER TABLE purchase_put_backs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE purchase_put_backs FORCE  ROW LEVEL SECURITY;
 
 CREATE POLICY purchase_slips_readable ON purchase_slips
     FOR SELECT USING (organisation_id = current_setting('app.tenant_id', true));
@@ -188,7 +209,13 @@ CREATE POLICY purchase_node_ids_readable ON purchase_node_ids
 CREATE POLICY purchase_node_ids_insertable ON purchase_node_ids
     FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
 
-REVOKE UPDATE, DELETE ON purchase_slips, purchase_units, purchase_node_ids FROM fathom_app;
+CREATE POLICY purchase_put_backs_readable ON purchase_put_backs
+    FOR SELECT USING (organisation_id = current_setting('app.tenant_id', true));
+CREATE POLICY purchase_put_backs_insertable ON purchase_put_backs
+    FOR INSERT WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
+
+REVOKE UPDATE, DELETE ON purchase_slips, purchase_units, purchase_node_ids, purchase_put_backs
+    FROM fathom_app;
 GRANT UPDATE (number_hash, revision, updated_by, updated_at, voided_by, voided_at, key_epoch,
               nonce, ciphertext)
     ON purchase_slips TO fathom_app;

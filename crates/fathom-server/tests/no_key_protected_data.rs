@@ -1465,6 +1465,15 @@ const TABLES: &[TableClaim] = &[
               when (0321, ADR-0111 7.1). Ids and times, no name, serial or price.",
     },
     TableClaim {
+        name: "purchase_put_backs",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "the reason a unit was put back to waiting, as typed, sealed (0321, ADR-0111 7.4). \
+              Plaintext: ids, who and when.",
+    },
+    TableClaim {
         name: "purchase_files",
         protection: Protection::KeyProtected {
             columns: &["name_ciphertext", "ciphertext"],

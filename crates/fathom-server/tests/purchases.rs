@@ -961,14 +961,14 @@ async fn one_supplier_takes_a_po_number_once_however_it_is_typed() {
 
     // Moving a purchase to a supplier that holds its number, or renumbering into one, clashes.
     let moved = run!(&pool, &ring, org.id, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &theirs, 1, &north, &po("PS-104"))
+        purchases::change(&tx, &auth, &theirs, 1, &north, &po("PS-104"), "")
     });
     clash_with(moved, Clash::PoNumber, &first);
     let other = a_purchase(&pool, &ring, &org, &north, "PS-200")
         .await
         .unwrap();
     let renumbered = run!(&pool, &ring, org.id, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &other, 1, &north, &po("ps104"))
+        purchases::change(&tx, &auth, &other, 1, &north, &po("ps104"), "")
     });
     clash_with(renumbered, Clash::PoNumber, &first);
 
@@ -1169,11 +1169,11 @@ async fn a_voided_purchase_takes_no_change_but_emptying_its_contact_line() {
     let mut more = emptied.clone();
     more.deliver_to.clear();
     let refused = run!(&pool, &ring, org.id, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &id, 5, &supplier, &more)
+        purchases::change(&tx, &auth, &id, 5, &supplier, &more, "")
     });
     assert!(matches!(refused, Err(PurchaseError::State(_))));
     let after = run!(&pool, &ring, org.id, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &id, 5, &supplier, &emptied)
+        purchases::change(&tx, &auth, &id, 5, &supplier, &emptied, "")
     })
     .unwrap();
     assert_eq!(after.body.seen().header, emptied);

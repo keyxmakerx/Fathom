@@ -82,6 +82,8 @@ pub enum PurchaseError {
         current: i64,
     },
     Full(&'static str),
+    /// Units or entries that cannot be claimed or offered, each named (decision 7.2).
+    Units(Vec<crate::purchase_units::RefusedUnit>),
     /// This supplier and slip number are already recorded (decision 8.2): by whom, and when.
     SlipRecorded(Box<Candidate>),
     /// "Is it one of these?" (decision 8.3): nothing was saved.
@@ -122,6 +124,9 @@ impl core::fmt::Display for PurchaseError {
                 f.write_str("a slip of this number from this supplier is already recorded")
             }
             Self::Question(_) => f.write_str("is it one of these slips?"),
+            Self::Units(refused) => {
+                write!(f, "{} of these cannot be taken", refused.len())
+            }
         }
     }
 }
@@ -145,7 +150,11 @@ impl From<ChainStoreError> for PurchaseError {
 }
 impl From<DesignError> for PurchaseError {
     fn from(e: DesignError) -> Self {
-        Self::Store(e)
+        match e {
+            DesignError::Authority(e) => Self::Authority(e),
+            DesignError::NoSuchDesign => not_there(),
+            e => Self::Store(e),
+        }
     }
 }
 
@@ -1156,24 +1165,13 @@ async fn receiver_side(
         let nonce: Vec<u8> = l.get(4);
         let ciphertext: Vec<u8> = l.get(5);
         let aad = line_aad(AAD_LINE, &tenant, &row.id, &id, revision, &by, epoch);
-        let mut body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
-        let quantity = match body.remove("quantity") {
-            Some(Json::Int(n)) => n,
-            _ => return Err(corrupt("purchase line")),
-        };
+        let body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
         let (received, backorder) = tally.get(&id).copied().unwrap_or((0, None));
         lines.push(ReceiverLine {
             received,
             backorder,
             id,
-            text: LineText {
-                part: str_of(&mut body, "part")?,
-                model: str_of(&mut body, "model")?,
-                description: str_of(&mut body, "description")?,
-                quantity,
-                use_at: str_of(&mut body, "useAt")?,
-                note: str_of(&mut body, "note")?,
-            },
+            text: read_line(body)?,
         });
     }
     Ok(ReceiverPurchase {
@@ -1464,10 +1462,23 @@ pub(crate) async fn insert_started(
         ],
     )
     .await?;
+    let line_ids = insert_lines(tx, auth, &id, lines).await?;
+    Ok((id, line_ids))
+}
+
+/// Lines as a slip prints them: no ordered quantity and no price (decision 1.2). Answers their
+/// ids, in order. The caller has checked access and the line cap, under the purchase's lock.
+pub(crate) async fn insert_lines(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    purchase: &str,
+    lines: &[LineText],
+) -> Result<Vec<String>, PurchaseError> {
+    let (tenant, by) = (tenant(auth), actor(auth));
     let line_ids: Vec<String> = lines.iter().map(|_| ids::new_ulid().to_string()).collect();
     let bodies: Vec<Json> = lines.iter().map(LineText::body).collect();
     let sealed = org_sealed::seal_many_purchases(tx, auth, &bodies, |i, e| {
-        line_aad(AAD_LINE, &tenant, &id, &line_ids[i], 1, &by, e)
+        line_aad(AAD_LINE, &tenant, purchase, &line_ids[i], 1, &by, e)
     })
     .await?;
     for (line, sealed) in line_ids.iter().zip(&sealed) {
@@ -1480,7 +1491,7 @@ pub(crate) async fn insert_started(
             &[
                 &tenant,
                 line,
-                &id,
+                &purchase,
                 &by,
                 &sealed.epoch,
                 &sealed.nonce,
@@ -1489,7 +1500,48 @@ pub(crate) async fn insert_started(
         )
         .await?;
     }
-    Ok((id, line_ids))
+    Ok(line_ids)
+}
+
+/// One line's words.
+pub(crate) async fn line_words(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    purchase: &str,
+    line: &str,
+    opener: &mut Opener<'_>,
+) -> Result<LineText, PurchaseError> {
+    let tenant = tenant(auth);
+    let l = tx
+        .query_opt(
+            "SELECT revision, created_by, key_epoch, nonce, ciphertext FROM purchase_lines \
+              WHERE organisation_id = $1 AND purchase_id = $2 AND id = $3",
+            &[&tenant, &purchase, &line],
+        )
+        .await?
+        .ok_or_else(not_there)?;
+    let (revision, epoch): (i64, i32) = (l.get(0), l.get(2));
+    let by: String = l.get(1);
+    let nonce: Vec<u8> = l.get(3);
+    let ciphertext: Vec<u8> = l.get(4);
+    let aad = line_aad(AAD_LINE, &tenant, purchase, line, revision, &by, epoch);
+    let body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
+    read_line(body)
+}
+
+fn read_line(mut body: BTreeMap<String, Json>) -> Result<LineText, PurchaseError> {
+    let quantity = match body.remove("quantity") {
+        Some(Json::Int(n)) => n,
+        _ => return Err(corrupt("purchase line")),
+    };
+    Ok(LineText {
+        part: str_of(&mut body, "part")?,
+        model: str_of(&mut body, "model")?,
+        description: str_of(&mut body, "description")?,
+        quantity,
+        use_at: str_of(&mut body, "useAt")?,
+        note: str_of(&mut body, "note")?,
+    })
 }
 
 /// The row locked, at the version the caller saw.
@@ -1587,10 +1639,13 @@ pub async fn change(
     if_version: i64,
     supplier: &str,
     header: &Header,
+    reason: &str,
 ) -> Result<Answer<PurchaseView>, PurchaseError> {
     let access = purchase_access::require(tx, auth, Need::Edit).await?;
     let tenant = tenant(auth);
     let header = header.cleaned()?;
+    // Why a slip number that is already there is kept anyway (decisions 8.2 and 8.4).
+    let reason = typed(reason, 200, "reason", false)?;
     org_sealed::lock_list(tx, LIST, &tenant).await?;
     let row = locked_at(tx, &tenant, purchase, if_version).await?;
     supplier_exists(tx, &tenant, supplier).await?;
@@ -1611,7 +1666,7 @@ pub async fn change(
             let was = row.name_hash(tx, &tenant).await?;
             let new = supplier_name_hash(tx, &tenant, supplier).await?;
             if let (Some(new), true) = (&new, new != was) {
-                purchase_slips::refuse_joined(tx, auth, purchase, new).await?;
+                purchase_slips::refuse_joined(tx, auth, purchase, new, &reason).await?;
             }
         }
     }

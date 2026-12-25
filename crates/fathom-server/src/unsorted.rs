@@ -25,6 +25,10 @@
 //!   count's notes are already saved by then; a count is capped at 2000 scans.
 //!
 //! Photos never go to an AI from here: nothing in this module or any AI route reads them.
+//!
+//! An entry made from a Purchases unit (`purchase_unit` set, ADR-0111 7.5) is an offer, made and
+//! acted on in [`crate::purchase_units`]. Every route here treats it as not there and never lists
+//! it: the older sorting route saves a spare under the browser's own id before marking the entry.
 
 use std::collections::BTreeMap;
 
@@ -299,7 +303,8 @@ async fn entry_row(
         .await?)
 }
 
-/// One entry's row on this design, locked for update; `NoSuchUnsorted` when there is none.
+/// One entry's row on this design, locked for update; `NoSuchUnsorted` when there is none, or it
+/// was made from a Purchases unit.
 async fn lock_entry(
     tx: &Transaction<'_>,
     tenant: &str,
@@ -310,6 +315,7 @@ async fn lock_entry(
         &format!(
             "SELECT {ENTRY_COLUMNS} FROM unsorted_entries e \
              WHERE e.organisation_id = $1 AND e.design_id = $2 AND e.id = $3 \
+               AND e.purchase_unit IS NULL \
              FOR UPDATE OF e"
         ),
         &[&tenant, &design, &id],
@@ -650,9 +656,11 @@ pub async fn list(
             &format!(
                 "SELECT {ENTRY_COLUMNS} FROM unsorted_entries e \
                  WHERE e.organisation_id = $1 AND e.design_id = $2 \
+                   AND e.purchase_unit IS NULL \
                    AND (e.state = 'waiting' \
                         OR e.id IN (SELECT d.id FROM unsorted_entries d \
                                     WHERE d.organisation_id = $1 AND d.design_id = $2 \
+                                      AND d.purchase_unit IS NULL \
                                       AND d.state IN ('sorted', 'discarded') \
                                     ORDER BY d.decided_at DESC, d.id DESC LIMIT $3)) \
                  ORDER BY e.created_at, e.id"
@@ -667,6 +675,7 @@ pub async fn list(
                 &format!(
                     "SELECT {ENTRY_COLUMNS} FROM unsorted_entries e \
                      WHERE e.organisation_id = $1 AND e.design_id = $2 AND e.added_by = $3 \
+                       AND e.purchase_unit IS NULL \
                      ORDER BY e.created_at DESC, e.id DESC LIMIT $4"
                 ),
                 &[&tenant, &design_text, &me, &MAX_OWN_LISTED],
@@ -829,9 +838,9 @@ async fn discard_waiting(
         .await?)
 }
 
-/// Close an entry whose Purchases offer a void has ended (ADR-0111 8.5): discarded and emptied,
-/// as a discard does. An entry already decided is left as it is. The caller has checked
-/// Purchases access and holds the entry's row lock; no design capability is looked at.
+/// Close an entry made from a unit whose offer has ended (ADR-0111 7.5 and 8.5): discarded and
+/// emptied, as a discard does. An entry already decided is left as it is. The caller has checked
+/// its own rights (Purchases access, or Draw for a discard) and holds the entry's row lock.
 pub(crate) async fn close_offered(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -840,27 +849,160 @@ pub(crate) async fn close_offered(
     let tenant = auth.ctx.tenant().to_string();
     let Some(row) = tx
         .query_opt(
-            "SELECT design_id, state FROM unsorted_entries \
-              WHERE organisation_id = $1 AND id = $2 FOR UPDATE",
+            &format!(
+                "SELECT {ENTRY_COLUMNS} FROM unsorted_entries e \
+                 WHERE e.organisation_id = $1 AND e.id = $2 FOR UPDATE OF e"
+            ),
             &[&tenant, &entry],
         )
         .await?
     else {
         return Ok(());
     };
-    let (design, state): (String, String) = (row.get(0), row.get(1));
-    if state != "waiting" {
+    let e = Opener::new(auth).open_entry(tx, &row).await?;
+    if e.state != "waiting" {
         return Ok(());
     }
     let sealer = Sealer::new(tx, auth).await?;
-    let row = lock_entry(tx, &tenant, &design, entry).await?;
-    let e = Opener::new(auth).open_entry(tx, &row).await?;
-    empty_photos(tx, &sealer, &tenant, entry).await?;
     let me = auth.ctx.actor().to_string();
-    if discard_waiting(tx, &sealer, &tenant, &design, &e, e.version, &me).await? != 1 {
+    if discard_waiting(tx, &sealer, &tenant, &e.design, &e, e.version, &me).await? != 1 {
         return Err(DesignError::Refused);
     }
     Ok(())
+}
+
+// ---- Entries made from a Purchases unit (ADR-0111 7.5) ----
+
+/// What an offer puts in a design's Unsorted: part, model and serial, and nothing else.
+pub(crate) struct Offered {
+    pub unit: String,
+    pub part: String,
+    pub model: String,
+    pub serial: String,
+}
+
+/// Take the design's Unsorted lock and refuse when `adding` more would not fit its caps.
+pub(crate) async fn room_for_offers(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: &str,
+    adding: i64,
+) -> Result<(), DesignError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let me = auth.ctx.actor().to_string();
+    room_for(tx, &tenant, design, Some(&me), adding).await
+}
+
+/// Insert the entries of one offer, added by the caller; answers their ids in order. After
+/// [`room_for_offers`].
+pub(crate) async fn insert_offers(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: &str,
+    offered: &[Offered],
+) -> Result<Vec<String>, DesignError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let me = auth.ctx.actor().to_string();
+    let sealer = Sealer::new(tx, auth).await?;
+    let epoch = sealer.epoch();
+    let mut ids = Vec::with_capacity(offered.len());
+    for o in offered {
+        let id = crate::ids::new_ulid().to_string();
+        let mut body = BTreeMap::new();
+        body.insert("note".to_string(), Json::Str(String::new()));
+        body.insert("read".to_string(), Json::Str(o.serial.clone()));
+        body.insert("part".to_string(), Json::Str(o.part.clone()));
+        body.insert("model".to_string(), Json::Str(o.model.clone()));
+        let (ciphertext, nonce) = sealer
+            .seal(
+                tx,
+                &tenant,
+                &entry_aad(&tenant, &id, design, &me, None, None, None, epoch),
+                &Json::Obj(body).to_canonical_bytes(),
+            )
+            .await?;
+        tx.execute(
+            "INSERT INTO unsorted_entries \
+             (organisation_id, id, design_id, added_by, ciphertext, nonce, key_epoch, \
+              purchase_unit) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            &[
+                &tenant,
+                &id,
+                &design,
+                &me,
+                &ciphertext,
+                &nonce,
+                &epoch,
+                &o.unit,
+            ],
+        )
+        .await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// A waiting entry made from a unit, as its design lists it.
+pub(crate) struct OfferEntry {
+    pub id: String,
+    pub added_by: String,
+    pub added_by_name: String,
+    pub created_ms: i64,
+    pub part: String,
+    pub model: String,
+    pub serial: String,
+}
+
+/// The design's waiting entries made from units, oldest first: all of them, or only `by`'s. The
+/// caller has checked the design grant.
+pub(crate) async fn offer_entries(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    design: &str,
+    by: Option<&str>,
+) -> Result<Vec<OfferEntry>, DesignError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT {ENTRY_COLUMNS} FROM unsorted_entries e \
+                 WHERE e.organisation_id = $1 AND e.design_id = $2 AND e.state = 'waiting' \
+                   AND e.purchase_unit IS NOT NULL AND ($3::text IS NULL OR e.added_by = $3) \
+                 ORDER BY e.created_at, e.id"
+            ),
+            &[&tenant, &design, &by],
+        )
+        .await?;
+    let mut opener = counts::Opener::new(auth);
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let id: String = row.get(0);
+        let added_by: String = row.get(2);
+        let epoch: i32 = row.get(13);
+        let ciphertext: Vec<u8> = row.get(11);
+        let aad = entry_aad(&tenant, &id, design, &added_by, None, None, None, epoch);
+        let plain = opener
+            .open_bytes(tx, epoch, row.get(12), &ciphertext, &aad, "unsorted entry")
+            .await?;
+        let Ok(Json::Obj(mut m)) = Json::parse_canonical(&plain) else {
+            return Err(DesignError::Corrupt("unsorted entry"));
+        };
+        let mut text = |k: &str| match m.remove(k) {
+            Some(Json::Str(t)) => Ok(t),
+            _ => Err(DesignError::Corrupt("unsorted entry")),
+        };
+        out.push(OfferEntry {
+            part: text("part")?,
+            model: text("model")?,
+            serial: text("read")?,
+            added_by_name: row.get::<_, Option<String>>(16).unwrap_or_default(),
+            created_ms: row.get(14),
+            added_by,
+            id,
+        });
+    }
+    Ok(out)
 }
 
 /// A count being accepted (called from [`counts::decide`], in its transaction, after the grant

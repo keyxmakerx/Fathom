@@ -204,10 +204,12 @@ fn start_body(supplier: &str, number: &str) -> Json {
 
 fn receive(line: &str, number: &str, if_version: i64) -> Receive {
     Receive {
+        new_lines: Vec::new(),
         receive_id: id(),
         if_version,
         number: number.to_string(),
         units: vec![NewUnit {
+            new_line: None,
             line: line.to_string(),
             serial: String::new(),
         }],
@@ -1233,7 +1235,7 @@ async fn only_edit_records_a_number_again_and_only_with_a_reason() {
     );
     let slip = recorded!(&pool, &ring, org, steward, &f.purchase, again);
     let detail = run!(&pool, &ring, org, receiver.account, |tx, auth| {
-        purchase_slips::read(&tx, &auth, &f.purchase, &slip)
+        purchase_slips::read(&tx, &auth, None, &f.purchase, &slip)
     })
     .unwrap();
     assert_eq!(detail.body.summary.reason, "A second delivery");
@@ -1272,7 +1274,15 @@ async fn a_rename_a_join_and_a_corrected_number_each_find_a_clash() {
 
     // A join to the supplier that holds the number.
     let joined = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &unjoined, 1, &f.supplier, &Header::default())
+        purchases::change(
+            &tx,
+            &auth,
+            &unjoined,
+            1,
+            &f.supplier,
+            &Header::default(),
+            "",
+        )
     });
     assert_eq!(already(joined), known);
 
@@ -1307,21 +1317,29 @@ async fn a_rename_a_join_and_a_corrected_number_each_find_a_clash() {
         receive(&f.line, "PS-200", 3)
     );
     let corrected = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps 104")
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps 104", "")
     });
     assert_eq!(already(corrected), known);
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps-200")
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps-200", "")
     })
     .expect("the same number written another way");
 
     // A join that clashes with nothing is taken, and the typed name goes.
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &unjoined, &slip, 1, "PS-300")
+        purchase_slips::correct_number(&tx, &auth, &unjoined, &slip, 1, "PS-300", "")
     })
     .unwrap();
     let view = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &unjoined, 2, &f.supplier, &Header::default())
+        purchases::change(
+            &tx,
+            &auth,
+            &unjoined,
+            2,
+            &f.supplier,
+            &Header::default(),
+            "",
+        )
     })
     .unwrap()
     .body;
@@ -1728,7 +1746,7 @@ async fn a_lapsed_claim_holds_nothing_and_a_unit_corrected_away_is_marked_not_re
                  AND claim_node IS NULL";
     assert_eq!(count_of(gone, &unit).await, 1);
     let detail = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::read(&tx, &auth, &f.purchase, &slip)
+        purchase_slips::read(&tx, &auth, None, &f.purchase, &slip)
     })
     .unwrap()
     .body;
@@ -1767,6 +1785,7 @@ async fn correcting_a_unit_named_by_its_id_keeps_the_id_and_takes_the_new_words_
             units: ["ZZQ2449X0AA", "ZZQ2449X0AB"]
                 .iter()
                 .map(|serial| NewUnit {
+                    new_line: None,
                     line: f.line.clone(),
                     serial: serial.to_string(),
                 })
@@ -1775,7 +1794,7 @@ async fn correcting_a_unit_named_by_its_id_keeps_the_id_and_takes_the_new_words_
         }
     );
     let before = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::read(&tx, &auth, &f.purchase, &slip)
+        purchase_slips::read(&tx, &auth, None, &f.purchase, &slip)
     })
     .unwrap()
     .body;
@@ -1799,7 +1818,7 @@ async fn correcting_a_unit_named_by_its_id_keeps_the_id_and_takes_the_new_words_
     })
     .expect("corrected");
     let after = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::read(&tx, &auth, &f.purchase, &slip)
+        purchase_slips::read(&tx, &auth, None, &f.purchase, &slip)
     })
     .unwrap()
     .body;
@@ -1848,6 +1867,20 @@ async fn twenty_slip_started_purchases_wait_from_one_person_and_two_hundred_in_a
                 '01JQZ000000000000000000000', updated_by, key_epoch, nonce, ciphertext \
            FROM (SELECT * FROM purchases WHERE organisation_id = $1 AND supplier_id IS NULL \
                   LIMIT 1) one, generate_series(1, 180) i",
+        &[&org.to_string()],
+    )
+    .await;
+    // Only a purchase with a slip that is not voided is waiting.
+    superuser(
+        "INSERT INTO purchase_slips (organisation_id, id, purchase_id, receive_id, \
+                                     receive_digest, created_by, updated_by, key_epoch, nonce, \
+                                     ciphertext, created_at) \
+         SELECT organisation_id, '01JQZ' || lpad(i::text, 21, '0'), \
+                '01JQZ' || lpad(i::text, 21, '0'), '01JQZ' || lpad(i::text, 21, '0'), \
+                receive_digest, created_by, updated_by, key_epoch, nonce, ciphertext, \
+                timestamptz '2000-01-01' \
+           FROM (SELECT * FROM purchase_slips WHERE organisation_id = $1 LIMIT 1) one, \
+                generate_series(1, 180) i",
         &[&org.to_string()],
     )
     .await;
