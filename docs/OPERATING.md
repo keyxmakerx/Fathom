@@ -1028,7 +1028,7 @@ read both expect it.
 Written 2026-10-25 for the Alpha host. A pinned host runs one image until you change `.env`, however
 many merges land on `main`. Compose only; from source you are already on the commit you built.
 
-**1. Pick the build.** A release tag (none is cut yet; the first planned is `v0.1.0-alpha.1`) will be the usual pick: `.github/workflows/release.yml`
+**1. Pick the build.** A release tag (the current one, a pre-release, is `v0.1.0-rc.2`; the examples below use `v0.1.0-alpha.1` as a stand-in) is the usual pick: `.github/workflows/release.yml`
 names an image `main` already published, without rebuilding it, after checking its provenance says
 `publish.yml` built it from that commit on `main`. The run's summary prints the two lines step 3
 needs. Any merged commit works too, as `sha-<the 40-hex commit>`. Either way, read the digest
@@ -1079,7 +1079,8 @@ docker compose config | grep 'fathom-server:'
 The backup service's image, `ghcr.io/keyxmakerx/fathom-backup`, carries the same tag and is
 promoted by the same release run, which prints its digest as `FATHOM_BACKUP_DIGEST`; set that too
 to pin it to bytes as well. The optional Passbolt helper is promoted the same way (since
-2026-11-02), as `FATHOM_PASSBOLT_DIGEST`.
+2026-11-02), as `FATHOM_PASSBOLT_DIGEST`. The device reader is promoted the same way (since 2026-12-23), as
+`FATHOM_READER_DIGEST`.
 
 **Or skip `.env` and use the release's compose file.** Since 2026-11-02 each release on GitHub
 carries `compose.pinned.yaml`: that commit's `compose.yaml` with Fathom's three images already

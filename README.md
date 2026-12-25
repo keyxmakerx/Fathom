@@ -12,8 +12,8 @@ learning how networks work, from a home lab to many sites.
 
 ![Zooming from a whole home lab into the ports on a switch, then asking whether the desktop can reach the NAS and watching the path light up hop by hop](docs/images/readme/tour.gif)
 
-> **Status: pre-release.** The features below work today, but there is no tagged release yet and rough
-> edges remain. [What is built](docs/STATE.md) · [Open issues](https://github.com/keyxmakerx/Fathom/issues)
+> **Status: pre-release.** The features below work today. A release candidate is out (`v0.1.0-rc.2`),
+> and rough edges remain. [What is built](docs/STATE.md) · [Open issues](https://github.com/keyxmakerx/Fathom/issues)
 
 **Contents:** [What it does](#what-it-does) · [Install](#install) · [Supported configs](#supported-configs) ·
 [Security](#security) · [Documentation](#documentation) · [Development](#development) · [Licence](#licence)
