@@ -767,6 +767,9 @@ pub async fn issue(
     let account = AccountId::new().to_string();
     let invitation_id = ids::new_ulid().to_string();
 
+    // Both chains are written below, the site chain first. `chains::lock_org` holds the order.
+    chains::lock_org(tx, &organisation).await?;
+
     // The shell. The site entry first, as the operator path does: no entry, no act.
     let sign_in_name = make_sign_in_name(&request.display_name)?;
     chains::append_site(

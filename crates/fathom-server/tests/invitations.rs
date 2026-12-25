@@ -4525,3 +4525,201 @@ async fn log_shipping_rows_stay_in_their_tenant_and_the_spool_is_never_rewritten
         assert_eq!(seen, 0, "{table} without a tenant");
     }
 }
+
+// ===========================================================================
+// Two transactions at once: the operator's suspension against a steward's act
+// ===========================================================================
+
+/// An operator principal, for `grants::suspend_grant_by_operator`.
+async fn an_operator(su: &tokio_postgres::Client) -> String {
+    let operator = fathom_server::ids::new_ulid().to_string();
+    su.execute(
+        "INSERT INTO principals (id, kind) VALUES ($1, 'operator')",
+        &[&operator],
+    )
+    .await
+    .expect("an operator principal");
+    su.execute(
+        "INSERT INTO operators (id, display_name) VALUES ($1, 'An operator')",
+        &[&operator],
+    )
+    .await
+    .expect("an operator");
+    operator
+}
+
+/// The genesis grant of `who`, read as the superuser.
+async fn genesis_grant_of(su: &tokio_postgres::Client, estate: &Estate, who: &Person) -> String {
+    su.query_one(
+        "SELECT id FROM scope_grants WHERE organisation_id = $1 AND subject_id = $2",
+        &[&estate.organisation.to_string(), &who.account.to_string()],
+    )
+    .await
+    .expect("their grant")
+    .get(0)
+}
+
+/// The client names the epoch a grant is signed for, so it can name the one an uncommitted
+/// suspension is about to leave behind. The signer's authority is read only once that
+/// suspension has committed, so the grant is refused whatever epoch it names.
+#[tokio::test]
+async fn a_steward_being_suspended_cannot_land_a_grant_by_guessing_the_next_epoch() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring, 2).await;
+    let subject = a_member(&pool, &ring, &estate, "subject", None).await;
+    let leaving = &estate.stewards[1];
+    let su = support::superuser_client_on_test_database().await;
+    let operator = an_operator(&su).await;
+    let own = genesis_grant_of(&su, &estate, leaving).await;
+
+    let mut client = pool.get().await.expect("connection");
+    let (tx, ctx, tenant_key) =
+        tenant_tx(&mut client, &ring, estate.organisation, leaving.account).await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let mut proposal = grants::propose_grant(
+        &tx,
+        &auth,
+        &GrantRequest {
+            scope: None,
+            subject: subject.account,
+            capability: Capability::Draw,
+            expires_at_unix: 0,
+        },
+    )
+    .await
+    .expect("proposed while still a steward");
+    // One act ahead: the epoch that follows the suspension.
+    proposal.auth_epoch += 1;
+    proposal.bytes = authority::grant_bytes(&GrantFacts {
+        organisation: &proposal.organisation,
+        root_pubkey_fpr: &proposal.root_pubkey_fpr,
+        scope: "",
+        subject: &proposal.subject,
+        subject_key_fpr: &proposal.subject_key_fpr,
+        capability: proposal.capability,
+        granter: Some(&proposal.granter),
+        granter_key_fpr: &proposal.granter_key_fpr,
+        effective_from_unix: proposal.effective_from_unix,
+        expires_at_unix: proposal.expires_at_unix,
+        sole_steward_appointment: proposal.sole_steward_appointment,
+        auth_epoch: proposal.auth_epoch,
+    });
+    let signature = leaving.key.sign(&proposal.bytes);
+    // Proposing locked the head for its own request. That request is over.
+    tx.commit().await.expect("commit");
+    let (tx, ctx, tenant_key) =
+        tenant_tx(&mut client, &ring, estate.organisation, leaving.account).await;
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let pid = support::backend_pid(&tx).await;
+
+    let mut operator_client = pool.get().await.expect("connection");
+    let suspension = operator_client.transaction().await.expect("begin");
+    grants::suspend_grant_by_operator(
+        &suspension,
+        &ring,
+        &operator,
+        &estate.organisation.to_string(),
+        &own,
+        now_unix(),
+    )
+    .await
+    .expect("suspended, not yet committed");
+
+    let holder = support::backend_pid(&suspension).await;
+    let (answer, ()) = tokio::join!(
+        grants::sign_grant(&tx, &auth, &proposal, &signature),
+        async {
+            support::waits_on_a_lock(&su, pid, holder).await;
+            suspension.commit().await.expect("the suspension commits");
+        }
+    );
+    assert!(
+        matches!(answer, Err(AuthorityError::NotAuthorised)),
+        "{answer:?}"
+    );
+}
+
+/// An operator's suspension files on the organisation's chain and then the site chain; issuing an
+/// invitation files on both too. Started together, one waits for the other and both finish.
+#[tokio::test]
+async fn an_operator_suspension_and_an_invitation_at_once_do_not_deadlock() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring, 2).await;
+    let su = support::superuser_client_on_test_database().await;
+    let operator = an_operator(&su).await;
+    let other_grant = genesis_grant_of(&su, &estate, &estate.stewards[1]).await;
+
+    let mut client = pool.get().await.expect("connection");
+    let (tx, ctx, tenant_key) = tenant_tx(
+        &mut client,
+        &ring,
+        estate.organisation,
+        estate.stewards[0].account,
+    )
+    .await;
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring: &ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let pid = support::backend_pid(&tx).await;
+
+    let mut operator_client = pool.get().await.expect("connection");
+    let suspension = operator_client.transaction().await.expect("begin");
+    let deployment = chains::deployment_id(&*suspension)
+        .await
+        .expect("deployment");
+    grants::suspend_grant_by_operator(
+        &suspension,
+        &ring,
+        &operator,
+        &estate.organisation.to_string(),
+        &other_grant,
+        now_unix(),
+    )
+    .await
+    .expect("suspended, not yet committed");
+
+    let request = invitations::IssueRequest {
+        display_name: "Newcomer".to_string(),
+        contact_email: None,
+        capability: Capability::Draw,
+        scope: None,
+    };
+    let holder = support::backend_pid(&suspension).await;
+    let (issued, filed) = tokio::join!(
+        invitations::issue(&tx, &pool, &ring, &auth, &request, &Limits::STANDARD),
+        async {
+            support::waits_on_a_lock(&su, pid, holder).await;
+            // The second half of `OperatorStore::suspend_grant`: the same act on the site chain.
+            let filed = chains::append_site(
+                &suspension,
+                &ring,
+                &deployment,
+                fathom_server::chain::EntryType::GrantSuspended,
+                b"{}",
+            )
+            .await;
+            suspension.commit().await.expect("the suspension commits");
+            filed.map(|_| ())
+        }
+    );
+    filed.expect("the suspension reaches the site chain");
+    issued.expect("the invitation is issued");
+    tx.commit().await.expect("commit");
+}

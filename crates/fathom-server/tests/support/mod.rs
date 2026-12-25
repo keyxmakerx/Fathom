@@ -879,3 +879,33 @@ pub async fn a_stewarded_organisation(
     tx.commit().await.unwrap();
     (genesis.organisation, steward)
 }
+
+/// The backend a transaction runs on, for [`waits_on_a_lock`].
+#[allow(dead_code)]
+pub async fn backend_pid(tx: &tokio_postgres::Transaction<'_>) -> i32 {
+    tx.query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("a backend pid")
+        .get(0)
+}
+
+/// Return once backend `pid` is waiting on a lock that backend `holder` holds.
+///
+/// How a race test makes its interleaving happen rather than hoping for it: the other side
+/// commits only after this returns. Panics after ten seconds, so an act that never waits fails
+/// the test instead of hanging it.
+#[allow(dead_code)]
+pub async fn waits_on_a_lock(watcher: &tokio_postgres::Client, pid: i32, holder: i32) {
+    for _ in 0..500 {
+        let waiting: bool = watcher
+            .query_one("SELECT $2 = ANY(pg_blocking_pids($1))", &[&pid, &holder])
+            .await
+            .expect("pg_blocking_pids")
+            .get(0);
+        if waiting {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("backend {pid} never waited on backend {holder}");
+}

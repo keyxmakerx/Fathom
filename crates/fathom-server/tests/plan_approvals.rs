@@ -1081,3 +1081,138 @@ async fn where_clashing_work_is_stopped_a_clashing_plan_waits_for_an_emergency_s
         None
     );
 }
+
+/// Every act signed for one epoch of the authority head, committed while another act that moves
+/// the head is still open, waits for it and is then refused. Were the epoch compared before the
+/// head is locked, each of these would pass the compare, wait at the chain and land.
+#[tokio::test]
+async fn an_act_signed_before_the_authority_moved_is_refused_even_when_both_commit_at_once() {
+    let pool = support::migrated_pool().await;
+    let ring = keyring(97);
+    let org = an_org(&pool, &ring, 2).await;
+    let crew = a_crew(&pool, &ring, &org).await;
+    let steward = &org.stewards[0];
+    set_rule(&pool, &ring, &org, steward, true)
+        .await
+        .expect("plans need approving");
+    let facts = plan(crew.writer.account, "", &crew.team, 1);
+    let watcher = support::superuser_client_on_test_database().await;
+
+    // `$propose` and `$commit` as `$who`, with the other steward's act open around the commit.
+    macro_rules! overtaken {
+        ($name:literal, $who:expr, |$tx:ident, $auth:ident, $fpr:ident| $propose:expr,
+         |$p:ident, $signature:ident| $commit:expr) => {{
+            let who: &Person = $who;
+            let mut client = pool.get().await.unwrap();
+            let ($tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, who.account).await;
+            let watch = EpochWatch::new();
+            let $auth = Authority {
+                ring: &ring,
+                ctx: &ctx,
+                tenant_key: &tenant_key,
+                watch: &watch,
+            };
+            let $fpr = fathom_server::authority::key_fingerprint(&who.key.public_key());
+            let $p = $propose.await.expect(concat!($name, " is proposed"));
+            let $signature = who.key.sign(&$p.bytes);
+            let pid = support::backend_pid(&$tx).await;
+
+            // The other steward's act: written, and not yet committed.
+            let other = &org.stewards[1];
+            let mut other_client = pool.get().await.unwrap();
+            let (other_tx, other_ctx, other_key) =
+                acting(&mut other_client, &ring, org.id, other.account).await;
+            let other_watch = EpochWatch::new();
+            let other_auth = Authority {
+                ring: &ring,
+                ctx: &other_ctx,
+                tenant_key: &other_key,
+                watch: &other_watch,
+            };
+            let role = roles::propose(
+                &other_tx,
+                &other_auth,
+                &RoleRequest {
+                    role: None,
+                    title: $name.to_string(),
+                    powers: BTreeSet::from([Power::Assign]),
+                    retired: false,
+                },
+                &fathom_server::authority::key_fingerprint(&other.key.public_key()),
+            )
+            .await
+            .expect("the other act is proposed");
+            let role_signature = other.key.sign(&role.bytes);
+            roles::commit(&other_tx, &other_auth, &role, &role_signature)
+                .await
+                .expect("the other act is written");
+
+            let holder = support::backend_pid(&other_tx).await;
+            let (answer, ()) = tokio::join!(async { $commit.await.map(|_| ()) }, async {
+                support::waits_on_a_lock(&watcher, pid, holder).await;
+                other_tx.commit().await.expect("the other act commits");
+            });
+            assert!(
+                matches!(answer, Err(AuthorityError::Stale(_))),
+                concat!($name, ": {:?}"),
+                answer
+            );
+            $tx.rollback().await.unwrap();
+        }};
+    }
+
+    let mut addition = request(Some(&crew.team), teams::ACT_MEMBER_ADD, teams::BY_STEWARD);
+    addition.subject = Some(crew.outsider.account.to_string());
+    overtaken!(
+        "a team act",
+        steward,
+        |tx, auth, fpr| teams::propose_act(&tx, &auth, &addition, None, &fpr),
+        |p, signature| teams::commit_act(&tx, &auth, &p, None, &signature)
+    );
+    let definition = RoleRequest {
+        role: None,
+        title: unique("Night shift"),
+        powers: BTreeSet::from([Power::Assign]),
+        retired: false,
+    };
+    overtaken!(
+        "a role",
+        steward,
+        |tx, auth, fpr| roles::propose(&tx, &auth, &definition, &fpr),
+        |p, signature| roles::commit(&tx, &auth, &p, &signature)
+    );
+    overtaken!(
+        "a plan rule",
+        steward,
+        |tx, auth, fpr| plan_approval::propose_rule(&tx, &auth, None, false, &fpr),
+        |p, signature| plan_approval::commit_rule(&tx, &auth, &p, &signature)
+    );
+    overtaken!(
+        "a plan approval",
+        &crew.supervisor,
+        |tx, auth, fpr| plan_approval::propose_approval(
+            &tx,
+            &auth,
+            DESIGN,
+            None,
+            &facts,
+            plan_approval::KIND_BEFORE,
+            "",
+            &fpr
+        ),
+        |p, signature| plan_approval::commit_approval(&tx, &auth, None, &facts, &p, &signature)
+    );
+
+    // Proposed again, on the head as it is now, the same approval stands.
+    approve(
+        &pool,
+        &ring,
+        &org,
+        &crew.supervisor,
+        &facts,
+        plan_approval::KIND_BEFORE,
+        "",
+    )
+    .await
+    .expect("approved on a fresh proposal");
+}
