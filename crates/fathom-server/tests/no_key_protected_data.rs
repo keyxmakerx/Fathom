@@ -1416,8 +1416,9 @@ const TABLES: &[TableClaim] = &[
             columns: &["ciphertext"],
             under: "the organisation's purchases key, which is wrapped under the tenant key",
         },
-        why: "a purchase's PO number, deliver-to place and contact line, sealed (0320). Plaintext: \
-              ids, a keyed hash of the PO number, versions, state, who and when.",
+        why: "a purchase's PO number, deliver-to place and contact line, and a supplier's name as \
+              typed on one a slip started, sealed (0320, 0321). Plaintext: ids, keyed hashes of \
+              the PO number and the typed name, versions, state, who and when.",
     },
     TableClaim {
         name: "purchase_lines",
@@ -1436,6 +1437,41 @@ const TABLES: &[TableClaim] = &[
         },
         why: "a line's price and currency, sealed under its own label (0320). Plaintext: ids, \
               a revision, who and when.",
+    },
+    TableClaim {
+        name: "purchase_slips",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a packing slip's number, back-order counts and reason, sealed (0321). Plaintext: \
+              ids, the phone's receive id, a keyed digest of what it sent, a keyed hash of the \
+              number, a revision, who and when.",
+    },
+    TableClaim {
+        name: "purchase_units",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "one received unit's serial number, sealed (0321). Plaintext: ids, its slip and \
+              line, its place on the slip, a revision, who and when, and where it went (node, \
+              Unsorted entry and claim ids).",
+    },
+    TableClaim {
+        name: "purchase_node_ids",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "append-only: every node id Purchases gave out, its design, its unit, who asked and \
+              when (0321, ADR-0111 7.1). Ids and times, no name, serial or price.",
+    },
+    TableClaim {
+        name: "purchase_files",
+        protection: Protection::KeyProtected {
+            columns: &["name_ciphertext", "ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a purchase's file: its bytes, and its name and type, sealed (0322). Plaintext: \
+              ids, the kind, the size, a revision, who and when.",
     },
     TableClaim {
         name: "purchase_grants",

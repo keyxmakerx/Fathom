@@ -736,12 +736,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
-    // Purchases (ADR-0111). 0321 (slips, units) and 0322 (files) are later parts and fill in
-    // here; 0324 already lists their entry types.
+    // Purchases (ADR-0111).
     Migration {
         version: 320,
         name: "0320_purchases.sql",
         sql: include_str!("../migrations/0320_purchases.sql"),
+    },
+    Migration {
+        version: 321,
+        name: "0321_purchase_slips.sql",
+        sql: include_str!("../migrations/0321_purchase_slips.sql"),
+    },
+    Migration {
+        version: 322,
+        name: "0322_purchase_files.sql",
+        sql: include_str!("../migrations/0322_purchase_files.sql"),
     },
     Migration {
         version: 323,
