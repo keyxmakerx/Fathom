@@ -751,7 +751,6 @@ pub async fn decide(
     let design_text = design.to_string();
     let me = auth.ctx.actor().to_string();
     let sealer = Sealer::new(tx, auth).await?;
-    let epoch = sealer.epoch();
     let mut opener = Opener::new(auth);
     for (id, if_version, became) in &items {
         let row = lock_entry(tx, &tenant, &design_text, id).await?;
@@ -775,32 +774,7 @@ pub async fn decide(
                 .await?
             }
             None => {
-                let (ciphertext, nonce) = sealer
-                    .seal(
-                        tx,
-                        &tenant,
-                        &entry_aad(
-                            &tenant,
-                            id,
-                            &design_text,
-                            &e.added_by,
-                            e.place.as_deref(),
-                            e.count.as_deref(),
-                            e.scan.as_deref(),
-                            epoch,
-                        ),
-                        &entry_body("", "", None),
-                    )
-                    .await?;
-                tx.execute(
-                    "UPDATE unsorted_entries SET state = 'discarded', decided_by = $4, \
-                     decided_at = now(), photos = 0, version = version + 1, \
-                     ciphertext = $5, nonce = $6, key_epoch = $7 \
-                     WHERE organisation_id = $1 AND id = $2 AND version = $3 \
-                       AND state = 'waiting'",
-                    &[&tenant, id, if_version, &me, &ciphertext, &nonce, &epoch],
-                )
-                .await?
+                discard_waiting(tx, &sealer, &tenant, &design_text, &e, *if_version, &me).await?
             }
         };
         if changed != 1 {
@@ -813,6 +787,80 @@ pub async fn decide(
         out.push(opener.open_entry(tx, &row).await?);
     }
     Ok(out)
+}
+
+/// Mark one waiting entry discarded and empty what was read. Answers the rows changed.
+async fn discard_waiting(
+    tx: &Transaction<'_>,
+    sealer: &Sealer,
+    tenant: &str,
+    design: &str,
+    e: &Entry,
+    version: i64,
+    me: &str,
+) -> Result<u64, DesignError> {
+    let epoch = sealer.epoch();
+    let (ciphertext, nonce) = sealer
+        .seal(
+            tx,
+            tenant,
+            &entry_aad(
+                tenant,
+                &e.id,
+                design,
+                &e.added_by,
+                e.place.as_deref(),
+                e.count.as_deref(),
+                e.scan.as_deref(),
+                epoch,
+            ),
+            &entry_body("", "", None),
+        )
+        .await?;
+    Ok(tx
+        .execute(
+            "UPDATE unsorted_entries SET state = 'discarded', decided_by = $4, \
+             decided_at = now(), photos = 0, version = version + 1, \
+             ciphertext = $5, nonce = $6, key_epoch = $7 \
+             WHERE organisation_id = $1 AND id = $2 AND version = $3 \
+               AND state = 'waiting'",
+            &[&tenant, &e.id, &version, &me, &ciphertext, &nonce, &epoch],
+        )
+        .await?)
+}
+
+/// Close an entry whose Purchases offer a void has ended (ADR-0111 8.5): discarded and emptied,
+/// as a discard does. An entry already decided is left as it is. The caller has checked
+/// Purchases access and holds the entry's row lock; no design capability is looked at.
+pub(crate) async fn close_offered(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    entry: &str,
+) -> Result<(), DesignError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let Some(row) = tx
+        .query_opt(
+            "SELECT design_id, state FROM unsorted_entries \
+              WHERE organisation_id = $1 AND id = $2 FOR UPDATE",
+            &[&tenant, &entry],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let (design, state): (String, String) = (row.get(0), row.get(1));
+    if state != "waiting" {
+        return Ok(());
+    }
+    let sealer = Sealer::new(tx, auth).await?;
+    let row = lock_entry(tx, &tenant, &design, entry).await?;
+    let e = Opener::new(auth).open_entry(tx, &row).await?;
+    empty_photos(tx, &sealer, &tenant, entry).await?;
+    let me = auth.ctx.actor().to_string();
+    if discard_waiting(tx, &sealer, &tenant, &design, &e, e.version, &me).await? != 1 {
+        return Err(DesignError::Refused);
+    }
+    Ok(())
 }
 
 /// A count being accepted (called from [`counts::decide`], in its transaction, after the grant

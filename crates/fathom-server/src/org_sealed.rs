@@ -84,6 +84,38 @@ pub async fn seal_under(
     })
 }
 
+/// [`seal_under`] the purchases key for many bodies at once: the key is fetched and its writes
+/// counted once. `aad` is given each body's place in the list and the epoch.
+pub async fn seal_many_purchases(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    bodies: &[Json],
+    aad: impl Fn(usize, i32) -> Vec<u8>,
+) -> Result<Vec<Sealed>, DesignError> {
+    if bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tenant = auth.ctx.tenant().to_string();
+    let key = keys::purchase_key(tx, auth.ctx, auth.tenant_key).await?;
+    let mut out = Vec::with_capacity(bodies.len());
+    for (i, body) in bodies.iter().enumerate() {
+        let nonce = crypto::random_nonce()?;
+        let ciphertext = crypto::seal(
+            &key.key,
+            &nonce,
+            &body.to_canonical_bytes(),
+            &aad(i, key.epoch),
+        )?;
+        out.push(Sealed {
+            ciphertext,
+            nonce: nonce.to_vec(),
+            epoch: key.epoch,
+        });
+    }
+    keys::count_writes_under_purchase_key(tx, &tenant, key.epoch, bodies.len() as i64).await?;
+    Ok(out)
+}
+
 /// Opens rows sealed under one of the organisation's keys, fetching each epoch's key once.
 pub struct Opener<'a> {
     auth: &'a Authority<'a>,

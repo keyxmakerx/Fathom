@@ -22,6 +22,8 @@ use crate::repo;
 pub enum Need {
     /// Any level: purchases, lines, suppliers' names.
     See,
+    /// Receive or Edit: record slips and add slip photos.
+    Receive,
     /// Edit: create and change.
     Edit,
     /// A Steward of the organisation's root: the grants themselves.
@@ -76,6 +78,7 @@ pub async fn require(
     };
     let enough = match need {
         Need::See => !levels.is_empty(),
+        Need::Receive => levels.contains(&Level::Receive) || levels.contains(&Level::Edit),
         Need::Edit => levels.contains(&Level::Edit),
         Need::Steward => steward,
     };

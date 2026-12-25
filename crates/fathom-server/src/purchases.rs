@@ -1,4 +1,5 @@
-//! Purchases: suppliers, purchases, lines and prices (ADR-0111; migration `0320`).
+//! Purchases: suppliers, purchases, lines and prices (ADR-0111; migration `0320`). Slips and
+//! units are in [`crate::purchase_slips`], files in [`crate::purchase_files`].
 //!
 //! A purchase is a server record of the organisation, not a graph node and not part of any
 //! design. Every public function here starts with [`purchase_access::require`], in the
@@ -12,8 +13,8 @@
 //! - **Two answer types** (decision 3.2): [`ReceiverPurchase`] has no price field at all, and
 //!   [`FullPurchase`] holds one and adds the price side to it.
 //!
-//! Lock order (decision 7.3): the purchase list, then purchases by id, and the organisation's
-//! chain last.
+//! Lock order (decision 7.3): Unsorted entries by id, then the purchase list, then purchases by
+//! id, and the organisation's chain last.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +31,9 @@ use crate::grants::{entry_metadata, Authority, AuthorityError};
 use crate::ids;
 use crate::org_sealed::{self, OrgKey, Sealed};
 use crate::purchase_access::{self, Access, Need};
+use crate::purchase_files::{self, FileInfo, FullFile};
 use crate::purchase_grants::Level;
+use crate::purchase_slips::{self, Candidate, SlipSummary, Units};
 
 const AAD_SUPPLIER: &[u8] = b"fathom/purchase/supplier/v1";
 const AAD_HEADER: &[u8] = b"fathom/purchase/header/v1";
@@ -44,7 +47,7 @@ const INDEX_LABEL: &[u8] = b"fathom purchases index 1|";
 pub const MAX_LINES: i64 = 500;
 pub const MAX_QUANTITY: i64 = 100_000;
 
-const LIST: &str = "purchases";
+pub(crate) const LIST: &str = "purchases";
 
 // ---------------------------------------------------------------------------
 // Refusals
@@ -79,6 +82,12 @@ pub enum PurchaseError {
         current: i64,
     },
     Full(&'static str),
+    /// This supplier and slip number are already recorded (decision 8.2): by whom, and when.
+    SlipRecorded(Box<Candidate>),
+    /// "Is it one of these?" (decision 8.3): nothing was saved.
+    Question(Vec<Candidate>),
+    /// What a file is, or how large, never its name.
+    FileRefused(&'static str),
 }
 
 impl core::fmt::Display for PurchaseError {
@@ -108,7 +117,11 @@ impl core::fmt::Display for PurchaseError {
                     "changed since you opened it; it is now version {current}"
                 )
             }
-            Self::Full(why) => f.write_str(why),
+            Self::Full(why) | Self::FileRefused(why) => f.write_str(why),
+            Self::SlipRecorded(_) => {
+                f.write_str("a slip of this number from this supplier is already recorded")
+            }
+            Self::Question(_) => f.write_str("is it one of these slips?"),
         }
     }
 }
@@ -136,7 +149,7 @@ impl From<DesignError> for PurchaseError {
     }
 }
 
-fn not_there() -> PurchaseError {
+pub(crate) fn not_there() -> PurchaseError {
     PurchaseError::Authority(AuthorityError::NotAuthorised)
 }
 
@@ -160,7 +173,12 @@ pub fn normal_form(text: &str) -> Option<String> {
 
 /// Typed text: trimmed, bounded, no control or invisible characters, and refused when the
 /// redaction gate reads it as a credential, as an order's text is (decision 5.1).
-fn typed(raw: &str, max: usize, field: &'static str, lines: bool) -> Result<String, PurchaseError> {
+pub(crate) fn typed(
+    raw: &str,
+    max: usize,
+    field: &'static str,
+    lines: bool,
+) -> Result<String, PurchaseError> {
     if raw
         .chars()
         .any(|c| !(lines && matches!(c, '\n' | '\t')) && is_unsafe_char(c))
@@ -177,7 +195,7 @@ fn typed(raw: &str, max: usize, field: &'static str, lines: bool) -> Result<Stri
     Ok(text.to_string())
 }
 
-fn supplier_name(raw: &str) -> Result<String, PurchaseError> {
+pub(crate) fn supplier_name(raw: &str) -> Result<String, PurchaseError> {
     let name = typed(raw, 120, "supplier's name", false)?;
     // Punctuation alone counts as no name.
     if normal_form(&name).is_none() {
@@ -194,6 +212,16 @@ pub struct Header {
     pub deliver_to: String,
     /// One contact line, which may be left empty (decision 5.4).
     pub contact: String,
+}
+
+/// The sealed header: what [`Header`] holds and, on a purchase started from a slip that no
+/// supplier is joined to yet, the supplier's name as typed (decision 1.2).
+fn header_body(header: &Header, typed_name: &str) -> Json {
+    let mut body = header.body();
+    if let (false, Json::Obj(m)) = (typed_name.is_empty(), &mut body) {
+        m.insert("supplierName".to_string(), text(typed_name));
+    }
+    body
 }
 
 impl Header {
@@ -232,6 +260,11 @@ impl LineText {
         if !(1..=MAX_QUANTITY).contains(&self.quantity) {
             return Err(PurchaseError::Invalid("quantity"));
         }
+        self.cleaned_words()
+    }
+
+    /// The words alone. A line a slip started has no ordered quantity: it is 0.
+    pub(crate) fn cleaned_words(&self) -> Result<LineText, PurchaseError> {
         let line = LineText {
             part: typed(&self.part, 80, "part number", false)?,
             model: typed(&self.model, 80, "model", false)?,
@@ -248,7 +281,7 @@ impl LineText {
         Ok(line)
     }
 
-    fn body(&self) -> Json {
+    pub(crate) fn body(&self) -> Json {
         object(vec![
             ("description", text(&self.description)),
             ("model", text(&self.model)),
@@ -341,7 +374,12 @@ fn supplier_json(s: &Option<SupplierRef>) -> Json {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiverLine {
     pub id: String,
+    /// `quantity` is 0 when a slip started the line and nobody has said how many were ordered.
     pub text: LineText,
+    /// Units on slips that are not voided.
+    pub received: i64,
+    /// What the newest such slip for this line printed as back-ordered.
+    pub backorder: Option<i64>,
 }
 
 impl ReceiverLine {
@@ -350,6 +388,20 @@ impl ReceiverLine {
             unreachable!("a line's body is an object")
         };
         m.insert("id".to_string(), text(&self.id));
+        // Owed is worked out, never stored (decision 1.3); below zero is more than ordered.
+        let ordered = (self.text.quantity > 0).then_some(self.text.quantity);
+        let owed = ordered.map(|q| q - self.received);
+        if ordered.is_none() {
+            m.insert("quantity".to_string(), Json::Null);
+        }
+        m.insert("received".to_string(), Json::Int(self.received));
+        m.insert("owed".to_string(), owed.map_or(Json::Null, Json::Int));
+        m.insert(
+            "backorder".to_string(),
+            self.backorder.map_or(Json::Null, Json::Int),
+        );
+        let differs = matches!((self.backorder, owed), (Some(b), Some(o)) if b != o.max(0));
+        m.insert("backorderDiffers".to_string(), Json::Bool(differs));
         m
     }
 }
@@ -362,8 +414,13 @@ pub struct ReceiverPurchase {
     pub version: i64,
     pub state: State,
     pub supplier: Option<SupplierRef>,
+    /// The supplier's name as typed, while a slip-started purchase has no supplier.
+    pub typed_supplier: Option<String>,
     pub header: Header,
     pub lines: Vec<ReceiverLine>,
+    pub slips: Vec<SlipSummary>,
+    /// Files of kind `slip`, and no other (decision 3.4).
+    pub files: Vec<FileInfo>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_by: String,
@@ -382,6 +439,18 @@ impl ReceiverPurchase {
         m.insert("version".to_string(), Json::Int(self.version));
         m.insert("state".to_string(), text(self.state.as_str()));
         m.insert("supplier".to_string(), supplier_json(&self.supplier));
+        m.insert(
+            "typedSupplier".to_string(),
+            self.typed_supplier.as_deref().map_or(Json::Null, text),
+        );
+        m.insert(
+            "slips".to_string(),
+            Json::Arr(self.slips.iter().map(SlipSummary::to_json).collect()),
+        );
+        m.insert(
+            "files".to_string(),
+            Json::Arr(self.files.iter().map(FileInfo::to_json).collect()),
+        );
         m.insert(
             "lines".to_string(),
             Json::Arr(self.lines.iter().map(|l| Json::Obj(l.fields())).collect()),
@@ -411,6 +480,8 @@ pub struct FullPurchase {
     pub priced_at: Option<i64>,
     /// By line id.
     pub prices: BTreeMap<String, SetPrice>,
+    /// Every file, each with its kind. Answered in place of the receiver's list.
+    pub files: Vec<FullFile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +522,10 @@ impl PurchaseView {
                     })
                     .collect();
                 m.insert("lines".to_string(), Json::Arr(lines));
+                m.insert(
+                    "files".to_string(),
+                    Json::Arr(p.files.iter().map(FullFile::to_json).collect()),
+                );
                 m.insert("priceVersion".to_string(), Json::Int(p.price_version));
                 m.insert(
                     "pricedBy".to_string(),
@@ -473,6 +548,7 @@ pub struct Summary {
     pub version: i64,
     pub state: State,
     pub supplier: Option<SupplierRef>,
+    pub typed_supplier: Option<String>,
     pub po_number: String,
     pub lines: i64,
     pub created_at: i64,
@@ -488,6 +564,10 @@ impl Summary {
             ("poNumber", text(&self.po_number)),
             ("state", text(self.state.as_str())),
             ("supplier", supplier_json(&self.supplier)),
+            (
+                "typedSupplier",
+                self.typed_supplier.as_deref().map_or(Json::Null, text),
+            ),
             ("updatedAt", Json::Int(self.updated_at)),
             ("version", Json::Int(self.version)),
         ])
@@ -501,18 +581,18 @@ pub struct Answer<T> {
     pub body: T,
 }
 
-fn answer<T>(access: &Access, body: T) -> Answer<T> {
+pub(crate) fn answer<T>(access: &Access, body: T) -> Answer<T> {
     Answer {
         levels: access.levels.clone(),
         body,
     }
 }
 
-fn text(s: &str) -> Json {
+pub(crate) fn text(s: &str) -> Json {
     Json::Str(s.to_string())
 }
 
-fn object(fields: Vec<(&str, Json)>) -> Json {
+pub(crate) fn object(fields: Vec<(&str, Json)>) -> Json {
     Json::Obj(
         fields
             .into_iter()
@@ -525,22 +605,27 @@ fn object(fields: Vec<(&str, Json)>) -> Json {
 // Sealing and hashing
 // ---------------------------------------------------------------------------
 
-fn tenant(auth: &Authority<'_>) -> String {
+pub(crate) fn tenant(auth: &Authority<'_>) -> String {
     auth.ctx.tenant().to_string()
 }
 
-fn actor(auth: &Authority<'_>) -> String {
+pub(crate) fn actor(auth: &Authority<'_>) -> String {
     auth.ctx.actor().to_string()
 }
 
 fn index_key(auth: &Authority<'_>) -> Key32 {
-    let mut info = INDEX_LABEL.to_vec();
+    derived_key(auth, INDEX_LABEL)
+}
+
+/// A key derived from the tenant key under `label`.
+pub(crate) fn derived_key(auth: &Authority<'_>, label: &[u8]) -> Key32 {
+    let mut info = label.to_vec();
     info.extend_from_slice(tenant(auth).as_bytes());
     crypto::hkdf_expand(&auth.tenant_key.key, &info)
 }
 
 /// The keyed hash of one fact, or `None` when its form is empty.
-fn fact_hash(auth: &Authority<'_>, fact: &[u8], value: &str) -> Option<Vec<u8>> {
+pub(crate) fn fact_hash(auth: &Authority<'_>, fact: &[u8], value: &str) -> Option<Vec<u8>> {
     let normal = normal_form(value)?;
     let mut message = Vec::new();
     crypto::lp(&mut message, fact);
@@ -548,7 +633,7 @@ fn fact_hash(auth: &Authority<'_>, fact: &[u8], value: &str) -> Option<Vec<u8>> 
     Some(crypto::mac(index_key(auth).expose(), &message).to_vec())
 }
 
-fn supplier_hash(auth: &Authority<'_>, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn supplier_hash(auth: &Authority<'_>, name: &str) -> Option<Vec<u8>> {
     fact_hash(auth, b"supplier-name", name)
 }
 
@@ -619,7 +704,7 @@ fn line_aad(
     )
 }
 
-async fn seal(
+pub(crate) async fn seal(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     body: &Json,
@@ -628,11 +713,11 @@ async fn seal(
     Ok(org_sealed::seal_under(tx, auth, OrgKey::Purchases, body, aad).await?)
 }
 
-fn corrupt(what: &'static str) -> PurchaseError {
+pub(crate) fn corrupt(what: &'static str) -> PurchaseError {
     PurchaseError::Store(DesignError::Corrupt(what))
 }
 
-fn str_of(m: &mut BTreeMap<String, Json>, key: &str) -> Result<String, PurchaseError> {
+pub(crate) fn str_of(m: &mut BTreeMap<String, Json>, key: &str) -> Result<String, PurchaseError> {
     match m.remove(key) {
         Some(Json::Str(s)) => Ok(s),
         _ => Err(corrupt("purchase body")),
@@ -640,18 +725,18 @@ fn str_of(m: &mut BTreeMap<String, Json>, key: &str) -> Result<String, PurchaseE
 }
 
 /// Opens purchase rows, fetching each key epoch once.
-struct Opener<'a> {
+pub(crate) struct Opener<'a> {
     inner: org_sealed::Opener<'a>,
 }
 
 impl<'a> Opener<'a> {
-    fn new(auth: &'a Authority<'a>) -> Self {
+    pub(crate) fn new(auth: &'a Authority<'a>) -> Self {
         Opener {
             inner: org_sealed::Opener::under(auth, OrgKey::Purchases),
         }
     }
 
-    async fn open(
+    pub(crate) async fn open(
         &mut self,
         tx: &Transaction<'_>,
         epoch: i32,
@@ -671,12 +756,21 @@ impl<'a> Opener<'a> {
 }
 
 /// One entry on the organisation's chain: ids and who, never a value (decision 6).
-async fn record(
+pub(crate) async fn record(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     of: &[(&str, &str)],
 ) -> Result<(), PurchaseError> {
-    let entry_type = EntryType::PurchaseChanged;
+    record_as(tx, auth, EntryType::PurchaseChanged, of).await
+}
+
+/// [`record`] under the action word given.
+pub(crate) async fn record_as(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    entry_type: EntryType,
+    of: &[(&str, &str)],
+) -> Result<(), PurchaseError> {
     let mut fields: Vec<(&str, Json)> = of.iter().map(|(k, v)| (*k, text(v))).collect();
     fields.push(("actor", text(&actor(auth))));
     chains::append_org(
@@ -826,7 +920,7 @@ pub async fn rename_supplier(
     org_sealed::lock_list(tx, LIST, &tenant).await?;
     let row = tx
         .query_opt(
-            "SELECT version, revision, created_by FROM purchase_suppliers \
+            "SELECT version, revision, created_by, name_hash FROM purchase_suppliers \
               WHERE organisation_id = $1 AND id = $2 FOR UPDATE",
             &[&tenant, &supplier],
         )
@@ -839,6 +933,11 @@ pub async fn rename_supplier(
     }
     let hash = supplier_hash(auth, &name);
     supplier_is_free(tx, &tenant, &hash, supplier).await?;
+    // Its slips now carry another name (decision 8.4). Creating a supplier moves no slip.
+    let was: Option<Vec<u8>> = row.get(3);
+    if let (Some(new), true) = (&hash, hash != was) {
+        purchase_slips::refuse_renamed(tx, auth, supplier, new).await?;
+    }
     let body = object(vec![("name", text(&name))]);
     let sealed = seal(tx, auth, &body, |e| {
         supplier_aad(&tenant, supplier, revision + 1, &created_by, e)
@@ -879,15 +978,15 @@ const PURCHASE_COLUMNS: &str = "id, supplier_id, version, revision, \
      closed_at IS NOT NULL, voided_at IS NOT NULL, created_by, \
      extract(epoch from created_at)::bigint, updated_by, \
      extract(epoch from updated_at)::bigint, price_version, price_by, \
-     extract(epoch from price_at)::bigint, key_epoch, nonce, ciphertext";
+     extract(epoch from price_at)::bigint, key_epoch, nonce, ciphertext, typed_name_hash";
 
 /// A purchase's plain columns and its sealed header.
-struct Row {
-    id: String,
-    supplier: Option<String>,
-    version: i64,
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) supplier: Option<String>,
+    pub(crate) version: i64,
     revision: i64,
-    state: State,
+    pub(crate) state: State,
     created_by: String,
     created_at: i64,
     updated_by: String,
@@ -898,6 +997,7 @@ struct Row {
     epoch: i32,
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
+    typed_name_hash: Option<Vec<u8>>,
 }
 
 impl Row {
@@ -925,15 +1025,30 @@ impl Row {
             epoch: row.get(13),
             nonce: row.get(14),
             ciphertext: row.get(15),
+            typed_name_hash: row.get(16),
         }
     }
 
-    async fn header(
+    /// The keyed hash of the supplier's name its slips are compared by: the supplier's, or the
+    /// one typed (decision 1.5).
+    pub(crate) async fn name_hash(
+        &self,
+        tx: &Transaction<'_>,
+        tenant: &str,
+    ) -> Result<Option<Vec<u8>>, PurchaseError> {
+        match &self.supplier {
+            None => Ok(self.typed_name_hash.clone()),
+            Some(id) => supplier_name_hash(tx, tenant, id).await,
+        }
+    }
+
+    /// The sealed header, and the supplier's name as typed (empty once one is joined).
+    pub(crate) async fn words(
         &self,
         tx: &Transaction<'_>,
         tenant: &str,
         opener: &mut Opener<'_>,
-    ) -> Result<Header, PurchaseError> {
+    ) -> Result<(Header, String), PurchaseError> {
         let aad = header_aad(
             tenant,
             &self.id,
@@ -946,16 +1061,37 @@ impl Row {
         let mut body = opener
             .open(tx, self.epoch, &self.nonce, &self.ciphertext, &aad)
             .await?;
-        Ok(Header {
+        let typed_name = match body.remove("supplierName") {
+            Some(Json::Str(name)) => name,
+            None => String::new(),
+            _ => return Err(corrupt("purchase body")),
+        };
+        let header = Header {
             po_number: str_of(&mut body, "po")?,
             deliver_to: str_of(&mut body, "deliverTo")?,
             contact: str_of(&mut body, "contact")?,
-        })
+        };
+        Ok((header, typed_name))
     }
 }
 
+async fn supplier_name_hash(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    supplier: &str,
+) -> Result<Option<Vec<u8>>, PurchaseError> {
+    Ok(tx
+        .query_opt(
+            "SELECT name_hash FROM purchase_suppliers WHERE organisation_id = $1 AND id = $2",
+            &[&tenant, &supplier],
+        )
+        .await?
+        .ok_or_else(not_there)?
+        .get(0))
+}
+
 /// One purchase row; `lock` holds it to the end of the transaction.
-async fn purchase_row(
+pub(crate) async fn purchase_row(
     tx: &Transaction<'_>,
     tenant: &str,
     id: &str,
@@ -982,7 +1118,9 @@ async fn receiver_side(
 ) -> Result<ReceiverPurchase, PurchaseError> {
     let tenant = tenant(auth);
     let mut opener = Opener::new(auth);
-    let header = row.header(tx, &tenant, &mut opener).await?;
+    let (header, typed_name) = row.words(tx, &tenant, &mut opener).await?;
+    let slips = purchase_slips::summaries(tx, auth, &row.id).await?;
+    let tally = purchase_slips::tally(tx, auth, &row.id, &slips).await?;
     let supplier = match &row.supplier {
         None => None,
         Some(id) => {
@@ -1023,7 +1161,10 @@ async fn receiver_side(
             Some(Json::Int(n)) => n,
             _ => return Err(corrupt("purchase line")),
         };
+        let (received, backorder) = tally.get(&id).copied().unwrap_or((0, None));
         lines.push(ReceiverLine {
+            received,
+            backorder,
             id,
             text: LineText {
                 part: str_of(&mut body, "part")?,
@@ -1040,8 +1181,11 @@ async fn receiver_side(
         version: row.version,
         state: row.state,
         supplier,
+        typed_supplier: (!typed_name.is_empty()).then_some(typed_name),
         header,
         lines,
+        slips,
+        files: purchase_files::slip_files(tx, auth, &row.id).await?,
         created_by: row.created_by.clone(),
         created_at: row.created_at,
         updated_by: row.updated_by.clone(),
@@ -1092,7 +1236,7 @@ async fn price_side(
 }
 
 /// The answer this caller gets for `purchase`: the one place that chooses between the two.
-async fn view(
+pub(crate) async fn view(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     access: &Access,
@@ -1107,6 +1251,7 @@ async fn view(
             priced_by: row.priced_by.clone(),
             priced_at: row.priced_at,
             prices: price_side(tx, auth, &row.id).await?,
+            files: purchase_files::every_file(tx, auth, &row.id).await?,
         })
     } else {
         PurchaseView::Receiver(seen)
@@ -1158,8 +1303,9 @@ pub async fn list(
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
         let row = Row::read(r);
-        let header = row.header(tx, &tenant, &mut opener).await?;
+        let (header, typed_name) = row.words(tx, &tenant, &mut opener).await?;
         out.push(Summary {
+            typed_supplier: (!typed_name.is_empty()).then_some(typed_name),
             supplier: row.supplier.as_ref().map(|id| SupplierRef {
                 id: id.clone(),
                 name: names.get(id).cloned().unwrap_or_default(),
@@ -1174,6 +1320,32 @@ pub async fn list(
         });
     }
     Ok(answer(&access, out))
+}
+
+/// The supplier's name as the purchase has it: the supplier's, or the one typed.
+pub(crate) async fn supplier_called(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    row: &Row,
+) -> Result<String, PurchaseError> {
+    let tenant = tenant(auth);
+    let mut opener = Opener::new(auth);
+    match &row.supplier {
+        None => Ok(row.words(tx, &tenant, &mut opener).await?.1),
+        Some(id) => {
+            let found = tx
+                .query_opt(
+                    &format!(
+                        "SELECT {SUPPLIER_COLUMNS} FROM purchase_suppliers \
+                          WHERE organisation_id = $1 AND id = $2"
+                    ),
+                    &[&tenant, id],
+                )
+                .await?
+                .ok_or_else(|| corrupt("purchase's supplier"))?;
+            Ok(open_supplier(tx, &tenant, &mut opener, &found).await?.name)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,7 +1406,7 @@ pub async fn create(
     let hash = po_hash(auth, &header.po_number);
     po_is_free(tx, &tenant, supplier, &hash, "").await?;
     let id = ids::new_ulid().to_string();
-    let sealed = seal(tx, auth, &header.body(), |e| {
+    let sealed = seal(tx, auth, &header_body(&header, ""), |e| {
         header_aad(&tenant, &id, supplier, State::Open, 1, &by, e)
     })
     .await?;
@@ -1259,8 +1431,69 @@ pub async fn create(
     view(tx, auth, &access, &id).await
 }
 
+/// A purchase started from a slip (decision 1.2): no supplier, the name as typed, and the
+/// slip's lines in their order. The caller holds the list lock and has checked access and the
+/// waiting caps. Answers the purchase's id and the lines'.
+pub(crate) async fn insert_started(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    typed_name: &str,
+    lines: &[LineText],
+) -> Result<(String, Vec<String>), PurchaseError> {
+    let (tenant, by) = (tenant(auth), actor(auth));
+    let header = Header::default();
+    let id = ids::new_ulid().to_string();
+    let hash = supplier_hash(auth, typed_name);
+    let sealed = seal(tx, auth, &header_body(&header, typed_name), |e| {
+        header_aad(&tenant, &id, "", State::Open, 1, &by, e)
+    })
+    .await?;
+    tx.execute(
+        "INSERT INTO purchases \
+             (organisation_id, id, typed_name_hash, created_by, updated_by, key_epoch, nonce, \
+              ciphertext) \
+         VALUES ($1, $2, $3, $4, $4, $5, $6, $7)",
+        &[
+            &tenant,
+            &id,
+            &hash,
+            &by,
+            &sealed.epoch,
+            &sealed.nonce,
+            &sealed.ciphertext,
+        ],
+    )
+    .await?;
+    let line_ids: Vec<String> = lines.iter().map(|_| ids::new_ulid().to_string()).collect();
+    let bodies: Vec<Json> = lines.iter().map(LineText::body).collect();
+    let sealed = org_sealed::seal_many_purchases(tx, auth, &bodies, |i, e| {
+        line_aad(AAD_LINE, &tenant, &id, &line_ids[i], 1, &by, e)
+    })
+    .await?;
+    for (line, sealed) in line_ids.iter().zip(&sealed) {
+        // The clock, so the lines list in the slip's order.
+        tx.execute(
+            "INSERT INTO purchase_lines \
+                 (organisation_id, id, purchase_id, created_by, created_at, updated_by, \
+                  key_epoch, nonce, ciphertext) \
+             VALUES ($1, $2, $3, $4, clock_timestamp(), $4, $5, $6, $7)",
+            &[
+                &tenant,
+                line,
+                &id,
+                &by,
+                &sealed.epoch,
+                &sealed.nonce,
+                &sealed.ciphertext,
+            ],
+        )
+        .await?;
+    }
+    Ok((id, line_ids))
+}
+
 /// The row locked, at the version the caller saw.
-async fn locked_at(
+pub(crate) async fn locked_at(
     tx: &Transaction<'_>,
     tenant: &str,
     purchase: &str,
@@ -1275,9 +1508,10 @@ async fn locked_at(
     Ok(row)
 }
 
-const VOIDED: &str = "this purchase is voided";
+pub(crate) const VOIDED: &str = "this purchase is voided";
 
 /// Write the header again, sealed for the supplier and state given, and move the version.
+/// `typed_name` is empty when there is a supplier.
 #[allow(clippy::too_many_arguments)]
 async fn rewrite(
     tx: &Transaction<'_>,
@@ -1285,12 +1519,17 @@ async fn rewrite(
     row: &Row,
     header: &Header,
     supplier: Option<&str>,
+    typed_name: &str,
     hash: &Option<Vec<u8>>,
     state: State,
 ) -> Result<(), PurchaseError> {
     let (tenant, by) = (tenant(auth), actor(auth));
     let revision = row.revision + 1;
-    let sealed = seal(tx, auth, &header.body(), |e| {
+    let typed_name_hash = match supplier {
+        Some(_) => None,
+        None => supplier_hash(auth, typed_name),
+    };
+    let sealed = seal(tx, auth, &header_body(header, typed_name), |e| {
         header_aad(
             &tenant,
             &row.id,
@@ -1316,7 +1555,8 @@ async fn rewrite(
                 closed_by = CASE WHEN $10 THEN $6 WHEN $11 THEN NULL ELSE closed_by END, \
                 closed_at = CASE WHEN $10 THEN now() WHEN $11 THEN NULL ELSE closed_at END, \
                 voided_by = CASE WHEN $12 THEN $6 ELSE voided_by END, \
-                voided_at = CASE WHEN $12 THEN now() ELSE voided_at END \
+                voided_at = CASE WHEN $12 THEN now() ELSE voided_at END, \
+                typed_name_hash = $13 \
           WHERE organisation_id = $1 AND id = $2",
         &[
             &tenant,
@@ -1331,6 +1571,7 @@ async fn rewrite(
             &close,
             &reopen,
             &void,
+            &typed_name_hash,
         ],
     )
     .await?;
@@ -1355,7 +1596,7 @@ pub async fn change(
     supplier_exists(tx, &tenant, supplier).await?;
     let hash = po_hash(auth, &header.po_number);
     if row.state == State::Voided {
-        let was = row.header(tx, &tenant, &mut Opener::new(auth)).await?;
+        let (was, _) = row.words(tx, &tenant, &mut Opener::new(auth)).await?;
         let emptied = Header {
             contact: String::new(),
             ..was
@@ -1365,8 +1606,26 @@ pub async fn change(
         }
     } else {
         po_is_free(tx, &tenant, supplier, &hash, purchase).await?;
+        // Joining a supplier moves this purchase's slips under its name (decision 8.4).
+        if row.supplier.as_deref() != Some(supplier) {
+            let was = row.name_hash(tx, &tenant).await?;
+            let new = supplier_name_hash(tx, &tenant, supplier).await?;
+            if let (Some(new), true) = (&new, new != was) {
+                purchase_slips::refuse_joined(tx, auth, purchase, new).await?;
+            }
+        }
     }
-    rewrite(tx, auth, &row, &header, Some(supplier), &hash, row.state).await?;
+    rewrite(
+        tx,
+        auth,
+        &row,
+        &header,
+        Some(supplier),
+        "",
+        &hash,
+        row.state,
+    )
+    .await?;
     record(tx, auth, &[("purchase", purchase), ("supplier", supplier)]).await?;
     view(tx, auth, &access, purchase).await
 }
@@ -1388,6 +1647,17 @@ pub async fn turn(
 ) -> Result<Answer<PurchaseView>, PurchaseError> {
     let access = purchase_access::require(tx, auth, Need::Edit).await?;
     let tenant = tenant(auth);
+    // A void ends offers and claims, so it takes their Unsorted entries first, then the list
+    // (decisions 7.3 and 8.5). Closing blocks nothing and touches no unit.
+    let units = Units::Purchase(purchase);
+    let offers = match turn {
+        Turn::Void => {
+            let offers = purchase_slips::lock_offers(tx, &tenant, units).await?;
+            org_sealed::lock_list(tx, LIST, &tenant).await?;
+            Some(offers)
+        }
+        Turn::Close | Turn::Reopen => None,
+    };
     let row = locked_at(tx, &tenant, purchase, if_version).await?;
     let to = match (turn, row.state) {
         (_, State::Voided) => return Err(PurchaseError::State(VOIDED)),
@@ -1397,10 +1667,26 @@ pub async fn turn(
         (Turn::Close, _) => return Err(PurchaseError::State("this purchase is already closed")),
         (Turn::Reopen, _) => return Err(PurchaseError::State("this purchase is not closed")),
     };
-    let header = row.header(tx, &tenant, &mut Opener::new(auth)).await?;
+    if let Some(offers) = &offers {
+        purchase_slips::refuse_held(tx, &tenant, units, offers).await?;
+    }
+    let (header, typed_name) = row.words(tx, &tenant, &mut Opener::new(auth)).await?;
     let hash = po_hash(auth, &header.po_number);
-    rewrite(tx, auth, &row, &header, row.supplier.as_deref(), &hash, to).await?;
+    rewrite(
+        tx,
+        auth,
+        &row,
+        &header,
+        row.supplier.as_deref(),
+        &typed_name,
+        &hash,
+        to,
+    )
+    .await?;
     record(tx, auth, &[("purchase", purchase)]).await?;
+    if let Some(offers) = &offers {
+        purchase_slips::release(tx, auth, units, offers).await?;
+    }
     view(tx, auth, &access, purchase).await
 }
 
@@ -1409,13 +1695,29 @@ pub async fn turn(
 // ---------------------------------------------------------------------------
 
 /// Move the side every level sees.
-async fn touch(
+pub(crate) async fn touch(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     purchase: &str,
 ) -> Result<(), PurchaseError> {
     tx.execute(
         "UPDATE purchases SET version = version + 1, updated_by = $3, updated_at = now() \
+          WHERE organisation_id = $1 AND id = $2",
+        &[&tenant(auth), &purchase, &actor(auth)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Move the price side, which a receiver never sees (decision 3.3).
+pub(crate) async fn touch_prices(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    purchase: &str,
+) -> Result<(), PurchaseError> {
+    tx.execute(
+        "UPDATE purchases SET price_version = price_version + 1, price_by = $3, \
+                price_at = now() \
           WHERE organisation_id = $1 AND id = $2",
         &[&tenant(auth), &purchase, &actor(auth)],
     )
@@ -1596,13 +1898,7 @@ pub async fn set_price(
         ],
     )
     .await?;
-    tx.execute(
-        "UPDATE purchases SET price_version = price_version + 1, price_by = $3, \
-                price_at = now() \
-          WHERE organisation_id = $1 AND id = $2",
-        &[&tenant, &purchase, &by],
-    )
-    .await?;
+    touch_prices(tx, auth, purchase).await?;
     record(tx, auth, &[("purchase", purchase), ("line", line_id)]).await?;
     view(tx, auth, &access, purchase).await
 }

@@ -811,16 +811,17 @@ async fn count_write_under_org_key(
     tx: &Transaction<'_>,
     tenant: &str,
     epoch: i32,
+    messages: i64,
     kind: &OrgKeyKind,
 ) -> Result<i64, KeyStoreError> {
     let row = tx
         .query_one(
             &format!(
-                "UPDATE {} SET writes_under_key = writes_under_key + 1 \
+                "UPDATE {} SET writes_under_key = writes_under_key + $3 \
                  WHERE organisation_id = $1 AND key_epoch = $2 RETURNING writes_under_key",
                 kind.table
             ),
-            &[&tenant, &epoch],
+            &[&tenant, &epoch, &messages],
         )
         .await?;
     let count: i64 = row.get(0);
@@ -864,7 +865,17 @@ pub async fn count_write_under_purchase_key(
     tenant: &str,
     epoch: i32,
 ) -> Result<i64, KeyStoreError> {
-    count_write_under_org_key(tx, tenant, epoch, &PURCHASE_KEY).await
+    count_write_under_org_key(tx, tenant, epoch, 1, &PURCHASE_KEY).await
+}
+
+/// Count `messages` AEAD messages under a purchases key at once.
+pub async fn count_writes_under_purchase_key(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    epoch: i32,
+    messages: i64,
+) -> Result<i64, KeyStoreError> {
+    count_write_under_org_key(tx, tenant, epoch, messages, &PURCHASE_KEY).await
 }
 
 /// Open a **retired** organisation content key, for reading an entry written
@@ -1571,7 +1582,7 @@ pub async fn count_write_under_org_content_key(
     tenant: &str,
     epoch: i32,
 ) -> Result<i64, KeyStoreError> {
-    count_write_under_org_key(tx, tenant, epoch, &ORG_CONTENT_KEY).await
+    count_write_under_org_key(tx, tenant, epoch, 1, &ORG_CONTENT_KEY).await
 }
 
 /// Count one write under a design key — **a detector, never the nonce source**

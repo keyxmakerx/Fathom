@@ -528,6 +528,8 @@ impl crate::signed::SignedRoutes for DesignApiState {
     fn shape(&self, method: &str, route_path: &str) -> crate::signed::RouteShape {
         let body_cap = if is_file_route(method, route_path) {
             MAX_FILE_BODY
+        } else if purchase_routes::is_upload_route(method, route_path) {
+            purchase_routes::MAX_FILE_BODY
         } else if is_large_body_route(method, route_path) {
             MAX_SIGNED_BODY
         } else if is_change_route(method, route_path) {

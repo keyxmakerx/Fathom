@@ -6,6 +6,11 @@
 //! Receive alone is answered the purchase with no price field in it; `"price"` on each line,
 //! `"priceVersion"`, `"pricedBy"` and `"pricedAt"` are there for Read and Edit only.
 //!
+//! A purchase also has `"typedSupplier"` (until a supplier is joined), `"slips"` and `"files"`,
+//! and each line `"received"`, `"owed"`, `"backorder"` and `"backorderDiffers"`. `"quantity"`
+//! and `"owed"` are null on a line a slip started. A receiver's `"files"` are the `slip` ones;
+//! Read and Edit are listed every file, each with `"kind"` and `"revision"`.
+//!
 //! - `GET|POST /organisations/{o}/purchase-suppliers`: `{"suppliers": [{id, name, version}]}`;
 //!   create takes `{"name"}`.
 //! - `POST /organisations/{o}/purchase-suppliers/{supplier}/rename`: `{"name", "ifVersion"}`.
@@ -17,7 +22,25 @@
 //! - `POST .../{purchase}/lines`: `{"ifVersion", "quantity", "part"?, "model"?,
 //!   "description"?, "useAt"?, "note"?}`; `.../lines/{line}` takes the same, all of them.
 //! - `POST .../{purchase}/lines/{line}/price`: `{"ifPriceVersion", "amount", "currency"}`.
-//! - A clash answers 409 `{"clash": "po"|"supplier", "id"}`.
+//! - A clash answers 409 `{"clash": "po"|"supplier", "id"}`; a slip already recorded,
+//!   `{"clash": "slip", "recorded": {slip, purchase, supplier, number, units, by, byName,
+//!   at}}`; "Is it one of these?", `{"question": [those]}`, and nothing was saved. Send again
+//!   with `"shown"` naming their slip ids.
+//! - `POST /organisations/{o}/purchase-slips`, a purchase started from a slip:
+//!   `{"receiveId", "supplierName", "number", "lines": [{part, model, description, note,
+//!   backorder?}], "units": [{"line": place in "lines", "serial"?}], "shown"?, "reason"?}`.
+//! - `POST .../{purchase}/slips`: `{"receiveId", "ifVersion", "number", "units": [{"line": id,
+//!   "serial"?}], "backorders"?: [{line, count}], "shown"?, "reason"?}`. Both answer
+//!   `{"level", "received": {"purchase", "slip": id}}`.
+//! - `GET .../{purchase}/slips/{slip}`: the slip and its units.
+//! - `POST .../slips/{slip}/number`: `{"ifVersion", "number"}`; `/units`: `{"ifVersion",
+//!   "units": [{"id"?, "line", "serial"?}], "backorders"?}`, the slip as it should be; `/void`:
+//!   `{"ifVersion"}`. `ifVersion` is the purchase's.
+//! - `POST .../{purchase}/files?kind=order|slip|slip_priced`: the body is
+//!   `u32_le(name length) ‖ name ‖ file bytes`. Answers `{"level", "added": {"purchase",
+//!   "file": id or null}}`.
+//! - `GET .../{purchase}/files/{file}`: a download. `POST .../files/{file}/kind`:
+//!   `{"ifRevision", "kind"}`; `/delete`: `{"ifRevision"}`.
 //! - `GET /organisations/{o}/purchase-grants`, `POST .../propose` with `{"subject", "sort",
 //!   "level": [..], "ends", "covers": [..], "key"}`, and `POST .../sign` with the proposal's
 //!   fields and `"signature"`. A root Steward's.
@@ -33,16 +56,42 @@ use fathom_canon::Json;
 
 use super::body::{fpr, malformed, need_int, need_str, opt_str, signature};
 use super::{
-    authority_refusal_response, begin_org, json_response, object_body, DesignApiState, RouteError,
-    Signed,
+    authority_refusal_response, begin_org, download_response, json_response, object_body,
+    DesignApiState, RouteError, Signed,
 };
 use crate::crypto::{hex, unhex};
 use crate::grants::Authority;
+use crate::purchase_files::{self, Kind, MAX_NAME_CHARS};
 use crate::purchase_grants::{self, GrantProposal, GrantRequest, GrantView, Level, Sort};
+use crate::purchase_slips::{
+    self, Backorder, NewUnit, Receive, Received, Start, StartLine, StartUnit, UnitEdit,
+};
 use crate::purchases::{
     self, Answer, Clash, Header, LineText, Price, PurchaseError, PurchaseView, Turn,
 };
 use crate::sessions::SessionError;
+
+/// A name's bytes: its characters at UTF-8's widest.
+const MAX_NAME_BYTES: usize = MAX_NAME_CHARS * 4;
+
+/// The most an upload's body holds: the length, the name and the file.
+pub(super) const MAX_FILE_BODY: usize = 4 + MAX_NAME_BYTES + purchase_files::MAX_FILE_BYTES;
+
+/// True for the upload route, `POST .../purchases/{purchase}/files`. Path shape only.
+pub(super) fn is_upload_route(method: &str, path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    method == "POST"
+        && matches!(
+            segments.as_slice(),
+            [
+                "organisations",
+                _organisation,
+                "purchases",
+                _purchase,
+                "files"
+            ]
+        )
+}
 
 pub(super) fn routes() -> Router<DesignApiState> {
     Router::new()
@@ -87,6 +136,46 @@ pub(super) fn routes() -> Router<DesignApiState> {
             post(price_handler),
         )
         .route(
+            "/organisations/{organisation}/purchase-slips",
+            post(start_slip_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/slips",
+            post(record_slip_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/slips/{slip}",
+            get(read_slip_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/slips/{slip}/number",
+            post(slip_number_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/slips/{slip}/units",
+            post(slip_units_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/slips/{slip}/void",
+            post(slip_void_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/files",
+            post(add_file_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/files/{file}",
+            get(read_file_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/files/{file}/kind",
+            post(file_kind_handler),
+        )
+        .route(
+            "/organisations/{organisation}/purchases/{purchase}/files/{file}/delete",
+            post(delete_file_handler),
+        )
+        .route(
             "/organisations/{organisation}/purchase-grants",
             get(grants_handler),
         )
@@ -103,21 +192,25 @@ pub(super) fn routes() -> Router<DesignApiState> {
 pub(super) fn purchase_error_response(e: PurchaseError) -> Response {
     match e {
         PurchaseError::Authority(inner) => authority_refusal_response(&inner),
-        PurchaseError::Invalid(_) | PurchaseError::LooksSecret(_) => {
+        PurchaseError::Invalid(_)
+        | PurchaseError::LooksSecret(_)
+        | PurchaseError::FileRefused(_) => {
             (StatusCode::UNPROCESSABLE_ENTITY, format!("{e}\n")).into_response()
         }
+        PurchaseError::SlipRecorded(found) => conflict(object(vec![
+            ("clash", text("slip")),
+            ("recorded", found.to_json()),
+        ])),
+        PurchaseError::Question(found) => conflict(object(vec![(
+            "question",
+            Json::Arr(found.iter().map(|c| c.to_json()).collect()),
+        )])),
         PurchaseError::Clash { what, id } => {
             let what = match what {
                 Clash::Supplier => "supplier",
                 Clash::PoNumber => "po",
             };
-            let body = object(vec![("clash", text(what)), ("id", text(&id))]);
-            (
-                StatusCode::CONFLICT,
-                [(header::CONTENT_TYPE, "application/json")],
-                body.to_canonical_bytes(),
-            )
-                .into_response()
+            conflict(object(vec![("clash", text(what)), ("id", text(&id))]))
         }
         PurchaseError::State(_) | PurchaseError::Changed { .. } | PurchaseError::Full(_) => {
             (StatusCode::CONFLICT, format!("{e}\n")).into_response()
@@ -127,6 +220,15 @@ pub(super) fn purchase_error_response(e: PurchaseError) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "refused\n").into_response()
         }
     }
+}
+
+fn conflict(body: Json) -> Response {
+    (
+        StatusCode::CONFLICT,
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_canonical_bytes(),
+    )
+        .into_response()
 }
 
 fn text(s: &str) -> Json {
@@ -393,6 +495,317 @@ async fn price_handler(
     };
     let out = in_org!(state, signed, organisation, |tx, auth| {
         purchases::set_price(&tx, &auth, &which, &line_id, version, &price).await?
+    });
+    Ok(purchase(out))
+}
+
+// ---- slips ----
+
+/// A list of objects, each with only the keys allowed. Absent is empty.
+fn objects(
+    m: &mut BTreeMap<String, Json>,
+    key: &str,
+    allowed: &[&str],
+) -> Result<Vec<BTreeMap<String, Json>>, RouteError> {
+    match m.remove(key) {
+        None => Ok(Vec::new()),
+        Some(Json::Arr(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Json::Obj(o) if o.keys().all(|k| allowed.contains(&k.as_str())) => Ok(o),
+                _ => Err(malformed("request body")),
+            })
+            .collect(),
+        Some(_) => Err(malformed("request body")),
+    }
+}
+
+fn optional_strings(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Vec<String>, RouteError> {
+    if m.contains_key(key) {
+        strings(m, key)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn backorder_list(m: &mut BTreeMap<String, Json>) -> Result<Vec<Backorder>, RouteError> {
+    objects(m, "backorders", &["line", "count"])?
+        .into_iter()
+        .map(|mut b| {
+            Ok(Backorder {
+                line: need_str(&mut b, "line")?,
+                count: need_int(&mut b, "count")?,
+            })
+        })
+        .collect()
+}
+
+fn received(answer: Answer<Received>) -> Response {
+    answered("received", answer, |r| {
+        object(vec![
+            ("purchase", r.purchase.to_json()),
+            ("slip", text(&r.slip)),
+        ])
+    })
+}
+
+async fn record_slip_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let which = id(&which)?;
+    let mut m = object_body(
+        &signed.body,
+        &[
+            "receiveId",
+            "ifVersion",
+            "number",
+            "units",
+            "backorders",
+            "shown",
+            "reason",
+        ],
+    )?;
+    let receive = Receive {
+        receive_id: need_str(&mut m, "receiveId")?,
+        if_version: need_int(&mut m, "ifVersion")?,
+        number: words(&mut m, "number")?,
+        units: objects(&mut m, "units", &["line", "serial"])?
+            .into_iter()
+            .map(|mut u| {
+                Ok(NewUnit {
+                    line: need_str(&mut u, "line")?,
+                    serial: words(&mut u, "serial")?,
+                })
+            })
+            .collect::<Result<_, RouteError>>()?,
+        backorders: backorder_list(&mut m)?,
+        shown: optional_strings(&mut m, "shown")?,
+        reason: words(&mut m, "reason")?,
+    };
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &which, &receive).await?
+    });
+    Ok(received(out))
+}
+
+async fn start_slip_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(
+        &signed.body,
+        &[
+            "receiveId",
+            "supplierName",
+            "number",
+            "lines",
+            "units",
+            "shown",
+            "reason",
+        ],
+    )?;
+    let lines = objects(
+        &mut m,
+        "lines",
+        &["part", "model", "description", "note", "backorder"],
+    )?
+    .into_iter()
+    .map(|mut l| {
+        let backorder = match l.remove("backorder") {
+            None | Some(Json::Null) => None,
+            Some(Json::Int(n)) => Some(n),
+            Some(_) => return Err(malformed("request body")),
+        };
+        Ok(StartLine {
+            part: words(&mut l, "part")?,
+            model: words(&mut l, "model")?,
+            description: words(&mut l, "description")?,
+            note: words(&mut l, "note")?,
+            backorder,
+        })
+    })
+    .collect::<Result<_, RouteError>>()?;
+    let units = objects(&mut m, "units", &["line", "serial"])?
+        .into_iter()
+        .map(|mut u| {
+            Ok(StartUnit {
+                line: usize::try_from(need_int(&mut u, "line")?)
+                    .map_err(|_| malformed("request body"))?,
+                serial: words(&mut u, "serial")?,
+            })
+        })
+        .collect::<Result<_, RouteError>>()?;
+    let start = Start {
+        receive_id: need_str(&mut m, "receiveId")?,
+        supplier_name: need_str(&mut m, "supplierName")?,
+        number: words(&mut m, "number")?,
+        lines,
+        units,
+        shown: optional_strings(&mut m, "shown")?,
+        reason: words(&mut m, "reason")?,
+    };
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &start).await?
+    });
+    Ok(received(out))
+}
+
+async fn read_slip_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, slip)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, slip) = (id(&which)?, id(&slip)?);
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::read(&tx, &auth, &which, &slip).await?
+    });
+    Ok(answered("slip", out, |s| s.to_json()))
+}
+
+async fn slip_number_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, slip)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, slip) = (id(&which)?, id(&slip)?);
+    let mut m = object_body(&signed.body, &["ifVersion", "number"])?;
+    let version = need_int(&mut m, "ifVersion")?;
+    let number = need_str(&mut m, "number")?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::correct_number(&tx, &auth, &which, &slip, version, &number).await?
+    });
+    Ok(purchase(out))
+}
+
+async fn slip_units_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, slip)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, slip) = (id(&which)?, id(&slip)?);
+    let mut m = object_body(&signed.body, &["ifVersion", "units", "backorders"])?;
+    let version = need_int(&mut m, "ifVersion")?;
+    // All of the slip: a request without the list is not an empty slip.
+    if !m.contains_key("units") {
+        return Err(malformed("request body"));
+    }
+    let units: Vec<UnitEdit> = objects(&mut m, "units", &["id", "line", "serial"])?
+        .into_iter()
+        .map(|mut u| {
+            Ok(UnitEdit {
+                id: opt_str(&mut u, "id")?,
+                line: need_str(&mut u, "line")?,
+                serial: words(&mut u, "serial")?,
+            })
+        })
+        .collect::<Result<_, RouteError>>()?;
+    let backorders = backorder_list(&mut m)?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::correct_units(&tx, &auth, &which, &slip, version, &units, &backorders)
+            .await?
+    });
+    Ok(purchase(out))
+}
+
+async fn slip_void_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, slip)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, slip) = (id(&which)?, id(&slip)?);
+    let mut m = object_body(&signed.body, &["ifVersion"])?;
+    let version = need_int(&mut m, "ifVersion")?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_slips::void(&tx, &auth, &which, &slip, version).await?
+    });
+    Ok(purchase(out))
+}
+
+// ---- files ----
+
+fn kind_of(raw: &str) -> Result<Kind, RouteError> {
+    Kind::parse(raw).ok_or_else(|| malformed("kind"))
+}
+
+/// The upload's body: `u32_le(name length) ‖ name ‖ bytes`. The name is in the body so that it
+/// is in no URL.
+fn named_file(body: &[u8]) -> Result<(&str, &[u8]), RouteError> {
+    let (length, rest) = body
+        .split_first_chunk::<4>()
+        .ok_or_else(|| malformed("request body"))?;
+    let length = u32::from_le_bytes(*length) as usize;
+    if length > MAX_NAME_BYTES || length > rest.len() {
+        return Err(malformed("file name"));
+    }
+    let (name, bytes) = rest.split_at(length);
+    let name = core::str::from_utf8(name).map_err(|_| malformed("file name"))?;
+    Ok((name, bytes))
+}
+
+async fn add_file_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which)): PathExtractor<(String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let which = id(&which)?;
+    // No kind is chosen for anyone (decision 3.4).
+    let kind = kind_of(
+        signed
+            .query_param("kind")
+            .ok_or_else(|| malformed("kind"))?,
+    )?;
+    let (name, bytes) = named_file(&signed.body)?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_files::add(&tx, &auth, &which, kind, name, bytes).await?
+    });
+    Ok(answered("added", out, |a| {
+        object(vec![
+            ("file", a.file.as_deref().map_or(Json::Null, text)),
+            ("purchase", a.purchase.to_json()),
+        ])
+    }))
+}
+
+async fn read_file_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, file)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, file) = (id(&which)?, id(&file)?);
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_files::read(&tx, &auth, &which, &file).await?
+    });
+    Ok(download_response(out))
+}
+
+async fn file_kind_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, file)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, file) = (id(&which)?, id(&file)?);
+    let mut m = object_body(&signed.body, &["ifRevision", "kind"])?;
+    let revision = need_int(&mut m, "ifRevision")?;
+    let kind = kind_of(&need_str(&mut m, "kind")?)?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_files::change_kind(&tx, &auth, &which, &file, revision, kind).await?
+    });
+    Ok(purchase(out))
+}
+
+async fn delete_file_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor((organisation, which, file)): PathExtractor<(String, String, String)>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let (which, file) = (id(&which)?, id(&file)?);
+    let mut m = object_body(&signed.body, &["ifRevision"])?;
+    let revision = need_int(&mut m, "ifRevision")?;
+    let out = in_org!(state, signed, organisation, |tx, auth| {
+        purchase_files::delete(&tx, &auth, &which, &file, revision).await?
     });
     Ok(purchase(out))
 }
