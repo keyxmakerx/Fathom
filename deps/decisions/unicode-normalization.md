@@ -1,12 +1,13 @@
 # `unicode-normalization`, recorded 2026-12-25
 
-**Approval: NOT YET GIVEN.** ADR-0032 §5 makes approving a crate an owner act. `scripts/gate-zero.sh`
-passes because this file exists, not because anyone approved it.
+**Approval:** the project's director, 2026-12-25, as a direct dependency pinned at the version already
+locked. ADR-0032 §5 makes approving a crate an owner act, so this stands subject to the owner's
+acceptance of ADR-0111.
 
 | | |
 |---|---|
 | **Job** | Unicode NFKC, for the one form a supplier's name, a PO number and a slip number are compared in (ADR-0111 decision 1.5) |
-| **Version** | `0.1.25`, `default-features = false` |
+| **Version** | `=0.1.25`, pinned, `default-features = false` |
 | **Publisher** | unicode-rs, by repository URL (`https://github.com/unicode-rs/unicode-normalization`, from the crate's `Cargo.toml`). A repository URL does not prove who holds the publish token |
 | **Licence** | MIT OR Apache-2.0, from the crate's `Cargo.toml` |
 | **Ships or tooling** | **Ships.** Linked into `fathom-server`, named by `src/purchases.rs` only |
@@ -22,5 +23,7 @@ wrong for no gain.
 
 ## Audit status
 
-Not looked up. Advisories were not queried for this record; `scripts/osv-gate.sh` scans the lock
-file in CI.
+The director read crates.io on 2026-12-25: 0.1.25 was published 2025-10-30, is not yanked, and is MIT OR
+Apache-2.0. RustSec and OSV could not be reached from where this was built, so nobody has looked its
+advisories up by hand. CI's `osv-gate` and `cargo-deny` are that check. If either flags it, compare ASCII
+case, letters and digits only and correct ADR-0111 decision 1.5.

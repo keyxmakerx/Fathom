@@ -146,6 +146,8 @@ fn not_there() -> PurchaseError {
 
 /// The one form a name or number is compared in (decision 1.5): Unicode NFKC, one case,
 /// letters and digits only. `None` when nothing is left, which counts as no name or number.
+/// Case goes up and then down, so "ß" meets "SS" and the Turkish dotless i meets "i". Letters of
+/// another script that only look alike stay different.
 pub fn normal_form(text: &str) -> Option<String> {
     let folded: String = text
         .nfkc()
@@ -1617,6 +1619,13 @@ mod tests {
         }
         assert_eq!(normal_form("Stra\u{df}e"), normal_form("STRASSE"));
         assert_eq!(normal_form("Caf\u{e9}"), normal_form("CAFE\u{301}"));
+        // Case folds after NFKC: "㎒" becomes "MHz" first.
+        assert_eq!(normal_form("5\u{3392}"), normal_form("5 mhz"));
+        // Turkish: dotless i and dotted capital I both meet a plain i.
+        assert_eq!(normal_form("I\u{15f}\u{131}k"), normal_form("I\u{15e}IK"));
+        assert_eq!(normal_form("\u{130}zmir"), normal_form("izmir"));
+        // A Cyrillic Er only looks like a P: not caught, and the screen still shows both.
+        assert_ne!(normal_form("\u{420}S-104"), normal_form("PS-104"));
         assert_ne!(normal_form("PS-104"), normal_form("PS-105"));
         assert_eq!(normal_form("--/ ."), None);
         assert_eq!(normal_form(""), None);
