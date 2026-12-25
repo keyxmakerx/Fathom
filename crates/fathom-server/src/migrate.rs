@@ -742,6 +742,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0331_design_ai_blocks.sql",
         sql: include_str!("../migrations/0331_design_ai_blocks.sql"),
     },
+    Migration {
+        version: 332,
+        name: "0332_in_app_ai_usage.sql",
+        sql: include_str!("../migrations/0332_in_app_ai_usage.sql"),
+    },
+    Migration {
+        version: 333,
+        name: "0333_in_app_ai_audit.sql",
+        sql: include_str!("../migrations/0333_in_app_ai_audit.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

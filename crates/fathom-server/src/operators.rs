@@ -950,6 +950,10 @@ pub struct OperatorStore {
     firmware_file: std::sync::OnceLock<crate::firmware_settings::FileValues>,
     /// `FATHOM_AI_HOSTS`: the hosts a compatible AI server may be at. Read once, at startup.
     ai_hosts: std::sync::OnceLock<Vec<String>>,
+    /// How Fathom's own AI reaches a provider (ADR-0109). Unset, a call says it is not set up.
+    ai_net: std::sync::OnceLock<Arc<dyn crate::vault_outside::Net>>,
+    /// `FATHOM_AI_DAILY_CALLS`.
+    ai_daily_calls: std::sync::OnceLock<u32>,
 }
 
 impl OperatorStore {
@@ -976,6 +980,8 @@ impl OperatorStore {
             settings_delay,
             firmware_file: std::sync::OnceLock::new(),
             ai_hosts: std::sync::OnceLock::new(),
+            ai_net: std::sync::OnceLock::new(),
+            ai_daily_calls: std::sync::OnceLock::new(),
         }
     }
 
@@ -989,6 +995,12 @@ impl OperatorStore {
     /// call is ignored: the list is read once, at startup. Unset means none are offered.
     pub fn set_ai_hosts(&self, hosts: Vec<String>) {
         let _ = self.ai_hosts.set(hosts);
+    }
+
+    /// The network seam Fathom's own AI calls through, and the day's call cap. Set once at startup.
+    pub fn set_ai_call(&self, net: Arc<dyn crate::vault_outside::Net>, daily_calls: u32) {
+        let _ = self.ai_net.set(net);
+        let _ = self.ai_daily_calls.set(daily_calls);
     }
 
     pub fn ai_hosts(&self) -> &[String] {
@@ -7589,6 +7601,162 @@ impl OperatorStore {
             self.ai_hosts(),
             switch_allowed,
         ))
+    }
+
+    /// `POST /admin/ai/in-app/test`: one call to the saved model with a fixed prompt and no design
+    /// text, to show the setup works (ADR-0109). Stopped by the server switch; counted against the
+    /// day's cap; every call, made or refused for the cap, is on the site chain with the provider,
+    /// host, model, operator, outcome and tokens, and never the prompt, the answer or the key.
+    /// Every outcome is an answer (`ok` false with a reason in words), not an error.
+    pub async fn test_in_app_ai(&self, operator: &VerifiedSession) -> Result<Json, OperatorError> {
+        use crate::in_app_ai_call as call;
+        let acting = self.acting_operator(operator)?;
+        let said = |ok: bool, reason: &str, reply: &str, calls: i64, cap: u32| {
+            let mut m = BTreeMap::new();
+            m.insert("ok".to_string(), Json::Bool(ok));
+            m.insert("reason".to_string(), Json::Str(reason.to_string()));
+            m.insert("reply".to_string(), Json::Str(reply.to_string()));
+            m.insert("callsToday".to_string(), Json::Int(calls));
+            m.insert("cap".to_string(), Json::Int(i64::from(cap)));
+            Json::Obj(m)
+        };
+        let cap = self.ai_daily_calls.get().copied().unwrap_or(100);
+        let Some(net) = self.ai_net.get() else {
+            return Ok(said(
+                false,
+                "this server has no way to reach a model set up",
+                "",
+                0,
+                cap,
+            ));
+        };
+        // 1. Gate: live operator, the server switch, a saved setting, and a place in today's cap.
+        let switch_allowed = {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            enter_operator_custody(&tx).await?;
+            self.check_operator_live(&tx, &acting).await?;
+            let switch = crate::ai::read_switch(&tx, &self.ring).await?;
+            leave_custody(&tx).await?;
+            tx.commit().await?;
+            switch.allowed
+        };
+        if !switch_allowed {
+            return Ok(said(
+                false,
+                "AI is stopped on this server (Admin › AI, No AI on this server)",
+                "",
+                0,
+                cap,
+            ));
+        }
+        let Some(value) = self
+            .effective_setting(crate::in_app_ai::SETTING_KEY)
+            .await?
+        else {
+            return Ok(said(false, "no AI is set up yet", "", 0, cap));
+        };
+        let settings = match crate::in_app_ai::parse_value(&value, self.ai_hosts()) {
+            Ok(s) => s,
+            Err(_) => {
+                return Ok(said(
+                    false,
+                    "no AI is set up yet, or the saved one is no longer allowed",
+                    "",
+                    0,
+                    cap,
+                ))
+            }
+        };
+        let cap_i = i64::from(cap);
+        let reserved: Option<i64> = {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            enter_operator_custody(&tx).await?;
+            let row = tx
+                .query_opt(
+                    "INSERT INTO in_app_ai_usage (day, calls) VALUES (current_date, 1) \
+                     ON CONFLICT (day) DO UPDATE SET calls = in_app_ai_usage.calls + 1 \
+                       WHERE in_app_ai_usage.calls < $1 \
+                     RETURNING calls",
+                    &[&(cap as i32)],
+                )
+                .await?;
+            leave_custody(&tx).await?;
+            tx.commit().await?;
+            row.map(|r| i64::from(r.get::<_, i32>(0)))
+        };
+        let audit = |outcome: &str, input: u64, output: u64| {
+            entry_metadata(
+                EntryType::InAppAiCalled,
+                &[
+                    ("provider", Json::Str(settings.provider.word().to_string())),
+                    ("host", Json::Str(settings.host.clone())),
+                    ("model", Json::Str(settings.model.clone())),
+                    ("operator", Json::Str(acting.clone())),
+                    ("purpose", Json::Str("connection test".to_string())),
+                    ("outcome", Json::Str(outcome.to_string())),
+                    ("input_tokens", Json::Int(input as i64)),
+                    ("output_tokens", Json::Int(output as i64)),
+                ],
+            )
+        };
+        let file = |meta: Vec<u8>, tokens: Option<(u64, u64)>| {
+            let pool = self.pool.clone();
+            let ring = Arc::clone(&self.ring);
+            let deployment = self.deployment.clone();
+            async move {
+                let mut client = pool.get().await?;
+                let tx = client.transaction().await?;
+                enter_operator_custody(&tx).await?;
+                if let Some((i, o)) = tokens {
+                    tx.execute(
+                        "UPDATE in_app_ai_usage SET input_tokens = input_tokens + $1, \
+                           output_tokens = output_tokens + $2 WHERE day = current_date",
+                        &[&(i as i64), &(o as i64)],
+                    )
+                    .await?;
+                }
+                chains::append_site(&tx, &ring, &deployment, EntryType::InAppAiCalled, &meta)
+                    .await?;
+                leave_custody(&tx).await?;
+                tx.commit().await?;
+                Ok::<(), OperatorError>(())
+            }
+        };
+        let Some(calls) = reserved else {
+            file(audit("refused: the day's cap was reached", 0, 0), None).await?;
+            return Ok(said(
+                false,
+                "today's cap on calls is reached; it starts again tomorrow (UTC)",
+                "",
+                cap_i,
+                cap,
+            ));
+        };
+        // 2. The call, outside any transaction.
+        let request = call::build(&settings, "Reply with the single word: ok", 256);
+        let answer = net.send(request).await;
+        let result = match answer {
+            Ok(a) => call::read_answer(settings.provider, &a),
+            Err(e) => Err(call::CallFailure(e.0)),
+        };
+        // 3. The record.
+        match result {
+            Ok(r) => {
+                file(
+                    audit("ok", r.input_tokens, r.output_tokens),
+                    Some((r.input_tokens, r.output_tokens)),
+                )
+                .await?;
+                let reply: String = r.text.trim().chars().take(120).collect();
+                Ok(said(true, "", &reply, calls, cap))
+            }
+            Err(f) => {
+                file(audit(&format!("failed: {}", f.0), 0, 0), None).await?;
+                Ok(said(false, &f.0, "", calls, cap))
+            }
+        }
     }
 
     /// `POST /admin/ai/switch`: AI on or off for the whole server (ADR-0072 decision 9).

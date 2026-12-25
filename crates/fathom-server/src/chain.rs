@@ -665,6 +665,10 @@ pub enum EntryType {
     /// (migration `0331`, ADR-0109 decision 4): the `design` and the `actor`, never any text.
     DesignAiBlocked,
     DesignAiUnblocked,
+    /// A call to the server's own AI model, made or refused (migration `0333`, ADR-0109): the `provider`,
+    /// `host`, `model`, `operator`, `purpose`, `outcome` and the `input_tokens` and `output_tokens`
+    /// the provider counted. Never the question, the answer or the key.
+    InAppAiCalled,
     /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
     /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
     /// its address or login.
@@ -832,6 +836,7 @@ impl EntryType {
             Self::DesignEnginePinned => "design_engine_pinned",
             Self::DesignAiBlocked => "design_ai_blocked",
             Self::DesignAiUnblocked => "design_ai_unblocked",
+            Self::InAppAiCalled => "in_app_ai_called",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
             Self::ViewLinksAllowed => "view_links_allowed",
@@ -972,6 +977,7 @@ impl EntryType {
             "design_engine_pinned" => Some(Self::DesignEnginePinned),
             "design_ai_blocked" => Some(Self::DesignAiBlocked),
             "design_ai_unblocked" => Some(Self::DesignAiUnblocked),
+            "in_app_ai_called" => Some(Self::InAppAiCalled),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
             "view_links_allowed" => Some(Self::ViewLinksAllowed),
@@ -1050,7 +1056,7 @@ impl EntryType {
             | Self::ConsolePlacementConfirmed
             | Self::ConsolePlacementReverted => &[ChainKind::Site],
             // ADR-0072 (`0046` §F).
-            Self::AiSwitchChanged => &[ChainKind::Site],
+            Self::AiSwitchChanged | Self::InAppAiCalled => &[ChainKind::Site],
             // `0049` §B.
             Self::AccountRenamed => &[ChainKind::Site],
             Self::AiPolicyChanged

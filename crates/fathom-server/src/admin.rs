@@ -143,6 +143,7 @@ pub fn router(state: AdminState) -> Router {
         // grants anything, and nothing here reads a design.
         .route("/admin/ai", get(ai_overview))
         .route("/admin/ai/in-app", get(in_app_ai_status))
+        .route("/admin/ai/in-app/test", post(in_app_ai_test))
         .route("/admin/ai/switch", post(set_ai_switch))
         .route(
             "/admin/ai/keys/{organisation}/{key}/disable",
@@ -350,6 +351,29 @@ async fn in_app_ai_status(
     let page = state
         .operators
         .in_app_ai_status(&session)
+        .await
+        .map_err(AdminRefusal)?;
+    Ok((
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "application/json"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        page.to_canonical_bytes(),
+    )
+        .into_response())
+}
+
+/// `POST /admin/ai/in-app/test`: one call to the saved model with a fixed prompt, to show the setup
+/// works (ADR-0109). Counted against the day's cap and filed on the site chain. JSON.
+async fn in_app_ai_test(
+    State(state): State<AdminState>,
+    signed: Signed,
+) -> Result<Response, Refusal> {
+    let session = verify(&state, &signed).await?;
+    let page = state
+        .operators
+        .test_in_app_ai(&session)
         .await
         .map_err(AdminRefusal)?;
     Ok((

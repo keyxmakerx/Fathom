@@ -9986,3 +9986,181 @@ async fn a_sponsor_may_not_second_the_seat_they_asked_for() {
         "and the console offers no Sign button"
     );
 }
+
+/// A stand-in for the provider: records every request and answers with a status and body.
+struct FakeProvider {
+    seen: std::sync::Mutex<Vec<fathom_server::vault_outside::HttpRequest>>,
+    status: std::sync::atomic::AtomicU16,
+}
+
+impl fathom_server::vault_outside::Net for FakeProvider {
+    fn send(
+        &self,
+        req: fathom_server::vault_outside::HttpRequest,
+    ) -> fathom_server::vault_outside::NetFuture<'_> {
+        self.seen.lock().unwrap().push(req);
+        let status = self.status.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(fathom_server::vault_outside::HttpAnswer {
+                status,
+                body: br#"{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":1}}"#
+                    .to_vec(),
+            })
+        })
+    }
+}
+
+/// ADR-0109 step 3: the connection test calls the saved model once, through the seam, with the
+/// pinned headers; the server switch and the day's cap stop it; each call is on the site chain; the
+/// key is in the Authorization header and nowhere else. A deployment of its own.
+#[tokio::test]
+async fn the_connection_test_calls_once_is_capped_and_is_on_the_chain() {
+    const TAG: &str = "ops_in_app_ai_call";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let acting = || operator.session_for(&sessions_store, "POST", "/admin/ai/in-app/test", b"");
+    let key = "sk-ant-api03-call-test-0123456789abcdef";
+    let words = |j: fathom_canon::Json| String::from_utf8(j.to_canonical_bytes()).unwrap();
+
+    // Nothing set up: an answer in words, and nothing is called.
+    let fake = Arc::new(FakeProvider {
+        seen: Default::default(),
+        status: std::sync::atomic::AtomicU16::new(200),
+    });
+    struct Shared(Arc<FakeProvider>);
+    impl fathom_server::vault_outside::Net for Shared {
+        fn send(
+            &self,
+            r: fathom_server::vault_outside::HttpRequest,
+        ) -> fathom_server::vault_outside::NetFuture<'_> {
+            self.0.send(r)
+        }
+    }
+    operators_store.set_ai_call(Arc::new(Shared(Arc::clone(&fake))), 2);
+    let none = words(
+        operators_store
+            .test_in_app_ai(&acting().await)
+            .await
+            .expect("answer"),
+    );
+    assert!(
+        none.contains(r#""ok":false"#) && none.contains("no AI is set up"),
+        "{none}"
+    );
+    assert!(fake.seen.lock().unwrap().is_empty());
+
+    let value = fathom_server::in_app_ai::encode("anthropic", "", "claude-sonnet-5-6", key);
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &value);
+    operators_store
+        .request_setting(&acting().await, "ai", &value, &operator.key.sign(&message))
+        .await
+        .expect("saved");
+
+    // One call: made, with exactly the pinned headers, the key only in Authorization.
+    let first = words(
+        operators_store
+            .test_in_app_ai(&acting().await)
+            .await
+            .expect("answer"),
+    );
+    assert!(
+        first.contains(r#""ok":true"#) && first.contains(r#""reply":"ok""#),
+        "{first}"
+    );
+    assert!(!first.contains("sk-ant"), "{first}");
+    {
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let r = &seen[0];
+        assert_eq!(
+            (r.url.host.as_str(), r.path.as_str()),
+            ("api.anthropic.com", "/v1/messages")
+        );
+        assert_eq!(
+            r.headers,
+            vec![
+                ("authorization", format!("Bearer {key}")),
+                ("anthropic-version", "2026-10-21".to_string()),
+                ("content-type", "application/json".to_string()),
+            ]
+        );
+        assert!(!String::from_utf8_lossy(&r.body).contains(key));
+    }
+
+    // A refused key reads as a plain reason, never the provider's words.
+    fake.status.store(401, std::sync::atomic::Ordering::SeqCst);
+    let refused = words(
+        operators_store
+            .test_in_app_ai(&acting().await)
+            .await
+            .expect("answer"),
+    );
+    assert!(
+        refused.contains(r#""ok":false"#) && refused.contains("refused the key"),
+        "{refused}"
+    );
+
+    // The third call is past the cap of two: refused, and nothing is sent.
+    let capped = words(
+        operators_store
+            .test_in_app_ai(&acting().await)
+            .await
+            .expect("answer"),
+    );
+    assert!(capped.contains("cap on calls is reached"), "{capped}");
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+
+    // Each of the three is on the site chain (the third as a refusal), and the count is today's.
+    let su = support::superuser_on_isolated(TAG).await;
+    let filed: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_kind = 'site' \
+             AND entry_type = 'in_app_ai_called'",
+            &[],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(filed, 3);
+    let used: (i32, i64, i64) = {
+        let r = su
+            .query_one(
+                "SELECT calls, input_tokens, output_tokens FROM in_app_ai_usage",
+                &[],
+            )
+            .await
+            .expect("usage");
+        (r.get(0), r.get(1), r.get(2))
+    };
+    assert_eq!(used, (2, 9, 1));
+
+    // The server switch stops it at once: nothing is sent, and nothing is counted.
+    let page = operators_store
+        .ai_overview(&acting().await)
+        .await
+        .expect("the AI page");
+    let (_, version) = switch_version(&page);
+    operators_store
+        .set_ai_switch(
+            &acting().await,
+            false,
+            Some("Reviewing".into()),
+            None,
+            version,
+        )
+        .await
+        .expect("off");
+    let stopped = words(
+        operators_store
+            .test_in_app_ai(&acting().await)
+            .await
+            .expect("answer"),
+    );
+    assert!(
+        stopped.contains("AI is stopped on this server"),
+        "{stopped}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+}

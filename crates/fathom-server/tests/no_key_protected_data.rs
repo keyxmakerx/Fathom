@@ -477,6 +477,12 @@ const TABLES: &[TableClaim] = &[
               version number, who set it and when. No design content, no credential, no key.",
     },
     TableClaim {
+        name: "in_app_ai_usage",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "how much of Fathom's own AI was used each day (migration 0332): a date, a count of \
+              calls and the tokens the provider counted. No text, no design, no person, no key.",
+    },
+    TableClaim {
         name: "design_ai_blocks",
         protection: Protection::NoKeyProtectedMaterial,
         why: "the designs marked never to a model (migration 0331): an organisation id, a design \

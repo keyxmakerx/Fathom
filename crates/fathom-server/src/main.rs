@@ -171,6 +171,10 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         deployment.clone(),
     ));
     operators.set_ai_hosts(config.ai_hosts.clone());
+    match fathom_server::vault_outside::https::Https::for_ai(config.ai_hosts.clone()) {
+        Ok(net) => operators.set_ai_call(Arc::new(net), config.ai_daily_calls),
+        Err(e) => tracing::warn!(error = %e, "Fathom's own AI cannot reach a provider"),
+    }
 
     let mail = start_mail(&config, &pool, &ring, &operators)?;
     start_log_shipping(&config, &pool, &ring, ship_fathom_key);
