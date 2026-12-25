@@ -347,7 +347,10 @@ fn a_trace_at_the_pair_names_the_pair_and_both_units() {
     );
     let pair = start(&mut shell);
     assert_eq!(pair.strings[2], "lb-pair1", "the pair, by its group");
-    assert_eq!(pair.strings[3], "from this pair", "its words name the pair too");
+    assert_eq!(
+        pair.strings[3], "from this pair",
+        "its words name the pair too"
+    );
     let mut units: Vec<&str> = pair.strings[7]
         .split('\n')
         .nth(2)
