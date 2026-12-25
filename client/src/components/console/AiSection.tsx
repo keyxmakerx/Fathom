@@ -12,6 +12,7 @@ import type { WorkLevels } from '../../api/ai';
 import { AccessBadge, accessOf, workInEffect } from '../ai/Access';
 import { WorkTable } from '../ai/WorkTable';
 import { describeConsoleError } from './describeConsoleError';
+import { InAppAiForm } from './InAppAiForm';
 import { SkeletonRows } from '../ui/Skeleton';
 import { ago } from '../../time';
 
@@ -31,7 +32,7 @@ function KeyAccess({ k, ceiling }: { k: ServerAiKey; ceiling: WorkLevels }) {
 
 const APP: Record<string, string> = { helper: 'Fathom AI helper', claude: 'Claude', 'claude-code': 'Claude Code', other: 'Other app' };
 
-export function AiSection({ organisations }: { organisations: OrganisationRow[] }) {
+export function AiSection({ organisations, actingOperatorId }: { organisations: OrganisationRow[]; actingOperatorId?: string }) {
   const [ai, setAi] = useState<ServerAi | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -105,6 +106,7 @@ export function AiSection({ organisations }: { organisations: OrganisationRow[] 
               {ai.allowed ? 'Turn AI off' : 'Allow AI again'}
             </button>
           </div>
+          {actingOperatorId && <InAppAiForm actingOperatorId={actingOperatorId} />}
           <div className="console-ai__ceiling">
             <strong>The most an AI may do in any organisation</strong>
             <p className="console__note">

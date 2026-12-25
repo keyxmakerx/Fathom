@@ -285,7 +285,7 @@ export function Console({ operatorId, onClaimNow }: ConsoleProps) {
               {section === 'ai' && (
                 <section className="console__section" aria-label="AI">
                   <PageHeader title="AI on this server" lede="Whether organisations may use AI here, and the keys they use." />
-                  <AiSection organisations={organisations.status === 'ready' ? organisations.value : []} />
+                  <AiSection organisations={organisations.status === 'ready' ? organisations.value : []} actingOperatorId={operatorId} />
                 </section>
               )}
 

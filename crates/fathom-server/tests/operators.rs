@@ -8314,6 +8314,200 @@ fn switch_version(page: &fathom_canon::Json) -> (bool, i32) {
     (allowed, *v as i32)
 }
 
+/// ADR-0109, first step: Fathom's own AI has no switch of its own to stop it at once. Admin › AI's
+/// "No AI on this server" does, and the status page says so. A deployment of its own, because the
+/// first version of the `ai` setting applies only once.
+#[tokio::test]
+async fn the_server_switch_stops_fathoms_own_ai_and_the_status_never_shows_the_key() {
+    const TAG: &str = "ops_in_app_ai";
+    let (_pool, operators_store, sessions_store, _ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let acting = || operator.session_for(&sessions_store, "POST", "/admin/ai/x", b"");
+    let key = "sk-ant-api03-switch-test-0123456789abcdef";
+
+    // Nothing saved: off, and it would not run.
+    let status = |bytes: fathom_canon::Json| String::from_utf8(bytes.to_canonical_bytes()).unwrap();
+    let before = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(before.contains(r#""configured":false"#), "{before}");
+    assert!(before.contains(r#""wouldRun":false"#), "{before}");
+
+    // The first version applies at once.
+    let value = fathom_server::in_app_ai::encode("anthropic", "", "claude-sonnet-5-6", key);
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &value);
+    let pending = operators_store
+        .request_setting(&acting().await, "ai", &value, &operator.key.sign(&message))
+        .await
+        .expect("the ai setting is requested");
+    assert!(
+        pending.sealed_seq.is_some(),
+        "the first version applies at once"
+    );
+    let on = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        on.contains(r#""configured":true"#) && on.contains(r#""wouldRun":true"#),
+        "{on}"
+    );
+    assert!(!on.contains("sk-ant"), "the key is never shown: {on}");
+
+    // A second save is a later version: it waits, shows in words (never the key) for the other
+    // admins, can be cancelled by any of them, and changes nothing until it applies.
+    let second_key = "second-key-0123456789-abcdefghijklmnop";
+    let second = fathom_server::in_app_ai::encode("openai", "", "gpt-6-luna", second_key);
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &second);
+    let pending = operators_store
+        .request_setting(&acting().await, "ai", &second, &operator.key.sign(&message))
+        .await
+        .expect("a second save");
+    assert!(pending.sealed_seq.is_none(), "a later version waits");
+    let waiting = operators_store
+        .pending_for_console(&acting().await)
+        .await
+        .expect("the pending list");
+    let row = waiting
+        .settings
+        .iter()
+        .find(|c| c.id == pending.id)
+        .expect("it is listed");
+    assert_eq!(
+        row.summary,
+        "OpenAI at api.openai.com, model gpt-6-luna, with a new key"
+    );
+    assert!(
+        !format!("{waiting:?}").contains(second_key),
+        "the list never carries the key"
+    );
+    assert!(
+        status(
+            operators_store
+                .in_app_ai_status(&acting().await)
+                .await
+                .expect("status")
+        )
+        .contains("claude-sonnet-5-6"),
+        "until it applies the first setting stands"
+    );
+    operators_store
+        .cancel_setting(&acting().await, &pending.id)
+        .await
+        .expect("any admin can cancel it");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let after = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        after.contains("claude-sonnet-5-6") && !after.contains("gpt-6-luna"),
+        "a cancelled change never applies: {after}"
+    );
+
+    // Taking the setup away is a later version too, and when it applies nothing is configured.
+    let removal = fathom_server::in_app_ai::remove_value();
+    let message = operators::setting_request_bytes(
+        operators_store.deployment(),
+        &operator.id,
+        "ai",
+        &removal,
+    );
+    let pending = operators_store
+        .request_setting(
+            &acting().await,
+            "ai",
+            &removal,
+            &operator.key.sign(&message),
+        )
+        .await
+        .expect("a removal");
+    assert!(
+        pending.sealed_seq.is_none(),
+        "a removal waits like any change"
+    );
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let gone = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        gone.contains(r#""configured":false"#) && gone.contains(r#""wouldRun":false"#),
+        "{gone}"
+    );
+    // Put it back so the switch check below has a setting to hold off.
+    let again = fathom_server::in_app_ai::encode(
+        "anthropic",
+        "",
+        "claude-sonnet-5-6",
+        "another-key-0123456789-abcdef",
+    );
+    let message =
+        operators::setting_request_bytes(operators_store.deployment(), &operator.id, "ai", &again);
+    operators_store
+        .request_setting(&acting().await, "ai", &again, &operator.key.sign(&message))
+        .await
+        .expect("set again");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let back_on = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(back_on.contains(r#""wouldRun":true"#), "{back_on}");
+
+    // Off for the server stops it at once.
+    let page = operators_store
+        .ai_overview(&acting().await)
+        .await
+        .expect("the AI page");
+    let (_, version) = switch_version(&page);
+    operators_store
+        .set_ai_switch(
+            &acting().await,
+            false,
+            Some("Reviewing".into()),
+            None,
+            version,
+        )
+        .await
+        .expect("off");
+    let off = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(
+        off.contains(r#""wouldRun":false"#) && off.contains(r#""serverSwitchAllowed":false"#),
+        "{off}"
+    );
+    operators_store
+        .set_ai_switch(&acting().await, true, None, None, version + 1)
+        .await
+        .expect("on again");
+    let back = status(
+        operators_store
+            .in_app_ai_status(&acting().await)
+            .await
+            .expect("status"),
+    );
+    assert!(back.contains(r#""wouldRun":true"#), "{back}");
+}
+
 /// One signed `whoami` from an AI key's app, through the two steps every AI request takes:
 /// the signature and switch check, then the session that reads.
 async fn signed_whoami(

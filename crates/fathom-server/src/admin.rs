@@ -142,6 +142,7 @@ pub fn router(state: AdminState) -> Router {
         // ADR-0072 decision 9: "No AI on this server" and stopping one key. Neither
         // grants anything, and nothing here reads a design.
         .route("/admin/ai", get(ai_overview))
+        .route("/admin/ai/in-app", get(in_app_ai_status))
         .route("/admin/ai/switch", post(set_ai_switch))
         .route(
             "/admin/ai/keys/{organisation}/{key}/disable",
@@ -326,6 +327,29 @@ async fn ai_overview(State(state): State<AdminState>, signed: Signed) -> Result<
     let page = state
         .operators
         .ai_overview(&session)
+        .await
+        .map_err(AdminRefusal)?;
+    Ok((
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "application/json"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        page.to_canonical_bytes(),
+    )
+        .into_response())
+}
+
+/// `GET /admin/ai/in-app`: Fathom's own AI (ADR-0109): what is saved, never the key, and whether
+/// it would run. JSON.
+async fn in_app_ai_status(
+    State(state): State<AdminState>,
+    signed: Signed,
+) -> Result<Response, Refusal> {
+    let session = verify(&state, &signed).await?;
+    let page = state
+        .operators
+        .in_app_ai_status(&session)
         .await
         .map_err(AdminRefusal)?;
     Ok((
@@ -1018,6 +1042,11 @@ async fn request_setting(
     // this path to prove it never reaches a log.
     if key == "smtp" {
         crate::placement::parse_smtp_value(&fields[1]).map_err(AdminRefusal)?;
+    }
+    if key == crate::in_app_ai::SETTING_KEY {
+        // Checked before it is sealed; a refusal names the field, never the key inside.
+        crate::in_app_ai::check_value(&fields[1], state.operators.ai_hosts())
+            .map_err(AdminRefusal)?;
     }
     if key == "security_signals" {
         crate::admin_health::parse_signals(&fields[1]).map_err(AdminRefusal)?;

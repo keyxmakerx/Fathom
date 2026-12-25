@@ -578,6 +578,99 @@ export async function setServerAi(allowed: boolean, reason: string, ifVersion: n
   await signedFetch('POST', '/admin/ai/switch', concatBytes(...fields));
 }
 
+// ---- ADR-0109: Fathom's own AI (settings only; nothing calls a model yet) ----
+
+export type InAppProvider = 'anthropic' | 'openai' | 'gemini' | 'compatible';
+
+export interface InAppAiProvider {
+  word: InAppProvider;
+  label: string;
+  /** The fixed address of a hosted provider; null for a compatible server. */
+  host: string | null;
+}
+
+export interface InAppAi {
+  providers: InAppAiProvider[];
+  /** Hosts the server's operator has listed (`FATHOM_AI_HOSTS`) for a compatible server. */
+  listedHosts: string[];
+  serverSwitchAllowed: boolean;
+  configured: boolean;
+  provider: InAppProvider | null;
+  host: string | null;
+  model: string | null;
+  keyOnFile: boolean;
+  wouldRun: boolean;
+  problem: string | null;
+}
+
+const PROVIDER_WORDS: InAppProvider[] = ['anthropic', 'openai', 'gemini', 'compatible'];
+
+export function parseInAppAi(bytes: Uint8Array): InAppAi {
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  } catch {
+    throw new Error('malformed in-app AI status: not JSON');
+  }
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const word = (v: unknown): InAppProvider | null => PROVIDER_WORDS.find((w) => w === v) ?? null;
+  return {
+    providers: (Array.isArray(o.providers) ? o.providers : []).flatMap((raw) => {
+      const p = (raw ?? {}) as Record<string, unknown>;
+      const w = word(p.word);
+      return w ? [{ word: w, label: str(p.label) ?? w, host: str(p.host) }] : [];
+    }),
+    listedHosts: strings(o.listedHosts),
+    serverSwitchAllowed: o.serverSwitchAllowed !== false,
+    configured: o.configured === true,
+    provider: word(o.provider),
+    host: str(o.host),
+    model: str(o.model),
+    keyOnFile: o.keyOnFile === true,
+    wouldRun: o.wouldRun === true,
+    problem: str(o.problem),
+  };
+}
+
+export async function fetchInAppAi(): Promise<InAppAi> {
+  return parseInAppAi(await signedFetch('GET', '/admin/ai/in-app'));
+}
+
+export interface InAppAiSettings {
+  provider: InAppProvider;
+  /** Empty for a hosted provider; the listed host for a compatible server. */
+  host: string;
+  model: string;
+  key: string;
+}
+
+/** The `ai` setting's value: `LP("1") ‖ LP(provider) ‖ LP(host) ‖ LP(model) ‖ LP(key)`
+ * (`in_app_ai::encode`). Sealed under the site settings key; the key is never shown again. */
+export function inAppAiValueBytes(settings: InAppAiSettings): Uint8Array {
+  return concatBytes(
+    lp(utf8('1')),
+    lp(utf8(settings.provider)),
+    lp(utf8(settings.host)),
+    lp(utf8(settings.model)),
+    lp(utf8(settings.key)),
+  );
+}
+
+/** The value that takes the setup, key included, away: just `LP("0")` (`in_app_ai::remove_value`). */
+export function inAppAiRemoveBytes(): Uint8Array {
+  return lp(utf8('0'));
+}
+
+/** A removal is a later version like any other: it waits the delay and any admin can cancel it. */
+export async function requestInAppAiRemoval(actingOperatorId: string): Promise<PendingChange> {
+  return requestSetting(actingOperatorId, 'ai', inAppAiRemoveBytes());
+}
+
+/** The first save applies at once; every later one waits the delay and can be cancelled. */
+export async function requestInAppAiSetting(actingOperatorId: string, settings: InAppAiSettings): Promise<PendingChange> {
+  return requestSetting(actingOperatorId, 'ai', inAppAiValueBytes(settings));
+}
+
 export async function disableAiKeyAsAdmin(organisation: string, key: string, reason: string): Promise<void> {
   await signedFetch('POST', `/admin/ai/keys/${encodeURIComponent(organisation)}/${encodeURIComponent(key)}/disable`, lp(utf8(reason)));
 }
