@@ -30,6 +30,7 @@ const lps = (...parts: string[]) => new Response(concatBytes(...parts.map((p) =>
 
 const scene = new URLSearchParams(location.search).get('scene') ?? 'busy';
 const busy = scene === 'busy';
+const aiScene = new URLSearchParams(location.search).get('ai') ?? 'off';
 
 function activity(): Response {
   const rows: string[][] = [];
@@ -143,6 +144,26 @@ async function main() {
               { id: 'new_admin:387', signal: 'new_admin', at: NOW - 30 * 3600, account: SAM, name: 'Sam Lee', from: '', count: 1, decided: { decision: 'looks_fine', by: ME, at: NOW - 20 * 3600 } },
             ]
           : [],
+      });
+    }
+    // ADR-0109: `?ai=set` is a saved setting, `?ai=stopped` one the server switch holds off,
+    // `?ai=hosts` an operator who listed a self-hosted server. The default is nothing saved.
+    if (p === '/admin/ai') return json({ server: { allowed: aiScene !== 'stopped', reason: aiScene === 'stopped' ? 'Reviewing AI access' : null, version: 2 }, keys: [] });
+    if (p === '/admin/ai/in-app') {
+      const providers = [
+        { word: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com' },
+        { word: 'openai', label: 'OpenAI', host: 'api.openai.com' },
+        { word: 'gemini', label: 'Google Gemini', host: 'generativelanguage.googleapis.com' },
+        { word: 'compatible', label: 'OpenAI-compatible server', host: null },
+      ];
+      const saved = aiScene === 'set' || aiScene === 'stopped';
+      return json({
+        providers,
+        listedHosts: aiScene === 'hosts' ? ['llm.harbour.example'] : [],
+        serverSwitchAllowed: aiScene !== 'stopped',
+        configured: saved,
+        ...(saved ? { provider: 'anthropic', host: 'api.anthropic.com', model: 'claude-sonnet-5-6', keyOnFile: true } : {}),
+        wouldRun: aiScene === 'set',
       });
     }
     if (p === '/admin/activity') return activity();

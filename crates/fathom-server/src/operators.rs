@@ -948,6 +948,8 @@ pub struct OperatorStore {
     /// What the server's settings file says about firmware (sign-off r71). Set once by
     /// `main.rs` when firmware staging is on; empty, Admin › Firmware says it is off.
     firmware_file: std::sync::OnceLock<crate::firmware_settings::FileValues>,
+    /// `FATHOM_AI_HOSTS`: the hosts a compatible AI server may be at. Read once, at startup.
+    ai_hosts: std::sync::OnceLock<Vec<String>>,
 }
 
 impl OperatorStore {
@@ -973,6 +975,7 @@ impl OperatorStore {
             deployment,
             settings_delay,
             firmware_file: std::sync::OnceLock::new(),
+            ai_hosts: std::sync::OnceLock::new(),
         }
     }
 
@@ -980,6 +983,16 @@ impl OperatorStore {
     /// call is ignored: the file is read once, at startup.
     pub fn set_firmware_file(&self, values: crate::firmware_settings::FileValues) {
         let _ = self.firmware_file.set(values);
+    }
+
+    /// The operator's list of hosts a compatible AI server may be at (`FATHOM_AI_HOSTS`). A second
+    /// call is ignored: the list is read once, at startup. Unset means none are offered.
+    pub fn set_ai_hosts(&self, hosts: Vec<String>) {
+        let _ = self.ai_hosts.set(hosts);
+    }
+
+    pub fn ai_hosts(&self) -> &[String] {
+        self.ai_hosts.get().map_or(&[], Vec::as_slice)
     }
 
     pub fn deployment(&self) -> &str {
@@ -7548,6 +7561,34 @@ impl OperatorStore {
         leave_custody(&tx).await?;
         tx.commit().await?;
         Ok(page)
+    }
+
+    /// `GET /admin/ai/in-app`: what Fathom's own AI is set to, and whether it would run. Never the
+    /// key. Recorded as an operator read.
+    pub async fn in_app_ai_status(
+        &self,
+        operator: &VerifiedSession,
+    ) -> Result<Json, OperatorError> {
+        self.record_read(operator, "ai/in-app").await?;
+        let acting = self.acting_operator(operator)?;
+        let switch_allowed = {
+            let mut client = self.pool.get().await?;
+            let tx = client.transaction().await?;
+            enter_operator_custody(&tx).await?;
+            self.check_operator_live(&tx, &acting).await?;
+            let switch = crate::ai::read_switch(&tx, &self.ring).await?;
+            leave_custody(&tx).await?;
+            tx.commit().await?;
+            switch.allowed
+        };
+        let value = self
+            .effective_setting(crate::in_app_ai::SETTING_KEY)
+            .await?;
+        Ok(crate::in_app_ai::status_json(
+            value.as_deref(),
+            self.ai_hosts(),
+            switch_allowed,
+        ))
     }
 
     /// `POST /admin/ai/switch`: AI on or off for the whole server (ADR-0072 decision 9).

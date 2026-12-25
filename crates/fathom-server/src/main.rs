@@ -170,6 +170,7 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         Arc::clone(&ring),
         deployment.clone(),
     ));
+    operators.set_ai_hosts(config.ai_hosts.clone());
 
     let mail = start_mail(&config, &pool, &ring, &operators)?;
     start_log_shipping(&config, &pool, &ring, ship_fathom_key);

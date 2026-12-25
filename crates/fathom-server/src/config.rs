@@ -116,6 +116,10 @@ pub struct Config {
     /// people may connect outside vaults at these hosts only. Unset means any host over HTTPS
     /// whose every address is a public one; a vault on a private network must be listed.
     pub outside_vault_hosts: Option<Vec<String>>,
+    /// ADR-0109. `FATHOM_AI_HOSTS`: comma-separated host names (no scheme, port or path; port 443
+    /// is used) of OpenAI-compatible servers, a self-hosted one included, that Admin may choose
+    /// for Fathom's own AI. Unset offers none. Hosted providers need no entry.
+    pub ai_hosts: Vec<String>,
     /// Sign-off d49. `FATHOM_LOG_SHIPPING_HOSTS`: comma-separated entries, `host` or
     /// `ORGANISATION_ID=host` (a name or IPv4 address, never an IPv6 literal), a Steward may
     /// ship the organisation's trail to; unset offers none.
@@ -611,6 +615,7 @@ impl Config {
             .filter(|v| !v.trim().is_empty())
             .map(|v| std::path::PathBuf::from(v.trim()));
         let outside_vault_hosts = host_list(&get, "FATHOM_OUTSIDE_VAULT_HOSTS")?;
+        let ai_hosts = host_list(&get, "FATHOM_AI_HOSTS")?.unwrap_or_default();
 
         // Sign-off d49: the hosts a Steward may ship the trail to. None listed, none offered.
         let log_ship = {
@@ -901,6 +906,7 @@ impl Config {
             vault_key,
             outside_vault_ca,
             outside_vault_hosts,
+            ai_hosts,
             log_ship,
             passbolt_helper,
             audit_syslog,

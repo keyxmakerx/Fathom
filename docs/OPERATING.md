@@ -309,6 +309,20 @@ preflight could not be established from the build machine (it cannot reach the A
 answers it with a stand-in. If real browsers show "Not checked yet" for everything, that is the
 first thing to look at.
 
+### Fathom's own AI (ADR-0109, settings only so far)
+
+Off by default; nothing is saved until an admin saves it on Admin › AI. **No version of Fathom calls a model
+yet**: what is built is the place to say which provider, model and key, and the checks on them.
+
+- **`FATHOM_AI_HOSTS`**: comma-separated host names (no scheme, port or path; port 443 is used) of
+  OpenAI-compatible servers, a self-hosted one included, that an admin may pick. Unset offers none. A hosted
+  provider (Anthropic, OpenAI, Google Gemini) needs no entry: its address is fixed in the code. A server of your own
+  goes behind a TLS proxy; plain HTTP is never used for any provider. Mistral is not offered until its retention
+  and training are established.
+- The settings are one site setting, `ai`, sealed under the site settings key like the mail settings: the first
+  save applies at once, each later one waits 24 hours and needs a second operator. The key is never shown again.
+- **To stop it at once**, turn AI off on Admin › AI ("AI on this server"); that stops this too.
+
 ### Outside vaults (part four)
 
 A member can connect their own Vaultwarden, Delinea Secret Server or Passbolt, so Fathom reads logins from

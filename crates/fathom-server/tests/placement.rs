@@ -663,7 +663,11 @@ async fn serve(
     let sessions = Arc::new(sessions_store(pool, Arc::clone(&ring)).await);
     let admin_state = AdminState {
         sessions: Arc::clone(&sessions),
-        operators: Arc::new(operators_store(pool, Arc::clone(&ring)).await),
+        operators: {
+            let store = operators_store(pool, Arc::clone(&ring)).await;
+            store.set_ai_hosts(vec!["llm.example.org".to_string()]);
+            Arc::new(store)
+        },
         ring: Arc::clone(&ring),
         client_address: ClientAddress::peer(),
     };
@@ -1689,6 +1693,166 @@ async fn the_smtp_envelope_is_checked_and_a_test_send_really_sends_to_the_operat
     assert!(
         spent >= 1,
         "the test send spends the bucket it says it does"
+    );
+}
+
+/// ADR-0109, first step. The `ai` setting is checked at the door before it is sealed, with keys
+/// of the length real providers issue (CLAUDE.md rule 2: an Anthropic key is about 108
+/// characters, an OpenAI project key about 160), and the page that reads it back never shows the
+/// key.
+#[tokio::test]
+async fn the_ai_setting_is_checked_at_the_door_sealed_and_never_shown_back() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let sessions = sessions_store(&pool, Arc::clone(&ring)).await;
+    let operators = operators_store(&pool, Arc::clone(&ring)).await;
+    let operator = an_operator(&operators, &sessions).await;
+    let placement = placement_store(&pool, Arc::clone(&ring)).await;
+    placement.reset_from_host().await.expect("start from open");
+    let (addr, store) = serve(&pool, Arc::clone(&ring), Arc::clone(&placement)).await;
+    let deployment_id = deployment_id(&pool).await;
+
+    let anthropic_key = format!(
+        "sk-ant-api03-{}AA",
+        "aB3-_xY9".repeat(12).get(..93).unwrap()
+    );
+    let openai_key = format!("sk-proj-{}", "q7Zr_K-m2".repeat(18).get(..156).unwrap());
+    let gemini_key = format!("AIzaSy{}", "D9x-kQ_w2".repeat(4).get(..33).unwrap());
+    assert!(anthropic_key.len() >= 100 && openai_key.len() >= 160 && gemini_key.len() == 39);
+
+    let mut ids = Vec::new();
+    for (provider, host, model, key) in [
+        ("anthropic", "", "claude-sonnet-5-6", &anthropic_key),
+        ("openai", "", "gpt-6-luna", &openai_key),
+        ("gemini", "", "gemini-3.5-flash-lite", &gemini_key),
+        (
+            "compatible",
+            "llm.example.org",
+            "llama3.1:70b",
+            &anthropic_key,
+        ),
+    ] {
+        let value = fathom_server::in_app_ai::encode(provider, host, model, key);
+        let (status, answer) =
+            settings_request(addr, &operator, &store, &deployment_id, "ai", &value).await;
+        assert_eq!(
+            status, "200",
+            "{provider}: a real-shaped setting is accepted"
+        );
+        ids.push(String::from_utf8(read_lp_fields(&answer, 1)[0].clone()).unwrap());
+        assert!(
+            !String::from_utf8_lossy(&answer).contains(key.as_str()),
+            "{provider}: the answer never carries the key"
+        );
+    }
+
+    // Sealed: the key is in the database only as ciphertext.
+    for (id, key) in [(&ids[0], &anthropic_key), (&ids[1], &openai_key)] {
+        let stored: Vec<u8> = superuser()
+            .await
+            .query_one(
+                "SELECT value_ct FROM site_settings_versions WHERE id = $1",
+                &[id],
+            )
+            .await
+            .expect("the row")
+            .get(0);
+        assert!(
+            !stored
+                .windows(24)
+                .any(|w| key.as_bytes().windows(24).any(|k| k == w)),
+            "an AI key is sealed before it is stored"
+        );
+    }
+
+    // Refused at the door, with nothing stored and nothing of the key in the answer.
+    for (what, value) in [
+        (
+            "Mistral",
+            fathom_server::in_app_ai::encode("mistral", "", "m", &anthropic_key),
+        ),
+        (
+            "a host given for a hosted provider",
+            fathom_server::in_app_ai::encode("openai", "evil.example.org", "m", &openai_key),
+        ),
+        (
+            "a compatible host the operator has not listed",
+            fathom_server::in_app_ai::encode("compatible", "other.example.org", "m", &openai_key),
+        ),
+        (
+            "a compatible host with a port",
+            fathom_server::in_app_ai::encode(
+                "compatible",
+                "llm.example.org:8443",
+                "m",
+                &openai_key,
+            ),
+        ),
+        (
+            "no model",
+            fathom_server::in_app_ai::encode("anthropic", "", "", &anthropic_key),
+        ),
+        (
+            "no key",
+            fathom_server::in_app_ai::encode("anthropic", "", "m", ""),
+        ),
+        (
+            "a key with a space",
+            fathom_server::in_app_ai::encode("anthropic", "", "m", "sk-ant bad key 123"),
+        ),
+    ] {
+        let before: i64 = superuser()
+            .await
+            .query_one(
+                "SELECT count(*) FROM site_settings_versions WHERE key = 'ai'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        let (status, answer) =
+            settings_request(addr, &operator, &store, &deployment_id, "ai", &value).await;
+        assert_eq!(status, "400", "{what} must be refused");
+        let text = String::from_utf8_lossy(&answer);
+        assert!(
+            !text.contains(&anthropic_key) && !text.contains(&openai_key),
+            "{what}: the refusal names a field, never the key: {text}"
+        );
+        let after: i64 = superuser()
+            .await
+            .query_one(
+                "SELECT count(*) FROM site_settings_versions WHERE key = 'ai'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(before, after, "{what}: nothing is stored");
+    }
+
+    // The page that reads it back: what is saved and whether it would run, never the key.
+    let (status, body) = signed_request(
+        addr,
+        "GET",
+        "/admin/ai/in-app",
+        "anything.example.test",
+        b"",
+        &operator,
+        &store,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let page = String::from_utf8_lossy(&body);
+    assert!(page.contains(r#""configured":true"#), "{page}");
+    assert!(page.contains(r#""keyOnFile":true"#), "{page}");
+    for key in [&anthropic_key, &openai_key, &gemini_key] {
+        assert!(!page.contains(key.as_str()), "the page never shows a key");
+        assert!(!page.contains(&key[..12]), "nor the start of one");
+    }
+    assert!(
+        page.contains("llm.example.org"),
+        "the operator's list is shown: {page}"
     );
 }
 

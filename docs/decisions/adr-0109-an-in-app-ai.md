@@ -12,10 +12,24 @@ options it was asked with; the pick is marked **Picked**. The director reviews a
 client before it is added; the first piece of work is the server switch and key slot, not a model call.
 
 **Not established.** No web lookup was made for this record. The provider terms were looked up afterwards, with source
-and read date for each, in `/mnt/project-files/briefs/in-app-ai-provider-and-client.md` (2026-12-22); where that note says
+and read date for each, in `/mnt/project-files/briefs/in-app-ai-provider-and-client.md` (2026-12-22) and again, with the API
+shapes, TLS and SSRF, in `/mnt/project-files/briefs/in-app-ai/lookups-2026-12-25.md` (2026-12-25); where that note says
 *not established*, it still is. Every claim about a model provider's retention, training,
 regional, pricing or terms behaviour is marked *not established* and must be looked up, with source and date, before
 this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
+
+## As built, step 1 (2026-12-25): settings only
+
+Nothing calls a model. Three choices made while building, for the director's review:
+
+- **The key is stored as a site setting, sealed under the site settings key** (the way the SMTP password is), not in the
+  vault. Decision 3's pick was "in the vault, as a server-level secret", with the vault mode left to ADR-0042 §8; the
+  vault is per organisation and its Mode B needs a person's consent, so it has no slot for a server-level secret. The
+  setting path already gives the sealed value, the delay and the second operator that decision 7 asks for.
+- **"Stop at once" is the existing server switch** (Admin › AI, "No AI on this server"), which the status reads. No second
+  switch was made.
+- **The first save applies at once** (§5.3's first-version rule); every later change waits 24 hours and needs a second
+  operator. So a single admin can turn it on the first time, on a server that has never had the setting.
 
 ## Where things stand
 
