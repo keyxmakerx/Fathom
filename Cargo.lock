@@ -584,6 +584,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "webpki-roots",
 ]
 
