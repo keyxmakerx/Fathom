@@ -23,7 +23,7 @@ const PROFILE_OPEN = process.argv.includes('--profile-open');
 // --trace-open: a browser trace of opening a row, its main-thread time by kind of work (style, layout, paint, script).
 const TRACE_OPEN = process.argv.includes('--trace-open');
 
-const harness = await openBuiltHarness({ minify: !PROFILE_OPEN });
+const harness = await openBuiltHarness({ minify: !(PROFILE_OPEN || TRACE_OPEN) });
 const median = (xs) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length === 0 ? NaN : s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
@@ -77,6 +77,15 @@ try {
       const by = new Map();
       for (const e of events) if (`${e.pid}:${e.tid}` === thread) by.set(e.name, (by.get(e.name) ?? 0) + e.dur / 1000);
       for (const [k, ms] of [...by].sort((a, b) => b[1] - a[1]).slice(0, 16)) console.log(`      ${String(Math.round(ms)).padStart(5)} ms  ${k}`);
+      // The script calls the page made, by function (the longest few; they nest, so they do not add up).
+      const calls = new Map();
+      for (const e of events) {
+        if (`${e.pid}:${e.tid}` !== thread || e.name !== 'FunctionCall') continue;
+        const d = e.args?.data ?? {};
+        const k = `${d.functionName || '(anon)'} ${String(d.url ?? '').split('/').pop()}:${d.lineNumber ?? ''}`;
+        calls.set(k, (calls.get(k) ?? 0) + e.dur / 1000);
+      }
+      for (const [k, ms] of [...calls].sort((a, b) => b[1] - a[1]).slice(0, 8)) console.log(`      call ${String(Math.round(ms)).padStart(5)} ms  ${k}`);
     }
     if (cdp) {
       const { profile } = await cdp.send('Profiler.stop');
@@ -88,6 +97,23 @@ try {
         self.set(k, (self.get(k) ?? 0) + (profile.timeDeltas[i] ?? 0));
       });
       console.log([...self].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => `      ${Math.round(v / 1000)} ms  ${k}`).join('\n'));
+      // Inclusive time per function (what it called counts too): where the work comes from.
+      const parent = new Map();
+      for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+      const total = new Map();
+      profile.samples.forEach((id, i) => {
+        const seen = new Set();
+        for (let at = id; at != null; at = parent.get(at)) {
+          const f = byId.get(at).callFrame;
+          const k = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            total.set(k, (total.get(k) ?? 0) + (profile.timeDeltas[i] ?? 0));
+          }
+        }
+      });
+      console.log('      -- inclusive');
+      console.log([...total].sort((a, b) => b[1] - a[1]).slice(0, Number(process.env.PROFILE_ROWS ?? 30)).map(([k, v]) => `      ${Math.round(v / 1000)} ms  ${k}`).join('\n'));
     }
     await page.waitForTimeout(500);
     await timed('back to the list', () => page.goBack(), rows);

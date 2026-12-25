@@ -480,6 +480,27 @@ export function readsHold(doc: Document, reads: ReadSet): boolean {
   return true;
 }
 
+const KIND_BUCKETS = new WeakMap<readonly GraphNode[], Map<string, GraphNode[]>>();
+const NO_NODES: readonly GraphNode[] = [];
+
+/** Every node of `kind` (those marked absent included), in document order: one pass over the design the first time
+ * it is asked, then a lookup, so a screen that lists a kind does not walk every node each render. */
+export function nodesOfKind(doc: Document, kind: NodeKind): readonly GraphNode[] {
+  let buckets = KIND_BUCKETS.get(doc.nodes);
+  if (!buckets) {
+    buckets = new Map();
+    for (const n of doc.nodes) {
+      const at = n.id.indexOf(':');
+      const prefix = at < 0 ? '' : n.id.slice(0, at);
+      const list = buckets.get(prefix);
+      if (list) list.push(n);
+      else buckets.set(prefix, [n]);
+    }
+    KIND_BUCKETS.set(doc.nodes, buckets);
+  }
+  return buckets.get(kebab(kind)) ?? NO_NODES;
+}
+
 export function findNode(doc: Document, id: string): GraphNode | undefined {
   const found = nodeIndex(doc.nodes).get(id);
   if (reading) reading.nodes.set(id, found);

@@ -10,7 +10,7 @@ import { addSketchPort, createSketchDevice } from './commands';
 import { FIELDS_READ, deriveNetworks } from './networks-derive';
 import { connectPorts } from './cables';
 import { CABLE_STORE, keptCount, viewOf } from './view';
-import { EDGE_KINDS, NODE_KINDS, edgesOut } from './model';
+import { EDGE_KINDS, NODE_KINDS, edgesOut, nodesOfKind, isNodeOfKind } from './model';
 
 const CATALOGUE: never[] = [];
 
@@ -101,5 +101,17 @@ describe('deriveNetworks keeps its answer across an edit it cannot change', () =
     expect(variable.map((m) => m[0])).toEqual([]);
     // Nothing indexes a node's fields by hand, either (the provenance walk in buildIndex is the one exception).
     expect([...body.matchAll(/\.fields\[/g)]).toHaveLength(0);
+  });
+});
+
+describe('nodesOfKind', () => {
+  it('lists exactly the nodes a scan by kind finds, in document order, and again from the same array', () => {
+    const { doc } = house();
+    for (const kind of ['Device', 'Chassis', 'PhysicalPort', 'Cable', 'Rack', 'Premises', 'Issue'] as const) {
+      const scanned = doc.nodes.filter((n) => isNodeOfKind(n.id, kind));
+      expect(nodesOfKind(doc, kind)).toEqual(scanned);
+      expect(nodesOfKind(doc, kind)).toBe(nodesOfKind(doc, kind));
+    }
+    expect(nodesOfKind(doc, 'Device').length).toBeGreaterThan(0);
   });
 });
