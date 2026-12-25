@@ -1392,6 +1392,58 @@ const TABLES: &[TableClaim] = &[
               columns are ids, the SHA-256 of the link's token (never the token), times, the \
               two ticks and open counts.",
     },
+    TableClaim {
+        name: "purchase_keys",
+        protection: Protection::KeyProtected {
+            columns: &["wrapped_key"],
+            under: "the tenant key, which is itself wrapped under the master key",
+        },
+        why: "one random data key per organisation for Purchases (0320, ADR-0111 decision 1.6). The \
+              other columns are an id, epochs, a nonce, a status and a write count.",
+    },
+    TableClaim {
+        name: "purchase_suppliers",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a supplier's name, sealed (0320). Plaintext: ids, a keyed hash of the name, a \
+              version, who and when.",
+    },
+    TableClaim {
+        name: "purchases",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a purchase's PO number, deliver-to place and contact line, sealed (0320). Plaintext: \
+              ids, a keyed hash of the PO number, versions, state, who and when.",
+    },
+    TableClaim {
+        name: "purchase_lines",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a line's part, model, description, quantity, place and note, sealed (0320). \
+              Plaintext: ids, a revision, who and when.",
+    },
+    TableClaim {
+        name: "purchase_prices",
+        protection: Protection::KeyProtected {
+            columns: &["ciphertext"],
+            under: "the organisation's purchases key, which is wrapped under the tenant key",
+        },
+        why: "a line's price and currency, sealed under its own label (0320). Plaintext: ids, \
+              a revision, who and when.",
+    },
+    TableClaim {
+        name: "purchase_grants",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "append-only signed Purchases access (0323): ids, the level words, membership act ids, \
+              an end date, fingerprints, a 64-byte signature, a chain sequence and a seal. Who \
+              may see prices, readable from a dump as the permission map is.",
+    },
 ];
 
 /// Schemas a migration may create besides `public`. Each one's tables are named `schema.table`

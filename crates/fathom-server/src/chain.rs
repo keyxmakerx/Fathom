@@ -700,6 +700,13 @@ pub enum EntryType {
     /// A firmware window closed (migration `0307`): the `plan`, `window` id, `reason`
     /// (`done` or `replaced`), how many unused URLs it voided, and the `actor`.
     FirmwareWindowClosed,
+    /// A supplier, purchase, line or price made or changed, closed, reopened or voided
+    /// (migration `0324`, ADR-0111): the ids and the `actor`. Never a name, number or price.
+    PurchaseChanged,
+    /// Something recorded as received (migration `0324`): ids and the `actor`. Never a serial.
+    PurchaseReceived,
+    /// A purchase grant signed (migration `0324`): the `act_id`, the `subject`, the `actor`.
+    PurchaseGrantSigned,
 }
 
 impl EntryType {
@@ -836,6 +843,9 @@ impl EntryType {
             Self::TrailReadingSet => "trail_reading_set",
             Self::FirmwareWindowOpened => "firmware_window_opened",
             Self::FirmwareWindowClosed => "firmware_window_closed",
+            Self::PurchaseChanged => "purchase_changed",
+            Self::PurchaseReceived => "purchase_received",
+            Self::PurchaseGrantSigned => "purchase_grant_signed",
             Self::CorrectionSent => "correction_sent",
             Self::CorrectionDismissed => "correction_dismissed",
         }
@@ -974,6 +984,9 @@ impl EntryType {
             "trail_reading_set" => Some(Self::TrailReadingSet),
             "firmware_window_opened" => Some(Self::FirmwareWindowOpened),
             "firmware_window_closed" => Some(Self::FirmwareWindowClosed),
+            "purchase_changed" => Some(Self::PurchaseChanged),
+            "purchase_received" => Some(Self::PurchaseReceived),
+            "purchase_grant_signed" => Some(Self::PurchaseGrantSigned),
             "correction_sent" => Some(Self::CorrectionSent),
             "correction_dismissed" => Some(Self::CorrectionDismissed),
             _ => None,
@@ -1122,6 +1135,9 @@ impl EntryType {
             | Self::CorrectionSent
             | Self::FirmwareWindowOpened
             | Self::FirmwareWindowClosed
+            | Self::PurchaseChanged
+            | Self::PurchaseReceived
+            | Self::PurchaseGrantSigned
             | Self::CorrectionDismissed => &[ChainKind::Org],
             // **Two types are filed on two kinds.** `rewrap` because the master key
             // is deployment-wide (§7.2). `grant_suspended` because §1.1 gives the

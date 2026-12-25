@@ -82,6 +82,8 @@ const REFUSED: &[(&str, &str)] = &[
     ("team_acts", "subject_id"),
     ("team_acts", "signed_by"),
     ("team_role_defs", "signed_by"),
+    ("purchase_grants", "subject_id"),
+    ("purchase_grants", "signed_by"),
     ("plan_rules", "signed_by"),
     ("backup_codes", "account_id"),
     ("password_reset_tokens", "account_id"),
