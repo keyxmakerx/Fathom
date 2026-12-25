@@ -958,8 +958,9 @@ async fn a_receivers_bytes_are_the_same_with_and_without_order_files_and_prices(
     for (i, (_, body)) in priced.heard.iter().enumerate() {
         let text = String::from_utf8_lossy(body);
         for sign in [
-            "7531",
-            "XTS",
+            // Quoted: an id or a time can hold either by chance.
+            "\"7531",
+            "\"XTS",
             "ORDERSECRET",
             "slip_priced",
             "\"price",

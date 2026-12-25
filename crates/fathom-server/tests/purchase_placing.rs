@@ -2774,13 +2774,13 @@ async fn access_or_draw_ended_between_the_claim_and_the_write_refuses_it() {
     // Draw that runs out.
     let short = a_member(&site.pool, &site.ring, &site.org, "short").await;
     site.purchases_level(&short, &[Level::Receive]).await;
-    site.folder_grant(&short, site.folder, Capability::Draw, 4)
+    site.folder_grant(&short, site.folder, Capability::Draw, 8)
         .await;
     let node = site.claim_unit(short.account, a, &stock.units[1]).await;
     let (version, graph) = site
         .prepare(short.account, Way::Change, a, &Edit::add(&node))
         .await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(9)).await;
     let out = site
         .put(short.account, Way::Change, site.folder, a, version, &graph)
         .await;
@@ -2900,7 +2900,8 @@ async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
         assert_ne!(status, "200", "{what}");
     }
     // A refused write of theirs.
-    site.lapse(&stock.units[0]).await;
+    let claimed = site.given(&stock.units).await[&node].unit.clone();
+    site.lapse(&claimed).await;
     let (version, graph) = site
         .prepare(site.drawer.account, Way::Change, a, &Edit::add(&node))
         .await;
@@ -2942,8 +2943,8 @@ async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
             "Drawer Supplies",
             "PO-WIRE",
             number,
-            "7531",
-            "XTS",
+            "\"7531",
+            "\"XTS",
             &stock.purchase,
             &stock.slip,
         ] {
