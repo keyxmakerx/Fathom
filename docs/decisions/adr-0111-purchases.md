@@ -218,14 +218,15 @@ switches it.
    Lists say "Placed" from the home alone and open no design. Opening a slip reads whether the node is live,
    for at most 10 designs the reader can open; the rest are read on a press.
 2. **A claim** is a person, a design and a new id from the server, and runs 15 minutes. It changes neither the
-   home nor the offer, so when it lapses the unit is exactly what it was. A unit with a home, or on a voided
-   slip, cannot be claimed or offered; one unit has one running claim; and an offered unit is claimed only
+   home nor the offer, so when it lapses the unit is exactly what it was. A unit with a home, on a voided slip
+   or purchase, or corrected away, cannot be claimed or offered; one unit has one running claim; and an offered unit is claimed only
    through its entry. Claiming for a design needs Draw on it and either Receive or Edit, or, for a unit
    offered to an entry in that design, Draw alone: sending it there handed the choice to whoever draws there.
 3. **The check, in one place.** Every write to an existing design runs it, in the write's own transaction,
    under the design's lock, after the lookup that answers a retry: a change, an undo, a redo, a restore, a
    sort, a whole-design save, an AI's change and the server's own. It compares the design before and after,
-   takes the node ids that were not live before and are now, and looks each up among the ids given out
+   takes the node ids that were not live before and are now, and any that are new to the design even if
+   they arrive already ended, and looks each up among the ids given out
    **anywhere in the organisation**. One that was never given out is an ordinary node. For the rest:
    - It is its unit's home, in this design: allowed. That is a redo, or undoing a fit.
    - It is the id of a running claim on its unit, for this design, held by the caller, whose right to claim is
@@ -247,7 +248,7 @@ switches it.
    or by the person who placed it while they hold Receive, who can read that design. The server takes the
    design's lock, refuses while the home node is live, records a reason on the chain and clears the home.
    **That node id is then spent.** It is in the table and is neither a home nor a running claim, so 7.3
-   refuses it for ever, whoever revives it and however.
+   refuses it in its own design for ever, whoever revives it and however.
    - The screen asks "Was it fitted, or thrown away? Then leave it as it is." After an Undo of a placing,
      the notice offers this act in one press. Until it is pressed, Redo works.
    - An undo, a redo or "Restore this version" can hold a spent id among other things. A refusal names every
@@ -274,7 +275,7 @@ switches it.
 7. **Copies.** Making a new design from another keeps node ids, a copied lesson included. An id is given out for
    one design, so in a copy it is an ordinary drawing: no unit points at it, and ending and reviving it there
    changes no unit. A new design is not checked. Adding such an id to an existing design that never held it
-   is refused, since no honest browser does it. A copied spare is a second drawn spare, as it is today.
+   is refused, live or already ended, since no honest browser does it. A copied spare is a second drawn spare, as it is today.
 8. **What this does not claim.** Someone with Draw can still type a spare by hand, and someone may put back a
    unit that was in fact fitted. The rule keeps an honest record straight. It does not catch a false one.
 
@@ -370,6 +371,21 @@ from the operator's own path would make the digest disagree and lock the organis
 - A person added by a lead after the team's purchase act has no Purchases access.
 - A file moved to another purchase, or relabelled in the database, does not open.
 
+The nine tests the last design review named, all of which step 2b carries:
+
+1. An id given out for another design, added already ended and then revived, is refused.
+2. Edits in a copy change no unit, and "came from" answers only for the home's design and node.
+3. Units of a voided purchase, or corrected away, cannot be claimed or offered.
+4. A void and a placing at the same moment never leave a voided slip with a home.
+5. After a put back, a partial undo or redo never removes an item whose replacement was refused (7.9, and
+   fitting). A node left out takes its edges with it.
+6. With more than 20 possible duplicates, naming the newest 20 saves.
+7. A claim that lapses while its write waits for a lock is refused. The time is PostgreSQL's
+   `clock_timestamp()`: `now()` is when the transaction began (PostgreSQL documentation 9.9.5, read
+   2026-12-25 by the reviewer).
+8. What someone with only Draw is told by a claim or a refusal holds no supplier, PO, slip number or price.
+9. A slip or PO number of punctuation only counts as no number.
+
 ## Not in this record
 
 Sending an order to a supplier, invoices, payment, tax, depreciation, carrier lookups, reading a
@@ -434,4 +450,7 @@ the signed act ids and the before-and-after comparison held. Ids that had had th
 | 4: slip numbers not put in one form; the question was not locked | 1.5, 8.3 |
 | Minor | 7.3 (read after the locks), 2.3 (one lock order), 7.4 (undo and redo), 1.5 and 8.4 (one check), 7.1 (reads are bounded), 7.9 (on order) |
 
-Open: the director's fifth and last design round. Then the owner's acceptance.
+Fifth round, 2026-12-25: passed, with the nine tests above and two corrections, both made (7.3 and 7.7 on ids
+that arrive already ended, 7.4 on "for ever").
+
+Open: the owner's acceptance.
