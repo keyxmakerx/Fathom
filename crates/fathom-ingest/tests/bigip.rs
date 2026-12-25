@@ -2262,3 +2262,84 @@ fn past_a_million_words_nothing_more_is_read() {
         );
     }
 }
+
+/// #566's security round 1 (2026-12-25): four inputs that kept a second value, or took
+/// quadratic time, on 752f8b4f. Each is the round's own.
+#[test]
+fn round_one_of_566_keeps_no_second_value() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    let mut pastes = Vec::new();
+    // 1. A list or quote marker in front of every line: the wrapped rest is read past it.
+    for mark in ["> ", "- ", "| ", "1. "] {
+        for (key, first) in [
+            ("traffic-group", "/Common/traffic-group-local-only"),
+            ("vlan", "/Common/internal"),
+        ] {
+            pastes.push(format!(
+                "{mark}net self /Common/s1 {{\n{mark}    address 10.0.0.2/24\n{mark}    description {x}\n{mark}    {key} {first}\n{mark}    {key} {s}\n{mark}}}\n"
+            ));
+        }
+        pastes.push(format!(
+            "{mark}sys global-settings {{\n{mark}    description {x}\n{mark}    hostname bigip1.example.com\n{mark}    hostname {s}\n{mark}}}\n"
+        ));
+    }
+    // 2. An escape code or a control byte where a space was: the words split there.
+    for gap in ["\x1b[7m", "\x01", "\x08", "\0", "\x7f"] {
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    {gap}traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    traffic-group{gap}traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+    }
+    // 3. A key said after other words on its line.
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24\n    password {x}\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, s), "{paste:?}---\n{}", out.capture.text());
+    }
+}
+
+/// #566's round 1, item 4: a block path of thousands of words under which hundreds of lines
+/// wrap, or are read, took 35 s (34 s on main for read lines): every line copied the whole path
+/// as each of its prefixes. Four times the path now costs about four times the time, not
+/// sixteen.
+#[test]
+fn a_long_block_path_costs_linear_time_per_line() {
+    let time = |words: usize, wrapped: bool| {
+        let mut p = format!(
+            "net self {}{{\n    d {}\n",
+            "a ".repeat(words),
+            "x".repeat(90)
+        );
+        let line = "y".repeat(80);
+        for _ in 0..400 {
+            if wrapped {
+                p.push_str(&line);
+            } else {
+                p.push_str("    ");
+                p.push_str(&line);
+            }
+            p.push('\n');
+        }
+        p.push_str("}\n");
+        let t = std::time::Instant::now();
+        read(&p);
+        t.elapsed().as_secs_f64()
+    };
+    for wrapped in [true, false] {
+        time(250, wrapped);
+        let small = time(500, wrapped);
+        let big = time(2000, wrapped);
+        assert!(
+            big / small < 7.0,
+            "wrapped {wrapped}: {big:.3} s at 2,000 words against {small:.3} s at 500"
+        );
+    }
+}
