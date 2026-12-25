@@ -938,6 +938,30 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
             format!("that change was refused: {reason}\n"),
         )
             .into_response(),
+        // ADR-0111 7.3: JSON, so the browser can leave the named items out and send the rest.
+        DesignError::PlacingRefused(items) => {
+            let refused = items
+                .iter()
+                .map(|item| {
+                    let mut m = BTreeMap::new();
+                    m.insert("node".to_string(), Json::Str(item.node.clone()));
+                    m.insert("why".to_string(), Json::Str(item.why.to_string()));
+                    Json::Obj(m)
+                })
+                .collect();
+            let mut m = BTreeMap::new();
+            m.insert(
+                "message".to_string(),
+                Json::Str("that change was refused: some items cannot be added".to_string()),
+            );
+            m.insert("refused".to_string(), Json::Arr(refused));
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                Json::Obj(m).to_canonical_bytes(),
+            )
+                .into_response()
+        }
         DesignError::BatchIdUsed => (
             StatusCode::CONFLICT,
             "that batch id was already used by a different change\n",

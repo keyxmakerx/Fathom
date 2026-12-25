@@ -4037,6 +4037,13 @@ pub async fn decide_idea(
             ));
         }
     }
+    // The design's lock before the organisation's chain, the order every write takes them in
+    // (ADR-0111 7.3): the change below takes it again.
+    if accept && idea.change.is_some() {
+        designs::lock_design(tx, &design.to_string(), &organisation)
+            .await
+            .map_err(AiError::Design)?;
+    }
     chains::append_org(
         tx,
         auth.ring,

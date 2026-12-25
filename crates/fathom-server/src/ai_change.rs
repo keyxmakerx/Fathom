@@ -766,6 +766,7 @@ async fn build_and_write(
         },
         DesignError::ChangeRefused(why) if why.contains("credential") => AiError::LooksSecret,
         DesignError::ChangeRefused(why) => AiError::ChangeRefused(why),
+        refused @ DesignError::PlacingRefused(_) => AiError::ChangeRefused(refused.to_string()),
         // The person's own grant refused it: the same answer as any act they may not do.
         DesignError::Authority(e) => AiError::Authority(e),
         other => AiError::Design(other),

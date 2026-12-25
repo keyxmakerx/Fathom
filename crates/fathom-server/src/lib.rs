@@ -134,6 +134,7 @@ pub mod plan_stops;
 pub mod purchase_access;
 pub mod purchase_files;
 pub mod purchase_grants;
+pub mod purchase_placing;
 pub mod purchase_slips;
 pub mod purchases;
 pub mod repo;
