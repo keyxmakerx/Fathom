@@ -57,7 +57,7 @@ function deviceName(doc: Document, chassisId: string): string {
   return (deviceId ? read(doc, deviceId, 'Device.hostname') : null) ?? read(doc, chassisId, 'Chassis.model') ?? 'this device';
 }
 
-function Chips<T extends string>({ label, values, words, chosen, onChoose }: { label: string; values: readonly T[]; words: Record<T, string>; chosen: T | null; onChoose: (v: T | null) => void }) {
+export function Chips<T extends string>({ label, values, words, chosen, onChoose }: { label: string; values: readonly T[]; words: Record<T, string>; chosen: T | null; onChoose: (v: T | null) => void }) {
   const id = useId();
   return (
     <div className="writeoff__group" role="group" aria-labelledby={id}>

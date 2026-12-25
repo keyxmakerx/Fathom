@@ -18,6 +18,8 @@ import { useTypeItYourself } from '../typing/typeItYourself';
 import '../typing/typing.css';
 import './plans.css';
 import { PanelHead } from '../shell/PanelHead';
+import { OldPartAsk } from './OldPartAsk';
+import { PART_LABEL, partOf, reservedFor } from '../../document/stock';
 import { InSlot } from '../shell/sideSlot';
 import { PlanDevices } from '../termix/PlanDevices';
 import { PlanSnippets } from '../termix/PlanSnippets';
@@ -145,6 +147,14 @@ function PlanMode({ controller, plan, approval }: { controller: PlansController;
   );
 }
 
+/** The part a step's Done takes out into stock, in words, or null when it takes none. */
+function oldPartOf(controller: PlansController, step: PlanStep): string | null {
+  const doc = controller.doc;
+  if (doc == null || step.edit?.t !== 'part' || reservedFor(doc, step.id) === null) return null;
+  const p = partOf(doc, step.edit.id);
+  return p === null ? null : [PART_LABEL[p.part].toLowerCase(), p.model, p.serial].filter(Boolean).join(' ');
+}
+
 function DoStep({ controller, plan, step }: { controller: PlansController; plan: Plan; step: PlanStep }) {
   const live = stepIsLive(plan, step, controller.canEdit);
   const [differently, setDifferently] = useState(false);
@@ -155,6 +165,9 @@ function DoStep({ controller, plan, step }: { controller: PlansController; plan:
   const refused = controller.refused?.stepId === step.id ? controller.refused.finding : null;
   const mountedLive = useRef(live);
   const differentlyBtn = useRef<HTMLButtonElement>(null);
+  // ADR-0110: a swap that fits a reserved spare takes a part out, and Done asks where it goes.
+  const [asking, setAsking] = useState(false);
+  const oldPart = oldPartOf(controller, step);
   const backToButton = useRef(false);
 
   // Cancel, or Esc in the note: the form goes, and focus goes back to the button that opened it.
@@ -262,9 +275,19 @@ function DoStep({ controller, plan, step }: { controller: PlansController; plan:
             </button>
           </p>
         </form>
+      ) : asking && oldPart !== null ? (
+        <OldPartAsk
+          what={oldPart}
+          onCancel={() => setAsking(false)}
+          onDone={(old) => {
+            void controller.done(step.id, old).then((ok) => {
+              if (ok) setAsking(false);
+            });
+          }}
+        />
       ) : (
         <p className="plans-step__actions">
-          <button type="button" className="btn btn-main" onClick={() => void controller.done(step.id)}>
+          <button type="button" className="btn btn-main" onClick={() => (oldPart !== null ? setAsking(true) : void controller.done(step.id))}>
             Mark done
           </button>
           <button ref={differentlyBtn} type="button" className="btn" onClick={() => setDifferently(true)}>
