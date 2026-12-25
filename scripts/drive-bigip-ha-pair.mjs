@@ -220,6 +220,8 @@ async function runProof(ctx, sent) {
   await near('bigip-ha-joined-pair-dark');
   await A.emulateMedia({ colorScheme: 'light' });
 
+  // The setup's last change toast is not part of what the trace shots show.
+  for (const close of await A.locator('.change-toast__close').all()) await close.click().catch(() => {});
   // #444 P3: a trace at the pair names the pair, never a unit, and says why.
   await A.locator('.react-flow__node-freeBox', { hasText: 'bigip-a.example.net' }).click({ button: 'right', position: { x: 20, y: 10 } });
   await A.locator('.drawing-context-menu__item', { hasText: 'Trace from here' }).click();
@@ -249,6 +251,11 @@ async function runProof(ctx, sent) {
   });
   check('H15. the trace marks the pair on the band\'s corner, not on a unit\'s',
     markAt !== null && markAt.band < 40 && markAt.unit > 40, JSON.stringify(markAt));
+  check('H18. the trace\'s first step at the pair says it starts from this pair', /from this pair/.test(hops[0] ?? '') && !/from this device/.test(hops.join(' ')), hops[0] ?? '');
+  await A.locator('.change-toast__close').first().click({ timeout: 1000 }).catch(() => {});
+  await settle(A, 400);
+  const toasts = await A.locator('.change-toast').count();
+  check('H19. no change toast is on screen for the trace shots', toasts === 0, `${toasts} toast(s)`);
   await shot('bigip-ha-trace-light');
   await A.emulateMedia({ colorScheme: 'dark' });
   await shot('bigip-ha-trace-dark');

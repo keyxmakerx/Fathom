@@ -294,6 +294,8 @@ impl Walk<'_> {
             title: dev_name(self.g, dev),
             detail: vec![match src {
                 Some(a) => format!("from {a}"),
+                // #444: a pair's hop names the pair, so its words do too.
+                None if pair_of(self.g, dev).is_some() => "from this pair".to_owned(),
                 None => "from this device".to_owned(),
             }],
             nodes: vec![dev.to_string()],
