@@ -206,6 +206,16 @@ mod body {
         pub fn hostname<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(901))
         }
+        /// `Chassis.condition` — `enum { new, refurbished, used }`, card `0..1`, emit `—`.
+        /// 0.55 — how it came: new, refurbished or used. Kept on the box, so it survives fitting. Absent: nobody said.
+        pub fn condition<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::ChassisCondition, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(913))
+        }
+        /// `Chassis.missing_since` — `Date`, card `0..1`, emit `—`.
+        /// 0.55 — somebody looked for this box and did not find it, on this day. It stays drawn, marked, until it is found or written off. Absent: not marked.
+        pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(914))
+        }
     }
     /// Typed reads for `RedundancyGroup` fields.
     pub mod redundancy_group {
@@ -1393,6 +1403,11 @@ mod body {
         pub fn slots<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u8, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(350))
         }
+        /// `PassiveNode.missing_since` — `Date`, card `0..1`, emit `—`.
+        /// 0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked.
+        pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(917))
+        }
     }
     /// Typed reads for `Premises` fields.
     pub mod premises {
@@ -1763,6 +1778,11 @@ mod body {
         /// `PowerSupply.model` — `Identifier`, card `0..1`, emit `—`.
         pub fn model<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(317))
+        }
+        /// `PowerSupply.missing_since` — `Date`, card `0..1`, emit `—`.
+        /// 0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked.
+        pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(916))
         }
     }
     /// Typed reads for `Surface` fields.
@@ -2484,6 +2504,11 @@ mod body {
         pub fn serial<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Identifier, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(511))
         }
+        /// `Card.missing_since` — `Date`, card `0..1`, emit `—`.
+        /// 0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked.
+        pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(915))
+        }
     }
     /// Typed reads for `FloorPlan` fields.
     pub mod floor_plan {
@@ -2599,8 +2624,8 @@ mod body {
         pub fn count<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&u32, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(531))
         }
-        /// `StockItem.state` — `enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }`, card `1`, emit `—`.
-        /// Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected.
+        /// `StockItem.state` — `enum { spare, reserved, on_order, in_transit, in_repair, lent, retired, missing }`, card `1`, emit `—`.
+        /// Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected. retired reads as Written off (0.55, ADR-0110). missing (0.55): looked for and not found; it never counts as a spare.
         pub fn state<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemState, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(532))
         }
@@ -2668,6 +2693,26 @@ mod body {
         /// 0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4).
         pub fn platform<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::PlatformId, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(773))
+        }
+        /// `StockItem.off_reason` — `enum { broken, lost, stolen, sold, recycled, sent_back }`, card `0..1`, emit `—`.
+        /// 0.55 — why it was written off (state retired). Absent: no reason recorded. Who and when come from the change history.
+        pub fn off_reason<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemOffReason, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(910))
+        }
+        /// `StockItem.wiped` — `enum { yes, no, nothing_on_it }`, card `0..1`, emit `—`.
+        /// 0.55 — whether its data was wiped before it left, as answered at write-off.
+        pub fn wiped<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemWiped, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(911))
+        }
+        /// `StockItem.condition` — `enum { new, refurbished, used }`, card `0..1`, emit `—`.
+        /// 0.55 — how it came: new, refurbished or used. Absent: nobody said.
+        pub fn condition<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::StockItemCondition, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(912))
+        }
+        /// `StockItem.missing_since` — `Date`, card `0..1`, emit `—`.
+        /// 0.55 — the day it was marked missing (state missing).
+        pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(918))
         }
     }
     /// Typed reads for `StockLevel` fields.
@@ -3956,6 +4001,15 @@ mod body {
             900 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             901 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             902 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            910 => Some((core::any::TypeId::of::<crate::generated::ir_types::StockItemOffReason>(), "crate::generated::ir_types::StockItemOffReason")),
+            911 => Some((core::any::TypeId::of::<crate::generated::ir_types::StockItemWiped>(), "crate::generated::ir_types::StockItemWiped")),
+            912 => Some((core::any::TypeId::of::<crate::generated::ir_types::StockItemCondition>(), "crate::generated::ir_types::StockItemCondition")),
+            913 => Some((core::any::TypeId::of::<crate::generated::ir_types::ChassisCondition>(), "crate::generated::ir_types::ChassisCondition")),
+            914 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            915 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            916 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            917 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            918 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
             _ => None,
         }
     }
@@ -4611,6 +4665,15 @@ mod body {
             900 => crate::canon::slot_to::<crate::scalar::Identifier>(900, "crate::scalar::Identifier", value),
             901 => crate::canon::slot_to::<crate::scalar::Identifier>(901, "crate::scalar::Identifier", value),
             902 => crate::canon::slot_to::<crate::scalar::Identifier>(902, "crate::scalar::Identifier", value),
+            910 => crate::canon::slot_to::<crate::generated::ir_types::StockItemOffReason>(910, "crate::generated::ir_types::StockItemOffReason", value),
+            911 => crate::canon::slot_to::<crate::generated::ir_types::StockItemWiped>(911, "crate::generated::ir_types::StockItemWiped", value),
+            912 => crate::canon::slot_to::<crate::generated::ir_types::StockItemCondition>(912, "crate::generated::ir_types::StockItemCondition", value),
+            913 => crate::canon::slot_to::<crate::generated::ir_types::ChassisCondition>(913, "crate::generated::ir_types::ChassisCondition", value),
+            914 => crate::canon::slot_to::<crate::scalar::Date>(914, "crate::scalar::Date", value),
+            915 => crate::canon::slot_to::<crate::scalar::Date>(915, "crate::scalar::Date", value),
+            916 => crate::canon::slot_to::<crate::scalar::Date>(916, "crate::scalar::Date", value),
+            917 => crate::canon::slot_to::<crate::scalar::Date>(917, "crate::scalar::Date", value),
+            918 => crate::canon::slot_to::<crate::scalar::Date>(918, "crate::scalar::Date", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5264,6 +5327,15 @@ mod body {
             900 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             901 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             902 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            910 => crate::canon::slot_from::<crate::generated::ir_types::StockItemOffReason>(j),
+            911 => crate::canon::slot_from::<crate::generated::ir_types::StockItemWiped>(j),
+            912 => crate::canon::slot_from::<crate::generated::ir_types::StockItemCondition>(j),
+            913 => crate::canon::slot_from::<crate::generated::ir_types::ChassisCondition>(j),
+            914 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            915 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            916 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            917 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            918 => crate::canon::slot_from::<crate::scalar::Date>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

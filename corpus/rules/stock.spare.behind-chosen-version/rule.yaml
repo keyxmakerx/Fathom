@@ -1,5 +1,5 @@
 id: stock.spare.behind-chosen-version
-rule_version: 1.0.0
+rule_version: 1.1.0
 status: active
 severity: idea
 category: operability
@@ -14,10 +14,10 @@ acceptable_when: >
 reviewed_by: "pending: Key Maker"
 reviewed_on: 2026-12-11
 sources_note: >
-  The design's own record: the chosen version is what the people who keep this design decided, not a vendor claim. Versions order by each vendor's release numbering through version_older (crates/fathom-rules/src/version.rs), in the scheme recorded on the spare (StockItem.platform, filled when the version is written); a version with no scheme, or one it cannot read, is not flagged. Retired spares are not judged (INV-4, #377).
+  The design's own record: the chosen version is what the people who keep this design decided, not a vendor claim. Versions order by each vendor's release numbering through version_older (crates/fathom-rules/src/version.rs), in the scheme recorded on the spare (StockItem.platform, filled when the version is written); a version with no scheme, or one it cannot read, is not flagged. Written off and missing spares are not judged (INV-4, #377; ADR-0110).
 applies_to:
   kind: StockItem
   with:
     targets: { all: FirmwareTarget, card: many }
 condition: >
-  !enum_is(state, "retired") && has(model) && has(version) && has(platform) && targets.exists(t, t.model == model && version_older(platform, version, t.version))
+  !enum_is(state, "retired") && !enum_is(state, "missing") && has(model) && has(version) && has(platform) && targets.exists(t, t.model == model && version_older(platform, version, t.version))

@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.54"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.55"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -57,6 +57,7 @@ schema:
                     # 0.50  drawn equipment faces (ADR-0101)
                     # 0.51  a trunk's native VLAN; a chassis in a known rack at an unknown unit (#86, #295)
                     # 0.54  BIG-IP HA pairs: traffic groups, floating and per-unit addresses (#444)
+                    # 0.55  missing and written off: reasons, condition, missing_since (ADR-0110)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -539,6 +540,9 @@ kinds:
       - { name: drawn_version, type: u16,        card: "0..1", emit: "—", doc: "0.50 — which version of drawn_model the box was placed with. A newer version never changes the box until a person updates it (ADR-0101 §4)." }
       # BIG-IP HA pairs (#444, schema 0.54). Appended at the tail (62 §13).
       - { name: hostname, type: Identifier, card: "0..1", emit: "—", doc: "0.54 — the unit's own name, where each box of a Device is configured on its own: a BIG-IP in an HA pair, whose Device is the pair. Absent where the Device's hostname names its only box." }
+      # Missing and written off (ADR-0110, schema 0.55). Appended at the tail (62 §13).
+      - { name: condition, type: "enum { new, refurbished, used }", card: "0..1", emit: "—", doc: "0.55 — how it came: new, refurbished or used. Kept on the box, so it survives fitting. Absent: nobody said." }
+      - { name: missing_since, type: Date, card: "0..1", emit: "—", doc: "0.55 — somebody looked for this box and did not find it, on this day. It stays drawn, marked, until it is found or written off. Absent: not marked." }
     identity: []    # VERIFY: no identity tuple stated in 11 §10.3 for Chassis.
 
   - kind: RedundancyGroup
@@ -1253,6 +1257,8 @@ kinds:
       - { name: model, type: Identifier, card: "0..1", emit: "—" }
       - { name: serial, type: Identifier, card: "0..1", emit: "—" }
       - { name: slots, type: u8, card: "0..1", emit: "—", doc: "A shelf's slot count, left to right (ADR-0060 step 7); absent reads as the highest slot taken." }
+      # Missing and written off (ADR-0110, schema 0.55). Appended at the tail (62 §13).
+      - { name: missing_since, type: Date, card: "0..1", emit: "—", doc: "0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked." }
     identity:
       - [ owner(Premises), label ]
 
@@ -1599,6 +1605,8 @@ kinds:
       - { name: slot, type: Text, card: "1", emit: "—", doc: "The slot's name in the vendor's own words: \"PSU 0\", \"PSU 1\", \"PEM A\"." }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
       - { name: model, type: Identifier, card: "0..1", emit: "—" }
+      # Missing and written off (ADR-0110, schema 0.55). Appended at the tail (62 §13).
+      - { name: missing_since, type: Date, card: "0..1", emit: "—", doc: "0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked." }
     identity:
       - [ owner(Chassis), slot ]   # tier 1 -- a physical coordinate, PhysicalPort's precedent exactly
 
@@ -2136,6 +2144,8 @@ kinds:
       - { name: name, type: Text, card: "0..1", emit: "—", doc: "What the card is, in words: \"24 x SFP+\"." }
       - { name: model, type: Identifier, card: "0..1", emit: "—" }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
+      # Missing and written off (ADR-0110, schema 0.55). Appended at the tail (62 §13).
+      - { name: missing_since, type: Date, card: "0..1", emit: "—", doc: "0.55 — somebody looked for it and did not find it, on this day. It stays on the drawing, marked, until it is found or written off. Absent: not marked." }
     identity:
       - [ owner(CardHost), slot ]   # tier 1 -- a physical coordinate, PowerSupply's precedent
 
@@ -2229,7 +2239,7 @@ kinds:
       - { name: name, type: Text, card: "0..1", emit: "—", doc: "What it is, in words: \"Patch lead, Cat6, 2 m, blue\"." }
       - { name: serial, type: Identifier, card: "0..1", emit: "—", doc: Inventory. Sensitive-ish; never leaves the workspace -- Chassis.serial's own doc. }
       - { name: count, type: u32, card: "0..1", emit: "—", doc: "How many, for things without a serial. Absent means one." }
-      - { name: state, type: "enum { spare, reserved, on_order, in_transit, in_repair, lent, retired }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected." }
+      - { name: state, type: "enum { spare, reserved, on_order, in_transit, in_repair, lent, retired, missing }", card: "1", emit: "—", doc: "Where it stands. A reserved item names its step through ReservedFor. in_transit (0.45): shipped, on its way; `due` is when it is expected. retired reads as Written off (0.55, ADR-0110). missing (0.55): looked for and not found; it never counts as a spare." }
       - { name: bin, type: Text, card: "0..1", emit: "—", doc: "Where in its store: \"bin 3\", \"top drawer\"." }
       - { name: optic, type: Transceiver, card: "0..1", emit: "—", doc: "For an optic: what fitting it puts in the cage (PhysicalPort.transceiver's shape)." }
       - { name: due, type: Text, card: "0..1", emit: "—", doc: "When it is due: an order's delivery, a repair's return, a loan's end. An ISO date." }
@@ -2243,6 +2253,11 @@ kinds:
       - { name: tracking, type: Text, card: "0..1", emit: "—", doc: "0.45 — the carrier's tracking number while it is in transit, as typed. Never looked up, never sent to an AI (ADR-0076 decision 10's rule for an RMA number)." }
       - { name: version, type: OsVersion, card: "0..1", emit: "—", doc: "0.45 — the firmware it carries, as read or typed, so a spare behind its model's FirmwareTarget is flagged before it is fitted (INV-4)." }
       - { name: platform, type: PlatformId, card: "0..1", emit: "—", doc: "0.45 — which version scheme `version` is read in. Filled when the version is written, from the model's FirmwareTarget or a device of that model; a version with no scheme is never ordered (INV-4)." }
+      # Missing and written off (ADR-0110, schema 0.55). Appended at the tail (62 §13).
+      - { name: off_reason, type: "enum { broken, lost, stolen, sold, recycled, sent_back }", card: "0..1", emit: "—", doc: "0.55 — why it was written off (state retired). Absent: no reason recorded. Who and when come from the change history." }
+      - { name: wiped, type: "enum { yes, no, nothing_on_it }", card: "0..1", emit: "—", doc: "0.55 — whether its data was wiped before it left, as answered at write-off." }
+      - { name: condition, type: "enum { new, refurbished, used }", card: "0..1", emit: "—", doc: "0.55 — how it came: new, refurbished or used. Absent: nobody said." }
+      - { name: missing_since, type: Date, card: "0..1", emit: "—", doc: "0.55 — the day it was marked missing (state missing)." }
     identity: []
 
   - kind: StockLevel

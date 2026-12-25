@@ -1060,6 +1060,12 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
             comments: targets(EdgeKind::HasNote, id).len() as i64,
             ..Work::default()
         });
+        // A written-off or missing item is found by its serial and says so (ADR-0110).
+        let gone = match state.as_str() {
+            "retired" => "Written off",
+            "missing" => "Missing",
+            _ => "",
+        };
         rows.push(Row {
             element: (*id).clone(),
             kind: "spare",
@@ -1068,7 +1074,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
             model: field(id, StockItemField::Model.key()),
             serial: field(id, StockItemField::Serial.key()),
             device: String::new(),
-            place: [store, bin]
+            place: [gone.to_owned(), store, bin]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()

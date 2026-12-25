@@ -777,3 +777,13 @@ fields:
   RedundancyGroup.name: 900
   Chassis.hostname: 901
   Device.ha_group: 902
+  # 0.55: missing and written off (ADR-0110); keys 910-919 were set aside for this build
+  StockItem.off_reason: 910
+  StockItem.wiped: 911
+  StockItem.condition: 912
+  Chassis.condition: 913
+  Chassis.missing_since: 914
+  Card.missing_since: 915
+  PowerSupply.missing_since: 916
+  PassiveNode.missing_since: 917
+  StockItem.missing_since: 918
