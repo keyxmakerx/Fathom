@@ -15,7 +15,7 @@ import { changesOf } from '../../document/change';
 import { BOX_W, createFreeBox, moveFree } from '../../document/freeform';
 import { edgesIn, emptyDocument, findNode, parseNodeId } from '../../document/model';
 import { tiePlan } from '../../document/portTies';
-import { viewOf } from '../../document/view';
+import { haPairOf, viewOf } from '../../document/view';
 import { setChassisField } from '../../document/edit';
 import { writePlain } from '../../document/plain';
 import { Engine } from '../../engine/engine';
@@ -382,6 +382,9 @@ describe('previewPaste, a second unit of an HA pair', () => {
     expect(band.unitIds.sort()).toEqual(view.free.map((f) => f.id).sort());
     // One unit alone is no pair.
     expect(viewOf(a.addDoc, []).pairs).toEqual([]);
+    // The trace's header names the pair the same way (a trace from either unit is from the pair).
+    expect(haPairOf(pair.joinDoc!, pair.deviceId)?.name).toBe('lb-pair1');
+    expect(haPairOf(a.addDoc, pair.deviceId)).toBeNull();
   });
 
   it('renames a unit on its own, never its pair\'s device (#444 P3)', () => {

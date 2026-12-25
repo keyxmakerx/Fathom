@@ -234,6 +234,10 @@ async function runProof(ctx, sent) {
   check('H13. the first step at the pair (only) says Fathom doesn\'t record which unit is active, naming both units',
     notes.length === 1 && notes.every((n) => /doesn't record which unit is active/.test(n) && n.includes('bigip-a.example.net') && n.includes('bigip-b.example.net')),
     notes.join(' | '));
+  const heading = (await A.locator('.trace-panel__title').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const pill = (await A.getByText(/^Trace from /).first().innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  check('H16. a trace started from a unit is headed as from the pair, in the panel and the bar',
+    /^lb-pair1 → 10\.20\.0\.10/.test(heading) && /trace from lb-pair1/i.test(pill) && !/bigip-a/.test(heading + pill), `${heading} · ${pill}`);
   const markAt = await A.evaluate(() => {
     const dot = document.querySelector('[data-testid=trace-dot]')?.getBoundingClientRect();
     const band = document.querySelector('.pair-band')?.getBoundingClientRect();
@@ -281,6 +285,22 @@ async function runProof(ctx, sent) {
     units.length === 2 && units.some((r) => r.startsWith('bigip-a.example.net')) && units.some((r) => r.startsWith('lb-west-b')), rows.join(' | '));
   const notPlaced = (await A.locator('.inventory-place button', { hasText: /^Not placed/ }).first().innerText()).replace(/\s+/g, ' ');
   check('H10. both units are still listed under Not placed', /\b2$/.test(notPlaced.trim()), notPlaced);
+
+  // Phone width: what the pair looks like there (the canvas and its trace, where they show).
+  await A.setViewportSize({ width: 390, height: 844 });
+  await settle(A, 800);
+  await A.locator('.phone-tabs__tab', { hasText: 'Canvas' }).click();
+  await A.locator('.react-flow').first().waitFor({ timeout: 20000 });
+  await settle(A, 1000);
+  await A.getByRole('button', { name: 'Fit to view' }).click();
+  await settle(A, 1500);
+  const phoneBand = await A.locator('.pair-band').count();
+  check('H17. at phone width the canvas still draws the pair in its band', phoneBand === 1, `${phoneBand} band(s)`);
+  await shot('bigip-ha-phone-canvas-light');
+  await A.emulateMedia({ colorScheme: 'dark' });
+  await shot('bigip-ha-phone-canvas-dark');
+  await A.emulateMedia({ colorScheme: 'light' });
+  await A.setViewportSize({ width: 1440, height: 900 });
 
   const carried = sent.filter((r) => leaks(r.body.toString('latin1')).length > 0).map((r) => r.url);
   check('H7. no request the page sent carries a credential from either paste', carried.length === 0, carried.join(' | '));

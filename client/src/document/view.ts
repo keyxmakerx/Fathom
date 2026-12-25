@@ -1619,9 +1619,21 @@ function groupName(group: string): string {
   return group.split('/').filter((p) => p !== '').pop() ?? group;
 }
 
-/** #444: each HA pair (a device naming its sync-failover group, two or more of whose chassis carry
- * their own names, as the join writes them; `crates/fathom-inventory/src/trace.rs`'s `pair_of`) with
- * two or more units among the free boxes. */
+/** #444: the HA pair a device is, if it is one: it names its sync-failover group, and two or more of
+ * its chassis carry their own names, as the join writes them (`crates/fathom-inventory/src/trace.rs`'s
+ * `pair_of`, the trace's own rule). `name` is the group's, without the partition; the device's own
+ * hostname is its first unit's, so naming the pair by it would name a unit. */
+export function haPairOf(doc: Document, deviceId: string): { name: string; unitIds: string[] } | null {
+  const group = fieldString(findNode(doc, deviceId), 'Device.ha_group');
+  if (!group) return null;
+  const unitIds = edgesOut(doc, deviceId, 'HasChassis')
+    .map((e) => findNode(doc, e.to))
+    .filter((c): c is GraphNode => c !== undefined && c.absentSince === undefined && fieldString(c, 'Chassis.hostname') !== null)
+    .map((c) => c.id);
+  return unitIds.length >= 2 ? { name: groupName(group), unitIds } : null;
+}
+
+/** #444: each HA pair ([`haPairOf`]) with two or more units among the free boxes. */
 function pairViews(doc: Document, free: readonly FreeBoxView[]): PairView[] {
   const onCanvas = new Set(free.map((f) => f.id));
   const out: PairView[] = [];
@@ -1630,14 +1642,9 @@ function pairViews(doc: Document, free: readonly FreeBoxView[]): PairView[] {
     const deviceId = edgesIn(doc, f.id, 'HasChassis')[0]?.from;
     if (!deviceId || seen.has(deviceId)) continue;
     seen.add(deviceId);
-    const device = findNode(doc, deviceId);
-    const group = fieldString(device, 'Device.ha_group');
-    if (!group) continue;
-    const units = edgesOut(doc, deviceId, 'HasChassis')
-      .map((e) => findNode(doc, e.to))
-      .filter((c): c is GraphNode => c !== undefined && c.absentSince === undefined && fieldString(c, 'Chassis.hostname') !== null);
-    const unitIds = units.map((c) => c.id).filter((id) => onCanvas.has(id));
-    if (units.length < 2 || unitIds.length < 2) continue;
+    const pair = haPairOf(doc, deviceId);
+    const unitIds = pair ? pair.unitIds.filter((id) => onCanvas.has(id)) : [];
+    if (!pair || unitIds.length < 2) continue;
     const groups: string[] = [];
     const floats: string[] = [];
     for (const rg of edgesOut(doc, deviceId, 'HasRedundancyGroup')) {
@@ -1654,7 +1661,7 @@ function pairViews(doc: Document, free: readonly FreeBoxView[]): PairView[] {
     }
     groups.sort((a, b) => a.localeCompare(b));
     floats.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    out.push({ deviceId, name: groupName(group), unitIds, groups, floats: [...new Set(floats)] });
+    out.push({ deviceId, name: pair.name, unitIds, groups, floats: [...new Set(floats)] });
   }
   return out;
 }
