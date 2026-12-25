@@ -24,17 +24,18 @@ Nothing here is built. It becomes accepted when its security review is closed (t
 2. Records: **supplier**, **purchase**, **line**, **slip**, **received unit**, **file**. A PO number is
    optional. **A purchase can start from a slip**, and a receiver may start one that way: the slip's own
    lines and the supplier's name as typed, with no PO number or price. Someone with Edit joins it to a
-   supplier and a PO later. At most 200 of these may wait at once.
+   supplier and a PO later. At most 200 of these may wait at once, and 20 from
+   one person.
 3. A slip is never treated as the whole order. **Owed is worked out** as ordered minus received, never
    stored. A slip's own back-order count is kept as printed, and a mismatch is shown.
 4. **What the database can read without a key:** ids, which record belongs to which, versions, who and
-   when, a unit's status word, a file's kind and size, whether a line has a price row, how many units
-   arrived (each is a row), which keyed hashes are equal, and the whole grants table. A grant row's seal
-   shows tampering; it hides nothing. Everything else is encrypted: names, numbers, places,
+   when, whether a unit is claimed, offered or has a home and the ids that names, a file's kind and
+   size, whether a line has a price row, how many units arrived (each is a row), which keyed hashes are
+   equal, and the whole grants table. A grant row's seal shows tampering; it hides nothing. Everything else is encrypted: names, numbers, places,
    descriptions, ordered quantities, serials, prices, file names and file bytes.
-5. Duplicates are found by a keyed hash: PO number with supplier, and slip number within a purchase. Its
-   key is derived from the tenant key under its own HKDF label, as the estate index's is, so rotating the
-   purchases key later never touches it.
+5. Duplicates are found by keyed hashes: PO number with supplier, supplier with slip number, and slip
+   number alone (decision 8). Their key is derived from the tenant key under its own HKDF label, as the
+   estate index's is, so rotating the purchases key later never touches them.
 6. **Its own key.** Purchases are sealed under a purchases key for each organisation, wrapped under the
    tenant key as the organisation content key is. They do not share the content key, which also seals the
    audit chain and so can never be re-encrypted. Rows record the key's epoch and a revision, both bound
@@ -56,11 +57,11 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    | Start a purchase from a slip (1.2) | yes | no | yes |
    | Record a slip and its units, add a slip photo | yes | no | yes |
    | Add a PDF | no | no | yes |
-   | Correct a slip | their own, until a unit on it is claimed | no | yes |
+   | Correct or void a slip, until a unit on it is claimed, offered or placed | their own | no | yes |
    | Create or change a purchase, a price, a supplier, a PO file | no | no | yes |
    | Delete a file for good, close or void a purchase | no | no | yes |
    | Place a unit, with Draw on the design; send it to a design's Unsorted, with Read there | yes | no | yes |
-   | Put a unit back to waiting by hand, with a reason | no | no | yes |
+   | Put a unit back to waiting, with a reason (7.4) | units they placed | no | yes |
 
 2. **The grant is a signed act**, stored as `team_role_defs` rows are: append-only, sealed, signed by a
    Steward of the organisation's root, on the organisation chain, and in the authority head's digest,
@@ -84,11 +85,14 @@ Nothing here is built. It becomes accepted when its security review is closed (t
 
    - **A team may hold Receive only.** Read and Edit are given to people, so no team can hand out prices.
    - **A lead cannot hand out Receive either.** Whoever has the Members power can add people to a team
-     without a Steward (ADR-0081 decision 4). For Purchases, a membership counts only if a Steward signed
-     it, or it already stood when the team's newest purchase act was signed. The Steward signing that act
-     is shown those members, and the act binds the authority epoch, which moves with every team act, so a
-     name added in between refuses the signature. A person a lead adds later has the team's folders and
+     without a Steward (ADR-0081 decision 4). So a team's purchase act carries, **inside its signed
+     bytes, the ids of the membership acts it covers**: the ones the Steward was shown. A membership
+     counts for Purchases only if its act is on that list or was signed by a Steward. Someone a lead adds
+     later, or removes and adds again, has a new act that is on no list. They have the team's folders and
      not Purchases, and the team's page says so beside their name.
+   - **Signing locks first, then compares.** Storing a purchase act takes the lock on the authority head's
+     row before it reads the state and compares the epoch. Comparing first would let another act commit in
+     between, so an access prepared before an empty set could land after it.
 4. **A root Steward has Edit without a grant.** They could give it to themselves, so refusing would
    only add a step. An empty set does not remove it, and the screen says so. A Steward of a folder has
    nothing here.
@@ -184,63 +188,90 @@ owner.
 
 ### 7. Placing what arrived
 
-1. A received unit is `waiting`, `claimed`, `sent` or `placed`. It carries its own id.
-2. Placing is a design edit by the person placing, with their own Draw on that design. A purchase grant
-   never lets anyone change a design.
-3. **No doubles: the server checks where the design is written.** Claiming a unit names the person, the
-   design and a fresh node id, and lapses after 15 minutes. The server keeps every node id it ever gave
-   out. The check runs on what a change *does*, not on what it says it does:
-   - It runs inside the design change's own transaction, holding the design's lock, after the lookup that
-     answers a retry of a change already stored, and it reads the ids the change added, revived and
-     removed from the head that applied it.
-   - **Adding a node with an id Purchases gave out** needs that id's live claim, held by the caller, for
-     this design. The caller's Receive or Edit is checked again here. Otherwise the whole change is
-     refused, whether or not it mentions a claim, so a queued write sent late adds nothing.
-   - When it passes, the unit becomes `placed` in the same transaction, and the unit keeps the batch id.
-   - One change may place many units. Locks are taken in one order: the design, then Unsorted entries by
-     id, then purchases by id.
-   - **A whole-design save** has no batch to check. It is refused if it adds or revives any id Purchases
-     gave out, with words saying to place it as a change. Making a new design from a copy is not placing:
-     the copy's spare is a drawing, as every copied spare is today, and no unit points at it.
-4. **Undo and redo follow the node, not the label.** `reverses` alone proves nothing, since a change can
-   name a batch and do something else.
-   - A unit returns to `waiting` only when a change **both** names the unit's latest placing batch and
-     leaves its node, which was there before, removed. Undoing needs Draw and no purchase grant.
-   - A node removed any other way leaves the unit `placed`: fitting a spare ends its node.
-   - **Reviving the node of a `placed` unit** in its own design is allowed, and changes nothing: that is
-     undoing a fit.
-   - **Reviving the node of a `waiting` unit** is a redo. It passes only if this was the unit's latest node
-     and the caller holds Receive or Edit; the unit becomes `placed` again and keeps the redo's batch as
-     its latest. If the unit has since been claimed, sent or placed elsewhere, the change is refused.
-   - Putting a unit back by hand needs Edit and a reason, goes on the chain, is refused while its node is
-     still in the design, and is offered only to someone who can read that design.
-   - A slip cannot be corrected while a unit on it is claimed, sent or placed.
-   - Someone with Draw can still type a spare by hand, as today. This keeps an honest record straight; it
-     does not stop a person from recording stock that is not there.
-5. **Sending to Unsorted uses the same claim.** Someone who can read the design but not draw sends units to
-   its Unsorted. The unit is `sent` and keeps the entry's id. Sending hands the choice to whoever holds
-   Draw there.
-   - Sorting such an entry **claims it first**: one person, a fresh node id, 15 minutes. The sorter needs
-     Draw and no purchase grant. The design change that adds the node marks the entry sorted and the unit
-     placed, all in its own transaction, under the rules of 7.3.
-   - The older route that marks an entry sorted in a second request, with a node id the browser states,
-     **refuses an entry that carries a unit**. It stays as it is for every other entry.
-   - Undoing the sort returns the unit to `waiting` on the purchase, not to Unsorted. The sorter's redo is
-     then refused unless they hold Receive or Edit.
-   - Discarding the entry returns the unit to `waiting` in the same transaction, and is refused while
-     someone else holds its claim.
-   - Sending is all or none against Unsorted's caps, and carries only part, model and serial.
+**One rule: a unit has at most one home, and only its home may be live.** A home is one node id in one
+design. Whether a unit is placed is read from the design each time. No entry, undo, redo or restore ever
+switches it.
+
+1. **What is stored** on a unit is three facts and no status word: its home, if it has one; the Unsorted
+   entry it is offered to, if any; and a claim, if one is running. What the screen says is worked out:
+
+   | Stored | The home node is | The screen says |
+   |---|---|---|
+   | no home, no offer | | Waiting |
+   | no home, offered to an entry | | In Unsorted |
+   | a home | live | Placed |
+   | a home | not live | No longer in the design |
+
+   "No longer in the design" is not "waiting". A spare that was fitted has ended its node (ADR-0076), and
+   so has one that was undone. The design cannot say which, so Fathom does not guess and does not offer
+   the unit again until a person says so (7.4).
+2. **A claim** names the person, the design and a node id never used before, and runs 15 minutes. It sits on
+   top of the other facts and changes none of them, so when it lapses the unit is exactly what it was.
+   A unit with a home cannot be claimed, one unit has one running claim, and an offered unit is claimed only
+   through its entry. Claiming for a design needs Draw on it and either Receive or
+   Edit, or, for a unit offered to an entry in that design, Draw alone: sending it there handed the
+   choice to whoever draws there.
+3. **The check, in one place.** Every write to an existing design runs it, in the write's own transaction,
+   under the design's lock, after the lookup that answers a retry: a change, an undo, a redo, a restore, a
+   sort, a whole-design save, an AI's change and the server's own. It compares the design before and after,
+   and looks only at node ids Purchases gave out for this design that were not live before and are now:
+   - It is its unit's home: allowed. That is a redo, or undoing a fit.
+   - It is the id of a live claim held by the caller, whose right to claim is checked again now: allowed.
+     The node becomes the unit's home, the claim and the offer end, and an offered entry is marked
+     sorted, all in the same transaction.
+   - Anything else: **the whole write is refused**, saying which item and why. That covers a lapsed claim, a
+     late write, and an id that was a home once.
+
+   The check never reads `reverses` or what the change says about itself. A change may place many units.
+   Locks are taken in one order: the design, then Unsorted entries by id, then purchases by id.
+4. **Putting a unit back** is the only way a home is taken away. It is an act of its own, by someone with Edit,
+   or by the person who placed it while they hold Receive, who can read that design. The server takes the
+   design's lock, refuses while the home node is live, records a reason on the chain and clears the home.
+   **That node id is then spent**: 7.3 refuses it for ever, whoever revives it and however.
+   - The screen asks "Was it fitted, or thrown away? Then leave it as it is." After an Undo of a placing,
+     the notice offers this act in one press. Until it is pressed, Redo works.
+   - "Restore this version" can hold a spent id. The browser leaves those items out and lists them. If it
+     does not, the server refuses the restore.
+   - If the design itself is gone, someone with Edit may put its units back.
+5. **Unsorted holds an offer, not the unit.** Someone who can read the design but not draw may offer units to
+   its Unsorted, all or none against Unsorted's caps, with only part, model and serial.
+   - An entry can act on its unit only while the unit's offer names that entry. Any other entry is stale:
+     it can be discarded and touches no unit.
+   - Discarding the entry ends the offer and any claim of one's own, and is refused while
+     someone else's claim on the unit runs.
+   - Someone with Edit may take an offer back. The entry is closed in the same transaction.
+   - Sorting is a claim and a placing like any other. The older route, which marks an entry sorted in a
+     second request with a node id the browser states, refuses an entry made from a unit. It stays as
+     it is for every other entry.
    - Someone who cannot open the design leaves the units waiting on the purchase.
 6. **A design's name can be a secret.** A line's use-at place is typed words. A link to a design, or the
    name of the design a unit went into, is shown only to someone who can read that design. Others see
-   "Placed".
+   "Placed" from the home alone, and are not told when its node is gone, since that is a fact about the
+   design.
+7. **Copies.** Making a new design from another keeps node ids, a copied lesson included. Purchases gave an id
+   out for one design, so in any other design that id is an ordinary drawing: no unit points at it and
+   7.3 passes it over. The one exception is adding, not reviving, such an id in another existing design:
+   refused, since no honest browser does it. A copied spare is a second drawn spare, as it is today.
+8. **What this does not claim.** Someone with Draw can still type a spare by hand, and someone may put back a
+   unit that was in fact fitted. The rule keeps an honest record straight. It does not catch a false one.
 
 ### 8. Two people at once
 
-Each receive carries an id made by the phone, unique in the organisation, so a retry over a bad link is
-one slip. The same id with different contents is refused. Writes to a purchase take its lock and name
-the version they saw. A slip number already recorded on that purchase is refused with who recorded it
-and when, and the person can open that slip.
+1. **A retry is one slip.** Each receive carries an id made by the phone, unique in the organisation. The same id
+   with different contents is refused.
+2. **Two phones, one slip.** Phones make different ids, so the slip's own number decides. The same supplier and
+   slip number already recorded **anywhere in the organisation**, on a known purchase or one started from a
+   slip, is refused with who recorded it and when, and offers to open it. Supplier names are compared
+   without case, spaces or punctuation. Someone with Edit may record it anyway as another delivery, with a
+   reason, since suppliers do reuse numbers.
+3. **What a number cannot settle is asked.** The same slip number under a different supplier name, or a slip with
+   no number while others were recorded that day, shows those slips and asks "Is it one of these?" before
+   saving. Someone who says no wrongly makes two, so a slip can be voided by whoever recorded it, or with
+   Edit, while none of its units is claimed, offered or placed.
+4. Joining a slip-started purchase to a supplier works the hashes out again. A clash found then is shown and
+   refused in the same way.
+5. The hash check and the insert are under the organisation's list lock. Writes to a purchase take its lock and
+   name the version they saw.
 
 ### 9. Keeping, moving, restoring
 
@@ -276,13 +307,18 @@ own path would make the digest disagree and lock the organisation out.
 - One edited, removed or replayed grant row grants nothing, and is reported. Putting back the whole
   database as it was is not detected after a restart, and this record does not claim it is.
 - Decision 6's lists, each with seeded values.
-- Two phones sending the same slip make one.
-- Each of these leaves one unit with at most one spare, and never a lost unit: two people placing; two
-  people sorting one entry; a stalled write that arrives after its claim lapsed, with and without naming
-  the claim; undo then redo; undo, placed elsewhere, then redo; a change that names the placing batch and
-  keeps the node; a change that removes the node without naming it; fit, then undo the fit; a whole-design
-  save that adds or revives the node; access ended between the claim and the write; a retry of a stored
-  change.
+- One phone retrying makes one slip. Two phones recording the same supplier and slip number make one, at the
+  same moment and on two slip-started purchases. A differently typed supplier name brings the question.
+- **At every step of every sequence, a unit has at most one live node in the design it was placed in.** Written
+  as a generated test: random orders of claim, lapse, place, late write, undo, redo, fit, undo the fit,
+  restore a version, whole-design save, offer, sort, discard, take back, put back, and access ended. And by
+  name, the ones reviews found: offered, taken back, placed, then the stale entry discarded; placed, undone,
+  put back, placed again, then the first node revived by redo and by restore; a change that names the
+  placing batch and keeps the node.
+- No sequence loses a unit: each is always waiting, offered, or has a home.
+- A delete and undo inside a copied design or lesson changes no unit.
+- A lead's addition that commits between a Steward's view and signature has no Purchases access. An access
+  prepared before an empty set is refused after it.
 - A made-up node id never marks a unit placed.
 - A receiver filling their totals is answered the same with and without order files, and an order file can
   still be added after.
@@ -329,4 +365,17 @@ Second round, 2026-12-25, by the director's reviewer at 4e5dc0d3: not passed. An
 The point about foreign keys and unique checks is from PostgreSQL's documentation, "Row Security Policies"
 (read 2026-12-25 by the reviewer).
 
-Open: the director's third round. Then the owner's acceptance.
+Third round, 2026-12-25, by the director's reviewer at 2a8164d7: not passed. Findings 1, 2 and 4 were one
+class, a unit's state being switched by several acts, so the state is no longer stored.
+
+| Finding | Changed |
+|---|---|
+| 1: a stale Unsorted entry freed a placed unit | 7, one rule; 7.5 |
+| 2: an old node id revived by redo or restore | 7.3, 7.4: a put-back id is spent |
+| 3: the epoch was compared before the lock | 2.3: covered acts are signed in, and the head is locked first |
+| 4: two phones made two purchases from one slip | 1.5, 8 |
+| Minor | 7.2 (a sorter needs Draw), 7.7 (copies), 1.2 (a share of the cap) |
+
+Round one's 7.1 to 7.5 and round two's 7.3 to 7.5 were replaced by this rule.
+
+Open: the director's fourth round. Then the owner's acceptance.
