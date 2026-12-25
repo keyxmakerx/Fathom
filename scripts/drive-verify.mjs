@@ -10,9 +10,9 @@
 //   - at phone width (390 px), opens the rack's label as a camera would, chooses Verify this rack,
 //     and types one serial (found), one unknown text (not in Fathom) and the first serial again
 //     (already counted), then finishes: the other device is Not seen;
-//   - at desktop width, opens the count in Counts, ticks the Not seen row and accepts it: a note on
-//     that device, one undo step; the count is accepted on the server and still listed as decided
-//     after a reload; one Undo removes the note;
+//   - at desktop width, opens the count in Counts, ticks the Not seen row and accepts it: that device
+//     is marked not found (ADR-0110), one undo step; the count is accepted on the server and still
+//     listed as decided after a reload; one Undo removes the mark;
 //   - Last verified (VER-4): the found device shows today and who, `verified:never` lists the other.
 //   - An order arrives (VER-6): an order of three is shipped; at 390 px "Scan serials as they come off"
 //     opens Receive with it; at a desk the three come off the order as one device and two spares, and
@@ -324,19 +324,19 @@ async function runProof(browser, ctxA, seed) {
   check('D4. the server says the count is accepted, decided by the session account', JSON.stringify(decided) === '["accepted:true:true"]', JSON.stringify(decided));
   await shot('desk-accepted');
 
-  // The note is on sw-b, and sw-a has none.
-  const notesOf = async (name) => {
+  // sw-b is marked not found since the day of the count (ADR-0110), and sw-a is not.
+  const pageOf = async (name) => {
     await inv(/^Devices/).click();
     await A.locator('.inv-table__row', { hasText: name }).first().waitFor({ timeout: 10000 });
     await A.locator('.inv-table__row', { hasText: name }).first().getByText(name, { exact: true }).click();
-    await A.getByRole('tab', { name: /^Notes/ }).click();
+    await A.locator('.inv-page').first().waitFor({ timeout: 10000 });
     await settle(500);
     return (await A.locator('.inv-page').first().innerText()).replace(/\s+/g, ' ');
   };
-  const NOTE = new RegExp(`Not seen in the count of R1 on ${TODAY}, counted by .+`);
-  const bText = await notesOf('sw-b');
-  check('D5. the Not seen note landed on sw-b: "Not seen in the count of R1 on <today>, counted by <name>"', NOTE.test(bText), bText.slice(-300));
-  check('D6. sw-a has no note', !NOTE.test(await notesOf('sw-a')));
+  const MARK = new RegExp(`Not found since ${TODAY}`, 'i');
+  const bText = await pageOf('sw-b');
+  check('D5. sw-b is marked: "Not found since <today>" on its page', MARK.test(bText), bText.slice(0, 300));
+  check('D6. sw-a is not marked', !MARK.test(await pageOf('sw-a')));
 
   // Last verified is read again after the accept, with no reload.
   const verifiedRows = async () => {
@@ -362,12 +362,12 @@ async function runProof(browser, ctxA, seed) {
   const listText = (await A.locator('.verify-list').innerText()).replace(/\s+/g, ' ');
   check('D7. after a reload the count is under Decided lately as accepted, and nothing is waiting', /Counts waiting for review \(0\)/i.test(listText) && /Decided lately[\s\S]*Count of rack R1[\s\S]*accepted/i.test(listText), listText);
 
-  // ---- One Undo removes the note --------------------------------------------------------------
+  // ---- One Undo removes the mark --------------------------------------------------------------
   await A.getByTestId('bar-undo').click();
   await settle(2000);
-  check('D8. one Undo takes the note off sw-b', !NOTE.test(await notesOf('sw-b')));
+  check('D8. one Undo takes the mark off sw-b', !MARK.test(await pageOf('sw-b')));
   await reload();
-  check('D9. it stays off after a reload', !NOTE.test(await notesOf('sw-b')));
+  check('D9. it stays off after a reload', !MARK.test(await pageOf('sw-b')));
   check('D10. the Undo did not un-accept the count: the server still has it accepted', JSON.stringify(db('select state from verify_counts')) === '["accepted"]');
 
   // ---- Last verified (VER-4) ------------------------------------------------------------------

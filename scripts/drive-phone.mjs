@@ -550,23 +550,24 @@ try {
       c: window.__savedNotes__('fw-c'),
       b: window.__savedNotes__('sw-b'),
       shelf: window.__savedNotes__('R1'),
+      missing: window.__savedMissing__(),
       state: window.__counts__[0].state,
       saves: window.__saveCount__,
     }));
     check('desk: accepting saved ONE undo step', after.batches === batchesBefore + 1 && after.saves === 1, JSON.stringify(after));
     check('desk: the misplaced box carries "Seen in R1 on <date> by <name>"', after.c.length === 1 && /^Seen in R1 on \d{4}-\d\d-\d\d by Drive User$/.test(after.c[0]), JSON.stringify(after.c));
-    check('desk: the missing box carries a "Not seen" note', after.b.length === 1 && /^Not seen in the count of R1 on \d{4}-\d\d-\d\d, counted by Drive User$/.test(after.b[0]), JSON.stringify(after.b));
-    check('desk: the missing shelf is noted on its rack, naming it', after.shelf.length === 1 && /^Shelf 1: Not seen in the count of R1/.test(after.shelf[0]), JSON.stringify(after.shelf));
+    check('desk: the missing box and shelf are marked not found, with the day of the count', after.missing.length === 2 && ['sw-b', 'Shelf 1'].every((n) => after.missing.some((m) => m.startsWith(`${n} `) && /^\d{4}-\d\d-\d\d$/.test(m.slice(n.length + 1)))), JSON.stringify(after.missing));
+    check('desk: a thing that was marked gets no "Not seen" note', after.b.length === 0 && after.shelf.length === 0, JSON.stringify([after.b, after.shelf]));
     check('desk: the server then marks the count accepted', after.state === 'accepted');
     check('desk: the page says it was accepted, and no decisions are left', /Accepted/i.test(await vp.locator('[data-testid=count-done]').innerText()) && (await vp.getByRole('button', { name: /Accept all/ }).count()) === 0);
     await vp.screenshot({ path: SHOTS + 'verify-06-desk-accepted.png' });
 
-    // One Undo takes every note back.
+    // One Undo takes the note and both marks back.
     await vp.locator('[data-testid=bar-undo]').click();
     await vp.waitForFunction(() => window.__savedBatches__() >= 0, null, { timeout: 5_000 });
     await vp.waitForTimeout(1500);
-    const undone = await vp.evaluate(() => ({ c: window.__savedNotes__('fw-c'), b: window.__savedNotes__('sw-b'), r: window.__savedNotes__('R1') }));
-    check('desk: one Undo takes all three notes back', undone.c.length === 0 && undone.b.length === 0 && undone.r.length === 0, JSON.stringify(undone));
+    const undone = await vp.evaluate(() => ({ c: window.__savedNotes__('fw-c'), b: window.__savedNotes__('sw-b'), r: window.__savedNotes__('R1'), m: window.__savedMissing__() }));
+    check('desk: one Undo takes the note and both marks back', undone.c.length === 0 && undone.b.length === 0 && undone.r.length === 0 && undone.m.length === 0, JSON.stringify(undone));
     await vctx.close();
 
     // A reader sees their own count read-only.
