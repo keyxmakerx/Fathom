@@ -48,10 +48,15 @@ try {
 
   browser = await chromium.launch();
   const shoot = async (name, scene, opts = {}) => {
+    const via = opts.viaScript;
     const context = await browser.newContext({ viewport: opts.viewport ?? { width: 760, height: 900 }, deviceScaleFactor: 2, colorScheme: opts.dark ? 'dark' : 'light' });
     const page = await context.newPage();
     await page.goto(`${base}/${files.page}?s=${scene}`);
     await page.waitForSelector('[data-testid="shot"] *', { timeout: 30_000 });
+    if (via) {
+      await page.getByTestId('ai-how-script').click();
+      await page.getByRole('button', { name: 'It uses a key' }).last().click();
+    }
     await page.waitForTimeout(300);
     const text = await page.locator('[data-testid="shot"]').innerText();
     await page.screenshot({ path: `${SHOTS}${name}.png`, fullPage: true });
@@ -64,6 +69,9 @@ try {
   check('with it on the Steward can lower the day ceiling, never above 20000', /Requests a day for each key/.test(on) && /at most 20000/.test(on), on);
   const key = await shoot('api-key', 'key');
   check('with the API on, a new key says what it is for and that it cannot change', /A script using the API/.test(key) && /An AI app/.test(key) && /cannot be changed afterwards/.test(key), key);
+  check('on the key tab itself the AI tick is the one chosen', /what it is for/i.test(key) && /reaches the company behind your AI app|goes to the company behind your AI app/.test(key) && !/goes to your script/.test(key), key);
+  const viaScript = await shoot('api-key-from-script', 'key', { viaScript: true });
+  check('arriving from the script tab, the API tick starts on and the plain words follow it', /goes to your script, and to wherever your script sends it/.test(viaScript) && !/company behind your AI app/.test(viaScript), viaScript);
   const none = await shoot('api-key-off', 'key-off');
   check('with the API off the key form has no such choice', !/A script using the API/.test(none), none);
   await shoot('api-rules-on-dark', 'rules-on', { dark: true, viewport: { width: 760, height: 360 } });

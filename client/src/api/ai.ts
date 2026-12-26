@@ -454,7 +454,7 @@ export async function decideIdea(
 
 /** "In plain words": what a key does, for the person about to make or change one. */
 export function plainWords(
-  key: { scopes: string[]; sees: Tier[]; mayRecommend: boolean; mayChange?: boolean },
+  key: { scopes: string[]; sees: Tier[]; mayRecommend: boolean; mayChange?: boolean; audience?: Door[] },
   folderName: (id: string) => string,
 ): string[] {
   const where = key.scopes.length === 0 ? 'every design you can read' : `designs in ${key.scopes.map(folderName).join(', ')}`;
@@ -470,7 +470,8 @@ export function plainWords(
         : 'Can only read. It cannot send ideas or change anything.',
     ...(key.mayChange ? ['Text inside a design can steer an AI: look at a proposed change on the canvas before you accept it.'] : []),
     'Never sees passwords, the vault, or anything you cannot see.',
-    'What it reads goes to the company behind your AI app.',
+    ...(key.audience?.includes('ai') === false ? [] : ['What it reads goes to the company behind your AI app.']),
+    ...(key.audience?.includes('api') ? ['What it reads goes to your script, and to wherever your script sends it.'] : []),
   ];
 }
 
