@@ -29,6 +29,14 @@ export interface Dot {
   /** "Zabbix", or the source's own name when it has one. */
   from: string;
   host: string;
+  /** From a Prometheus read (ADR-0115): some, not all, of a device's counted targets are down. */
+  partly?: { down: number; of: number };
+  /** Said under the dot: what Alertmanager fires or silences, and whether Fathom's own plans expect it. */
+  notes?: string[];
+  /** Fathom's own plan that expects this device to be down now, from the design (never from the monitor). */
+  expectedBy?: { planId: string; title: string; why: 'running' | 'window' } | null;
+  /** The monitor is Prometheus: it says "at the last read", never "since". */
+  atLastRead?: boolean;
 }
 
 export function staleAfter(freshForMs: number): number {
@@ -82,11 +90,14 @@ export function dotWords(dot: Dot, now: number): string {
   const age = ago(now - dot.readAt);
   if (dot.stale) return `no recent status; last read ${age}, from ${dot.from}`;
   if (dot.state === 'unknown') return `${dot.from} does not know, read ${age}`;
+  if (dot.partly) return `partly down (${dot.partly.down} of ${dot.partly.of} targets), ${age}, from ${dot.from}`;
+  if (dot.atLastRead && dot.state === 'down') return `down at the last read, ${age}, from ${dot.from}`;
   return `${dot.state}, ${age}, from ${dot.from}`;
 }
 
 /** The short word on the canvas. Up says nothing, so a healthy design stays quiet. */
 export function dotTag(dot: Dot): string | null {
   if (dot.stale) return null;
-  return dot.state === 'down' ? 'DOWN' : null;
+  if (dot.state !== 'down') return null;
+  return dot.partly ? 'PARTLY DOWN' : 'DOWN';
 }

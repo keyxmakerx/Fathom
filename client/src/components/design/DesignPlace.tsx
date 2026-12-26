@@ -29,8 +29,9 @@ import { refusalSentence } from '../../engine/mirror';
 import { buildCsv } from '../../print/csv';
 import { AiIdeasPanel, aiIdeasTab, useAiIdeas } from '../ai/AiIdeas';
 import { FoundPanel, foundTab, waitingCount } from '../found/FoundPanel';
+import { monitorDots } from '../found/monitor';
 import { dotsByChassis } from '../found/status';
-import { StatusDotsContext, useFound, useStatus } from '../found/useFound';
+import { StatusDotsContext, useFound, useMonitor, useStatus } from '../found/useFound';
 import { AiPreviewContext, createAiPreviewStore, drawnPreview } from '../ai/aiPreview';
 import { decideIdea, fetchIdeaChange, type AiIdea } from '../../api/ai';
 import { readChange, type Change } from '../../document/change';
@@ -919,7 +920,16 @@ export function DesignPlace(props: DesignPlaceProps) {
   const statusOn =
     readingOn && (found.load?.status === 'refused' || (found.load?.status === 'ready' && found.load.value.choices.source !== null));
   const status = useStatus(organisationId, designId, statusOn);
-  const statusDots = useMemo(() => (statusOn && doc != null ? dotsByChassis(doc, status.answer, status.now) : null), [statusOn, doc, status.answer, status.now]);
+  // Prometheus and Alertmanager (ADR-0115) are read beside Zabbix; the server answers quietly when none is listed.
+  const monitor = useMonitor(organisationId, designId, readingOn);
+  const statusDots = useMemo(() => {
+    if (doc == null) return null;
+    const zabbix = statusOn ? dotsByChassis(doc, status.answer, status.now) : new Map();
+    const others = readingOn ? monitorDots(doc, monitor.answer, monitor.now) : new Map();
+    // A device the design's Zabbix source knows keeps its Zabbix dot; the others add theirs.
+    for (const [chassis, dot] of others) if (!zabbix.has(chassis)) zabbix.set(chassis, dot);
+    return zabbix.size > 0 || statusOn ? zabbix : null;
+  }, [statusOn, readingOn, doc, status.answer, status.now, monitor.answer, monitor.now]);
   const firmwareApi = useFirmwareApi({
     organisationId,
     designId,

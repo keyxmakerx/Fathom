@@ -2,11 +2,14 @@
 // answered OK / Not OK / Can't tell; the current one is open with its question, detail, a Why? card and a note;
 // later ones are dimmed. Below: where the answers point, what else is affected, and Plan a fix / Save as an issue.
 // Drawn in ink: the answers are the glyphs ✓ ✗ ? ○, never colours.
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import type { Answer, Issue } from '../../document/issues';
+import { edgesOut } from '../../document/model';
 import { isTypingTarget } from '../checks/checksModel';
+import { dotWords } from '../found/status';
+import { StatusDotsContext } from '../found/useFound';
 import { Glossed } from '../learn/Glossed';
 import { TypedSentence, isPasteInput, usePasteMark } from '../plans/PlanParts';
 import { firstLine, progress } from '../plans/plansModel';
@@ -319,9 +322,32 @@ function RunningHereBlock({ controller }: { controller: TroubleController }) {
   );
 }
 
+/** What the monitor says about this device, first, because it is the quickest thing to know (ADR-0115). It only says what
+ * Prometheus and Alertmanager report and what Fathom's own plans expect; it never changes the answers below. */
+function MonitorSaysBlock({ draft, controller }: { draft: Draft; controller: TroubleController }) {
+  const dots = useContext(StatusDotsContext);
+  const chassis = controller.doc ? edgesOut(controller.doc, draft.deviceId, 'HasChassis')[0]?.to : undefined;
+  const dot = chassis ? dots?.get(chassis) : undefined;
+  if (!dot || dot.stale || (dot.state === 'unknown' && (dot.notes?.length ?? 0) === 0)) return null;
+  return (
+    <section className="trouble-monitor" aria-label="The monitor says" data-testid="trouble-monitor">
+      <p>
+        <strong>The monitor says</strong> {dotWords(dot, Date.now())}
+        {dot.error !== null ? `: ${dot.error}` : ''}.
+      </p>
+      {dot.notes?.map((n) => (
+        <p key={n} className="trouble-hint">
+          {n}
+        </p>
+      ))}
+    </section>
+  );
+}
+
 function DraftBody({ draft, controller, onTie }: { draft: Draft; controller: TroubleController; onTie?: (deviceId: string) => void }) {
   return (
     <>
+      <MonitorSaysBlock draft={draft} controller={controller} />
       <RunningHereBlock controller={controller} />
       {draft.from != null && (
         <p className="trouble-hint" data-testid="trouble-from">

@@ -162,3 +162,7 @@ table.pve-table b { font-weight: 700; color: var(--ink); }
 .nbh__inputs .org-input { width: 12.5rem; }
 .nbh__routes, .nbh__public { display: flex; align-items: flex-start; gap: 6px; font-size: var(--t-small); max-width: 46rem; margin: var(--s2) 0; }
 .nbh__routes { margin: 0; color: var(--muted); }
+
+/* Monitoring sources (ADR-0115): the counted jobs a Steward ticks. */
+.monitor__jobs { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }
+.monitor__joblist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); max-height: 14rem; overflow-y: auto; }

@@ -92,7 +92,7 @@ export function hostProblem(h: NewNetBirdHost, ranges: readonly ReadRange[], pub
 
 const EMPTY: NewNetBirdHost = { name: '', host: '', address: '', trust: 'public_ca', routes: false, login: '' };
 
-function Fingerprint({ value }: { value: string }) {
+export function Fingerprint({ value }: { value: string }) {
   const { head, tail } = splitFingerprint(value);
   return (
     <span className="org-mono nbh__fp">
