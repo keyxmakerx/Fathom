@@ -411,6 +411,16 @@ const TABLES: &[TableClaim] = &[
               its token. The token itself stays in the vault.",
     },
     TableClaim {
+        name: "monitor_sources",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a Prometheus or Alertmanager a Steward listed for reading (migration 0345, \
+              ADR-0115): its system, name, address, port, how it signs in (none, bearer or \
+              basic), the SHA-256 fingerprint of the one certificate a Steward pinned (a public \
+              value), what the last first contact showed, the Prometheus jobs counted as \
+              reachability, and the id of the vault login holding its secret. The secret itself \
+              stays in the vault.",
+    },
+    TableClaim {
         name: "netbird_settings",
         protection: Protection::NoKeyProtectedMaterial,
         why: "whether a Steward allowed named public NetBird hosts in this organisation \

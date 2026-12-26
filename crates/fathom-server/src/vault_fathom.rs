@@ -460,7 +460,7 @@ pub async fn require_holds(
         &auth.ctx.actor().to_string(),
         credential,
         epoch,
-        "choose a login you hold yourself: Fathom sends a login to a NetBird host only for someone who can open it",
+        "choose a login you hold yourself: Fathom sends a login to a host a Steward listed only for someone who can open it",
     )
     .await
 }
@@ -1028,6 +1028,58 @@ pub async fn use_token_for_source(
                 return Err(VaultError::NotAllowed(
                     "a monitoring system is read with an API login (its token as the password), ticked read-only",
                 ));
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(login)
+}
+
+/// Opens the login a Prometheus or Alertmanager is read with (ADR-0115): an `api` login holding
+/// a bearer token (for a proxy in front), or a plain `login` whose user and password are sent as
+/// HTTP basic. Either must be ticked read-only. Filed as `vault_read` with element
+/// `source:monitor-<id>`.
+pub async fn use_login_for_monitor(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    fk: &FathomKey,
+    credential: &str,
+    design: Option<&str>,
+    source: &str,
+    basic: bool,
+) -> Result<UsedLogin, VaultError> {
+    let element = format!("source:monitor-{source}");
+    // A Steward listing a system's jobs has no design open: that read is filed for the whole
+    // organisation, and only a Steward who holds the login may make it.
+    let place = match design {
+        Some(design) => Place::Device {
+            design,
+            element: &element,
+            unmarked_ok: true,
+        },
+        None => Place::Organisation,
+    };
+    let (login, _) = open_for(
+        tx,
+        auth,
+        fk,
+        credential,
+        place,
+        "read",
+        &|meta: &Meta| {
+            if !meta.read_only {
+                return Err(VaultError::NotAllowed(
+                    "Fathom reads a monitoring system only with a login ticked as a read-only account",
+                ));
+            }
+            let want = if basic { "login" } else { "api" };
+            if meta.kind != want {
+                return Err(VaultError::NotAllowed(if basic {
+                    "basic sign-in uses a login of the kind Login (user and password), ticked read-only"
+                } else {
+                    "a bearer token is a login of the kind API (the token as its password), ticked read-only"
+                }));
             }
             Ok(())
         },

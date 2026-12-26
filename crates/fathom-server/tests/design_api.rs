@@ -14585,6 +14585,261 @@ async fn a_netbird_host_edited_in_the_database_fails_closed_and_nothing_is_sent(
     assert!(seen >= 4, "{seen}");
 }
 
+/// A reader that answers ping, a monitoring first contact (one certificate), and a status read.
+/// It refuses a request that carries a login when no certificate is pinned.
+struct Monitoring(Arc<std::sync::atomic::AtomicUsize>);
+
+impl fathom_server::device_read::Transport for Monitoring {
+    fn call(&self, request: fathom_canon::Json) -> fathom_server::device_read::ReaderFuture<'_> {
+        Box::pin(async move {
+            use fathom_canon::Json;
+            let Json::Obj(m) = &request else {
+                return Err("not an object".to_string());
+            };
+            let op = match m.get("op") {
+                Some(Json::Str(o)) => o.clone(),
+                _ => String::new(),
+            };
+            let body = match op.as_str() {
+                "ping" => "{\"ok\":true,\"protocol\":1}".to_string(),
+                "monitor_read" => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some(Json::Obj(job)) = m.get("job") else {
+                        return Err("no job".to_string());
+                    };
+                    let learning =
+                        matches!(job.get("confirmed"), Some(Json::Arr(a)) if a.is_empty());
+                    if learning && m.contains_key("login") {
+                        return Err("a first contact must carry no login".to_string());
+                    }
+                    if learning {
+                        format!(
+                            "{{\"certificate\":\"{NB_CERT}\",\"ok\":true,\"outcome\":\"learned\",\"protocol\":1}}"
+                        )
+                    } else {
+                        format!(
+                            "{{\"certificate\":\"{NB_CERT}\",\"incomplete\":false,\"ok\":true,\"outcome\":\"read\",\"protocol\":1,\"reading\":{{\"targets\":[{{\"health\":\"down\",\"host\":\"10.20.0.5\",\"instance\":\"10.20.0.5:9100\",\"job\":\"node\"}}]}}}}"
+                        )
+                    }
+                }
+                _ => return Err("this stand-in answers ping and monitoring only".to_string()),
+            };
+            let mut b = body.into_bytes();
+            b.push(b'\n');
+            Ok(fathom_canon::Json::parse_canonical(&b).expect("canonical JSON"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn monitoring_sources_are_a_stewards_only_a_shown_certificate_is_pinned_and_a_tampered_row_fails_closed(
+) {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(Monitoring(Arc::clone(&calls)))),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let base = format!("/organisations/{org}/monitor");
+    let sources = format!("{base}/sources");
+    let one = br#"{"address":"10.20.0.9","name":"Lab","system":"prometheus"}"#;
+    let count = || org_entries_of(org, "device_read_source_set");
+
+    // Only the organisation's Steward lists, sees or sets anything.
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &sources, one).await;
+        assert_eq!(status, "403");
+        let (status, _) = call(addr, who, "GET", &base, b"").await;
+        assert_eq!(status, "403");
+    }
+    // An address outside every listed range, a name, plain http and a login nobody holds are refused.
+    for bad in [
+        r#"{"address":"192.168.9.5","name":"Lab","system":"prometheus"}"#,
+        r#"{"address":"prom.lab","name":"Lab","system":"prometheus"}"#,
+        r#"{"address":"10.20.0.9","name":"Lab","system":"prometheus","scheme":"http"}"#,
+        r#"{"address":"10.20.0.9","name":"Lab","system":"prometheus","auth":"bearer","login":"cred_01ARZ3NDEKTSV4RRFFQ69G5FAV"}"#,
+    ] {
+        let (status, _) = post(addr, steward, &sources, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    assert_eq!(count().await, 0);
+
+    let (status, body) = post(addr, steward, &sources, one).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let added = String::from_utf8_lossy(&body).to_string();
+    let id = added
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("id")
+        .to_string();
+    assert!(
+        added.contains("\"port\":9090") && added.contains("\"confirmed\":\"\""),
+        "{added}"
+    );
+    assert_eq!(count().await, 1);
+
+    // Nothing to pin before a first contact; a status read sends nothing before a pin.
+    let confirm = format!("{sources}/{id}/confirm");
+    let (status, body) = post(addr, steward, &confirm, br#"{"key":"0000000000000000"}"#).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("run Look first"));
+    let status_path = format!("/organisations/{org}/designs/{design}/monitor");
+    let (status, body) = call(addr, steward, "GET", &status_path, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(text.contains("has not pinned"), "{text}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // First contact shows the certificate and sends no login.
+    let (status, body) = post(addr, steward, &format!("{sources}/{id}/learn"), b"{}").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains(NB_CERT));
+    for bad in [r#"{"key":"1111111111111111"}"#, r#"{"key":"c9c03dc7edee"}"#] {
+        let (status, _) = post(addr, steward, &confirm, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &confirm, br#"{"key":"2233445566778899"}"#).await;
+        assert_eq!(status, "403");
+    }
+    let (status, body) = post(
+        addr,
+        steward,
+        &confirm,
+        br#"{"key":"22:33:44:55:66:77:88:99"}"#,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains(NB_CERT));
+
+    // With no job counted nothing is shown, and a job list is a Steward's.
+    let (_, body) = call(addr, steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&body).contains("no jobs are counted"));
+    let jobs = format!("{sources}/{id}/jobs");
+    for bad in [r#"{"jobs":["a\nb"]}"#, r#"{"jobs":[1]}"#] {
+        let (status, _) = post(addr, steward, &jobs, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    let (status, _) = post(addr, &drawer, &jobs, br#"{"jobs":["node"]}"#).await;
+    assert_eq!(status, "403");
+    let (status, _) = post(addr, steward, &jobs, br#"{"jobs":["node"]}"#).await;
+    assert_eq!(status, "200");
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A reader of the design (no Draw) sees nothing read yet; a person who can draw reads it,
+    // and it is held for two minutes without asking again.
+    let (_, body) = call(addr, steward, "GET", &status_path, b"").await;
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        text.contains("\"outcome\":\"read\"") && text.contains("\"health\":\"down\""),
+        "{text}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+    let (_, again) = call(addr, steward, "GET", &status_path, b"").await;
+    assert!(String::from_utf8_lossy(&again).contains("\"health\":\"down\""));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+
+    // A row edited in the database fails closed: nothing is sent to it, whatever it became.
+    let db = support::superuser_client_on_test_database().await;
+    let after = calls.load(std::sync::atomic::Ordering::SeqCst);
+    let evil_cert = "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00";
+    let edits: [(&str, &str); 4] = [
+        ("confirmed", evil_cert),
+        ("address", "10.20.0.66"),
+        ("jobs", "everything"),
+        ("login", "cred_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+    ];
+    for (column, value) in edits {
+        let old: String = db
+            .query_one(
+                &format!("SELECT coalesce({column}::text, '') FROM monitor_sources WHERE id = $1"),
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        // `auth` stays none, so a login may not be set beside it: that edit is refused by the table.
+        let set = db
+            .execute(
+                &format!("UPDATE monitor_sources SET {column} = $2 WHERE id = $1"),
+                &[&id, &value],
+            )
+            .await;
+        if set.is_err() {
+            continue;
+        }
+        let (status, body) = post(addr, steward, &format!("{sources}/{id}/learn"), b"{}").await;
+        assert_ne!(
+            status,
+            "200",
+            "{column}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let (status, _) = call(addr, steward, "GET", &base, b"").await;
+        assert_ne!(status, "200", "{column} listed");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            after,
+            "{column}"
+        );
+        db.execute(
+            &format!("UPDATE monitor_sources SET {column} = nullif($2, '') WHERE id = $1"),
+            &[&id, &old],
+        )
+        .await
+        .ok();
+        let _ = db
+            .execute(
+                &format!("UPDATE monitor_sources SET {column} = $2 WHERE id = $1"),
+                &[&id, &old],
+            )
+            .await;
+    }
+    // Un-removing a removed source does not verify either.
+    let (status, _) = post(addr, steward, &format!("{sources}/{id}/remove"), b"{}").await;
+    assert_eq!(status, "200");
+    db.execute(
+        "UPDATE monitor_sources SET removed_at = NULL, removed_by = NULL WHERE id = $1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    let (status, _) = post(addr, steward, &format!("{sources}/{id}/learn"), b"{}").await;
+    assert_ne!(status, "200");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), after);
+}
+
 // ---------------------------------------------------------------------------
 // View links (#50, migration 0091)
 // ---------------------------------------------------------------------------

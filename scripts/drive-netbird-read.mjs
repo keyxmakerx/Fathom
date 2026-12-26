@@ -337,6 +337,8 @@ async function runProof(ctx) {
   await A.getByTestId('vault-password').fill(TOKEN);
   await A.getByTestId('vault-read-only').check();
   if ((await A.getByTestId('vault-alone-ok').count()) > 0) await A.getByTestId('vault-alone-ok').check();
+  await A.getByTestId('vault-read-only').scrollIntoViewIfNeeded();
+  await shots3(process.env.FATHOM_VAULT_TICK ? 'vault-tick/login-api-read-only' : 'login-api-read-only');
   await A.getByTestId('vault-save').click();
   await A.getByTestId('vault-row').first().waitFor({ timeout: 15000 });
   await openAdminPasswords(A);

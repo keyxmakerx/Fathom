@@ -742,6 +742,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0335_netbird_hosts.sql",
         sql: include_str!("../migrations/0335_netbird_hosts.sql"),
     },
+    // Prometheus and Alertmanager sources a Steward lets Fathom read (ADR-0115).
+    Migration {
+        version: 345,
+        name: "0345_monitor_sources.sql",
+        sql: include_str!("../migrations/0345_monitor_sources.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.
