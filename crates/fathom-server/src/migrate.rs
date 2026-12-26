@@ -736,6 +736,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    Migration {
+        version: 312,
+        name: "0312_source_seal.sql",
+        sql: include_str!("../migrations/0312_source_seal.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

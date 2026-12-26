@@ -39,6 +39,8 @@ export interface Source {
   login: string;
   addedBy: string;
   addedAt: number;
+  /** The row was changed or put there outside Fathom: nothing is read from it, and a Steward removes it. */
+  untrusted?: boolean;
 }
 
 export interface NewSource {
@@ -61,6 +63,10 @@ function body(v: CanonValue): Uint8Array {
 
 function parseSource(v: unknown): Source {
   const r = asRec(v, SOURCES);
+  if (r.untrusted === true) {
+    // Only its id and name are shown: nothing else about it is believed.
+    return { id: str(r, 'id', SOURCES), system: 'zabbix', name: str(r, 'name', SOURCES), address: '', port: 0, path: '', tlsName: null, ca: null, login: '', addedBy: '', addedAt: 0, untrusted: true };
+  }
   const system = str(r, 'system', SOURCES);
   return {
     id: str(r, 'id', SOURCES),
