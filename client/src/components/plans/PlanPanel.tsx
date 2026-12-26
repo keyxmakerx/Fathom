@@ -20,6 +20,8 @@ import './plans.css';
 import { PanelHead } from '../shell/PanelHead';
 import { OldPartAsk } from './OldPartAsk';
 import { PART_LABEL, partOf, reservedFor } from '../../document/stock';
+import { dayWords } from '../purchases/model';
+import { OPTIC_WARRANTY_WORDS } from '../warranty/words';
 import { InSlot } from '../shell/sideSlot';
 import { PlanDevices } from '../termix/PlanDevices';
 import { PlanSnippets } from '../termix/PlanSnippets';
@@ -155,6 +157,13 @@ function oldPartOf(controller: PlansController, step: PlanStep): string | null {
   return p === null ? null : [PART_LABEL[p.part].toLowerCase(), p.model, p.serial].filter(Boolean).join(' ');
 }
 
+/** The warranty date a Done would lose: an optic fitted in a port has nowhere to keep one (ADR-0110). */
+function lostWarrantyOf(controller: PlansController, step: PlanStep): string | null {
+  if (controller.doc == null || step.edit?.t !== 'part') return null;
+  const spare = reservedFor(controller.doc, step.id);
+  return spare?.part === 'optic' ? spare.warrantyEnd : null;
+}
+
 function DoStep({ controller, plan, step }: { controller: PlansController; plan: Plan; step: PlanStep }) {
   const live = stepIsLive(plan, step, controller.canEdit);
   const [differently, setDifferently] = useState(false);
@@ -168,6 +177,7 @@ function DoStep({ controller, plan, step }: { controller: PlansController; plan:
   // ADR-0110: a swap that fits a reserved spare takes a part out, and Done asks where it goes.
   const [asking, setAsking] = useState(false);
   const oldPart = oldPartOf(controller, step);
+  const lostWarranty = lostWarrantyOf(controller, step);
   const backToButton = useRef(false);
 
   // Cancel, or Esc in the note: the form goes, and focus goes back to the button that opened it.
@@ -233,6 +243,11 @@ function DoStep({ controller, plan, step }: { controller: PlansController; plan:
           <p>If it went another way on the day, mark it Went differently.</p>
         </div>
       )}
+      {lostWarranty !== null && !differently ? (
+        <p className="plans-step__note" data-testid="plans-optic-warranty">
+          {OPTIC_WARRANTY_WORDS} It ends {dayWords(lostWarranty)}.
+        </p>
+      ) : null}
       {differently ? (
         <form
           className="plans-form"

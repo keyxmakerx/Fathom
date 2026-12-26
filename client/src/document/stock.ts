@@ -14,6 +14,7 @@
 // batch per call, `Origin::Hand`.
 
 import { batchLabel } from './batchLabel';
+import { fieldValue as customValue, listFieldDefs, type FieldDefView } from './fields';
 import { encodeOptic, opticOf, removeCard, setCardField, setOptic, chassisOfCard, slotPath, type Optic } from './cards';
 import { addEdge, addNode, begin, createFreeBox, finish, foldFrom, setNodeField, tombstone, type Build } from './freeform';
 import { removeChassis, removeUnit } from './commands';
@@ -128,6 +129,7 @@ export const MAX_ROWS = 2000;
 const STORE_PREFIX = `${kebab('Store')}:`;
 const ITEM_PREFIX = `${kebab('StockItem')}:`;
 const LEVEL_PREFIX = `${kebab('StockLevel')}:`;
+const DEVICE_PREFIX = `${kebab('Device')}:`;
 
 const live = (doc: Document, id: string): GraphNode | undefined => {
   const n = findNode(doc, id);
@@ -180,6 +182,8 @@ export interface StockItemView {
   condition: Condition | null;
   /** The day it was marked missing, while it is missing. */
   missingSince: string | null;
+  /** The last day of its warranty (ADR-0110). */
+  warrantyEnd: string | null;
 }
 
 export interface StockLevelView {
@@ -231,6 +235,7 @@ function readItem(doc: Document, n: GraphNode): StockItemView {
     wiped: oneOf(WIPED, s('wiped')),
     condition: oneOf(CONDITIONS, s('condition')),
     missingSince: s('missing_since'),
+    warrantyEnd: s('warranty_end'),
   };
 }
 
@@ -349,19 +354,19 @@ export const shortToOrder = (doc: Document): { model: string; quantity: number }
     .filter((l) => l.quantity > 0);
 
 /** The part a fitted Card, PowerSupply or optic port is: what a spare for it must be. */
-export function partOf(doc: Document, partId: string): { part: StockPart; model: string | null; serial: string | null } | null {
+export function partOf(doc: Document, partId: string): { part: StockPart; model: string | null; serial: string | null; warrantyEnd: string | null } | null {
   const n = live(doc, partId);
   if (!n) return null;
   switch (parseNodeId(partId).kind) {
     case 'Card':
-      return { part: 'card', model: asString(fieldValue(n.fields, 'Card.model')) ?? null, serial: asString(fieldValue(n.fields, 'Card.serial')) ?? null };
+      return { part: 'card', model: asString(fieldValue(n.fields, 'Card.model')) ?? null, serial: asString(fieldValue(n.fields, 'Card.serial')) ?? null, warrantyEnd: asString(fieldValue(n.fields, 'Card.warranty_end')) ?? null };
     case 'PowerSupply': {
       const f = readPowerSupplyFields(n);
-      return { part: 'power_supply', model: f.model ?? null, serial: f.serial ?? null };
+      return { part: 'power_supply', model: f.model ?? null, serial: f.serial ?? null, warrantyEnd: asString(fieldValue(n.fields, 'PowerSupply.warranty_end')) ?? null };
     }
     case 'PhysicalPort': {
       const o = opticOf(n);
-      return o ? { part: 'optic', model: o.part ?? null, serial: o.serial ?? null } : null;
+      return o ? { part: 'optic', model: o.part ?? null, serial: o.serial ?? null, warrantyEnd: null } : null;
     }
     default:
       return null;
@@ -575,6 +580,7 @@ export interface NewStock {
   wiped?: Wiped;
   condition?: Condition;
   missingSince?: string;
+  warrantyEnd?: string;
 }
 
 export type StockPatch = { [K in Exclude<keyof NewStock, 'id' | 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
@@ -651,6 +657,10 @@ function writeItem(b: Build, id: string, patch: StockPatch): void {
   if (patch.missingSince !== undefined) {
     const v = cleanDue(patch.missingSince);
     f('missing_since', v === undefined ? undefined : text(v));
+  }
+  if (patch.warrantyEnd !== undefined) {
+    const v = cleanDue(patch.warrantyEnd);
+    f('warranty_end', v === undefined ? undefined : text(v));
   }
   if (patch.optic !== undefined) f('optic', patch.optic === null ? undefined : encodeOptic(patch.optic));
   if (patch.storeId !== undefined) {
@@ -846,11 +856,12 @@ export function receiveStock(
   });
 }
 
-/** The model and condition of a box just made for something that arrived; empty ones are left unsaid. */
-export function describeBox(doc: Document, chassisId: string, said: { model?: string; condition?: Condition | null }, opts?: Actor): Document {
+/** The model, condition and warranty end of a box just made for something that arrived; empty ones are left unsaid. */
+export function describeBox(doc: Document, chassisId: string, said: { model?: string; condition?: Condition | null; warrantyEnd?: string | null }, opts?: Actor): Document {
   const b = begin(doc, opts);
   if (said.model) putField(b, chassisId, 'Chassis.model', identifier(said.model));
   if (said.condition) putField(b, chassisId, 'Chassis.condition', token(said.condition));
+  if (said.warrantyEnd) putField(b, chassisId, 'Chassis.warranty_end', text(said.warrantyEnd));
   return b.ops.length === 0 ? doc : finish(b, 'set the box');
 }
 
@@ -866,6 +877,7 @@ export function arriveAsDevice(doc: Document, id: string, spot: { x: number; y: 
   if (item.model !== null) putField(b, box.chassisId, 'Chassis.model', identifier(item.model));
   if (item.serial !== null) putField(b, box.chassisId, 'Chassis.serial', identifier(item.serial));
   if (item.condition !== null) putField(b, box.chassisId, 'Chassis.condition', token(item.condition));
+  if (item.warrantyEnd !== null) putField(b, box.chassisId, 'Chassis.warranty_end', text(item.warrantyEnd));
   if (item.count > 1) putField(b, item.id, 'StockItem.count', item.count - 1 === 1 ? undefined : uint(item.count - 1, 32));
   else removeItem(b, item.id);
   return { doc: foldFrom(finish(b, 'arrived as a device'), from, 'arrived as a device'), deviceId: box.deviceId, chassisId: box.chassisId };
@@ -1019,6 +1031,7 @@ export function swapFromStock(doc: Document, partId: string, itemId: string, opt
       state: opts.oldTo,
       model: old.model ?? undefined,
       serial: old.serial ?? undefined,
+      warrantyEnd: old.warrantyEnd ?? undefined,
       cameFrom: where || undefined,
       storeId: (opts.storeId !== undefined ? opts.storeId : spare.storeId) ?? undefined,
       bin: opts.bin,
@@ -1053,11 +1066,11 @@ function fitSpare(doc: Document, partId: string, spare: StockItemView, opts: Act
   if (missingSinceOf(doc, partId) !== null) doc = setMissing(doc, partId, null, opts);
   switch (parseNodeId(partId).kind) {
     case 'Card': {
-      const w = setCardField(doc, partId, 'serial', spare.serial, opts);
+      const w = setCardField(setWarrantyEnd(doc, partId, spare.warrantyEnd, opts), partId, 'serial', spare.serial, opts);
       return spare.model === null ? w : setCardField(w, partId, 'model', spare.model, opts);
     }
     case 'PowerSupply': {
-      const w = setSupplyField(doc, partId, 'serial', spare.serial, opts);
+      const w = setSupplyField(setWarrantyEnd(doc, partId, spare.warrantyEnd, opts), partId, 'serial', spare.serial, opts);
       return spare.model === null ? w : setSupplyField(w, partId, 'model', spare.model, opts);
     }
     default: {
@@ -1091,6 +1104,7 @@ export function stockFromFitted(doc: Document, partId: string, state: StockState
     state,
     model: p.model ?? undefined,
     serial: p.serial ?? undefined,
+    warrantyEnd: p.warrantyEnd ?? undefined,
     cameFrom: whereFitted(doc, partId) || undefined,
     storeId: opts?.storeId ?? undefined,
     bin: opts?.bin,
@@ -1117,12 +1131,13 @@ export function takeOutToStock(doc: Document, partId: string, state: StockState,
 // ---------------------------------------------------------------------------
 // A whole device out of the drawing (ADR-0110)
 
-/** A card, power supply or optic in a device that has a model or a serial to keep. */
+/** A card, power supply or optic in a device that has a model, a serial or a warranty date to keep. */
 export interface DevicePart {
   id: string;
   part: StockPart;
   model: string | null;
   serial: string | null;
+  warrantyEnd: string | null;
   /** Where it is in the device: "slot 1", "power 0", a port's label. */
   where: string;
 }
@@ -1142,7 +1157,7 @@ export function unitsOf(doc: Document, chassisId: string): { deviceId: string; c
   return { deviceId, chassisIds: [chassisId, ...others] };
 }
 
-/** The fitted parts of one chassis that are worth their own row: the ones with a model or a serial. */
+/** The fitted parts of one chassis that are worth their own row: the ones with a model, a serial or a warranty date. */
 function partsIn(doc: Document, chassisId: string): DevicePart[] {
   const cards: string[] = [];
   const walk = (host: string) => {
@@ -1161,7 +1176,7 @@ function partsIn(doc: Document, chassisId: string): DevicePart[] {
   const out: DevicePart[] = [];
   for (const id of [...cards, ...supplies, ...ports]) {
     const p = partOf(doc, id);
-    if (!p || (p.model === null && p.serial === null)) continue;
+    if (!p || (p.model === null && p.serial === null && p.warrantyEnd === null)) continue;
     const kind = parseNodeId(id).kind;
     const where =
       kind === 'Card'
@@ -1243,6 +1258,8 @@ export function takeDeviceOutToStock(doc: Document, chassisId: string, input: Ta
     ] as const) {
       if (value !== null) putField(b, id, key, identifier(value));
     }
+    const warranty = fieldText(doc, c, 'Chassis.warranty_end');
+    if (warranty !== null) putField(b, id, 'StockItem.warranty_end', text(warranty));
     if (version !== null) {
       putField(b, id, 'StockItem.version', text(version));
       if (platform !== null) putField(b, id, 'StockItem.platform', text(platform));
@@ -1262,6 +1279,7 @@ export function takeDeviceOutToStock(doc: Document, chassisId: string, input: Ta
     });
     if (p.model !== null) putField(b, id, 'StockItem.model', identifier(p.model));
     if (p.serial !== null) putField(b, id, 'StockItem.serial', identifier(p.serial));
+    if (p.warrantyEnd !== null) putField(b, id, 'StockItem.warranty_end', text(p.warrantyEnd));
   }
 
   if (!one) carryToItem(b, deviceId, ids[0]!);
@@ -1320,6 +1338,64 @@ export function setCondition(doc: Document, chassisId: string, condition: Condit
   const b = begin(doc, opts);
   putField(b, chassisId, 'Chassis.condition', condition === null ? undefined : token(condition));
   return b.ops.length === 0 ? doc : finish(b, 'set Chassis.condition');
+}
+
+// ---------------------------------------------------------------------------
+// Warranty end (ADR-0110)
+
+export const WARRANTY_KINDS = ['Chassis', 'Card', 'PowerSupply'] as const;
+
+/** The last day of a fitted chassis's, card's or power supply's warranty, or null. */
+export function warrantyEndOf(doc: Document, id: string): string | null {
+  return fieldText(doc, id, `${parseNodeId(id).kind}.warranty_end`);
+}
+
+/** Sets or clears it on a fitted thing; a spare's goes through `setStockItem`. One undo step; nothing when nothing
+ * changes. */
+export function setWarrantyEnd(doc: Document, id: string, end: string | null, opts?: Actor): Document {
+  const kind = parseNodeId(id).kind;
+  if (!live(doc, id) || !(WARRANTY_KINDS as readonly string[]).includes(kind)) throw new StockRefusal('That is not in the design any more.');
+  const v = cleanDue(end);
+  const b = begin(doc, opts);
+  putField(b, id, `${kind}.warranty_end`, v === undefined ? undefined : text(v));
+  return b.ops.length === 0 ? doc : finish(b, `set ${kind}.warranty_end`);
+}
+
+/** A custom date field a person made for this before it was built in. */
+const OWN_WARRANTY_FIELD = /^warranty ends?$/i;
+
+/** The blank warranty ends that a custom "Warranty end" date field has a day for. A device's value goes to each of
+ * its chassis. */
+export function warrantyCopies(doc: Document, defs: readonly FieldDefView[]): { id: string; end: string }[] {
+  const fields = listFieldDefs(defs).filter((d) => d.type === 'date' && (d.appliesTo === 'part' || d.appliesTo === 'device') && OWN_WARRANTY_FIELD.test(d.name.trim()));
+  if (fields.length === 0) return [];
+  const out = new Map<string, string>();
+  const offer = (owner: string, targets: readonly string[]) => {
+    const end = fields.map((d) => customValue(doc, owner, d.id)).find((v) => v !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(v));
+    if (end === undefined) return;
+    for (const id of targets) if (warrantyEndOf(doc, id) === null) out.set(id, end);
+  };
+  for (const n of doc.nodes) {
+    if (n.absentSince !== undefined) continue;
+    if (n.id.startsWith(ITEM_PREFIX)) offer(n.id, [n.id]);
+    else if (n.id.startsWith(DEVICE_PREFIX))
+      offer(
+        n.id,
+        edgesOut(doc, n.id, 'HasChassis')
+          .map((e) => e.to)
+          .filter((c) => live(doc, c) !== undefined),
+      );
+  }
+  return [...out].map(([id, end]) => ({ id, end }));
+}
+
+/** Fills those blanks in one undo step. The custom field and its values stay. */
+export function copyWarrantyDates(doc: Document, defs: readonly FieldDefView[], opts?: Actor): Document {
+  const copies = warrantyCopies(doc, defs);
+  if (copies.length === 0) return doc;
+  const b = begin(doc, opts);
+  for (const c of copies) putField(b, c.id, `${parseNodeId(c.id).kind}.warranty_end`, text(c.end));
+  return finish(b, 'copy warranty ends');
 }
 
 /** Today, as the mark is written. */

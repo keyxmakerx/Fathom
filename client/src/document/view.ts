@@ -190,8 +190,9 @@ export interface InletView extends PortView {
    * nothing else to read a supply's serial from. */
   serial: string | null;
   model: string | null;
-  /** `PowerSupply.missing_since` (ADR-0110), only when it is marked. */
+  /** `PowerSupply.missing_since` and `.warranty_end` (ADR-0110), only when recorded. */
   missingSince?: string;
+  warrantyEnd?: string;
   position: CatalogueSlotPosition;
 }
 
@@ -216,8 +217,9 @@ export interface ChassisView {
   role: string | null;
   managementAddress: string | null;
   serial: string | null;
-  /** `Chassis.condition` and `Chassis.missing_since` (ADR-0110), only when recorded. */
+  /** `Chassis.condition`, `.warranty_end` and `.missing_since` (ADR-0110), only when recorded. */
   condition?: string;
+  warrantyEnd?: string;
   missingSince?: string;
   /** The chassis's PSU slots (ADR-0050 §3/§4), one per catalogue
    * `psuSlots` entry — kept out of `ports` above, which draws only what the
@@ -862,6 +864,7 @@ function hotSwapInletView(
     serial: supplyFields.serial ?? null,
     model: supplyFields.model ?? null,
     ...missingOf(supplyNode, 'PowerSupply.missing_since'),
+    ...warrantyOf(supplyNode, 'PowerSupply.warranty_end'),
   };
 }
 
@@ -987,6 +990,7 @@ function chassisView(
     serial,
     ...conditionOfNode(chassisNode),
     ...missingOf(chassisNode, 'Chassis.missing_since'),
+    ...warrantyOf(chassisNode, 'Chassis.warranty_end'),
     psuInlets,
     singleFed,
     oneFitted,
@@ -1003,6 +1007,10 @@ function chassisView(
 function missingOf(node: GraphNode | undefined, key: string): { missingSince?: string } {
   const since = fieldString(node, key);
   return since === null ? {} : { missingSince: since };
+}
+function warrantyOf(node: GraphNode | undefined, key: string): { warrantyEnd?: string } {
+  const end = fieldString(node, key);
+  return end === null ? {} : { warrantyEnd: end };
 }
 function conditionOfNode(node: GraphNode): { condition?: string } {
   const condition = fieldString(node, 'Chassis.condition');

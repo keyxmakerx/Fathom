@@ -118,8 +118,9 @@ export interface CardView {
   name: string | null;
   model: string | null;
   serial: string | null;
-  /** `Card.missing_since` (ADR-0110), only when it is marked. */
+  /** `Card.missing_since` and `.warranty_end` (ADR-0110), only when recorded. */
   missingSince?: string;
+  warrantyEnd?: string;
   /** Ports on this card's faceplate (`OnCard`), in label order. */
   portIds: string[];
   /** Cards in this card's own sub-slots. */
@@ -128,6 +129,7 @@ export interface CardView {
 
 const str = (v: CanonValue | undefined): string | null => (typeof v === 'string' ? v : null);
 const missing = (since: string | null): { missingSince?: string } => (since === null ? {} : { missingSince: since });
+const warranty = (end: string | null): { warrantyEnd?: string } => (end === null ? {} : { warrantyEnd: end });
 
 function labelOf(doc: Document, portId: string): string {
   const n = findNode(doc, portId);
@@ -147,6 +149,7 @@ export function cardView(doc: Document, cardId: string): CardView | null {
     model: str(fieldValue(f, 'Card.model')),
     serial: str(fieldValue(f, 'Card.serial')),
     ...missing(str(fieldValue(f, 'Card.missing_since'))),
+    ...warranty(str(fieldValue(f, 'Card.warranty_end'))),
     portIds: edgesIn(doc, cardId, 'OnCard')
       .map((e) => e.from)
       .filter((p) => live(doc, p) !== undefined)

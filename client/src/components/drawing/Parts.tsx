@@ -8,6 +8,7 @@ import { PORT_CONNECTOR_VALUES } from '../../document/compat';
 import { expandPortPattern } from '../../document/portPattern';
 import { ABSENT, type CardView, type ChassisView, type EditorActions, type EditorChange, type Optic, type PortView } from './contract';
 import { MissingMark } from './MissingMark';
+import { WarrantyField } from './WarrantyField';
 import { CAUTION_STYLE, EditableValue, Field, SHOW_PANEL_TAB, SupplyAction, TYPED_NOTE_STYLE } from './editorFields';
 import { connectorName } from './faceplate';
 
@@ -281,6 +282,7 @@ function CardRow({ card, depth, actions }: { card: CardView; depth: number; acti
         <div className="drawing-editor__field-label">Serial</div>
         <EditableValue value={card.serial ?? ''} placeholder={ABSENT} editorKind="text" onCommit={commit('serial')} />
       </div>
+      <WarrantyField id={card.id} end={card.warrantyEnd} actions={actions} />
       <Field label="Ports" value={String(card.portIds.length)} />
       <MissingMark id={card.id} since={card.missingSince} actions={actions} />
       <div className="drawing-parts__actions">

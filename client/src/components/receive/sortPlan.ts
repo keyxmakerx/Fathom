@@ -194,8 +194,8 @@ export function planSort(
         next = createSketchDevice(next, { hostname: name, chassisId: bought.node, ...actor });
         deviceId = next.nodes.find((n) => !had.has(n.id) && n.id.startsWith('device:'))?.id;
         chassisId = bought.node;
-        next = describeBox(next, chassisId, { model: modelWords(bought).model, condition: bought.condition }, actor);
         const was = drawn.get(row.entryId);
+        next = describeBox(next, chassisId, { model: modelWords(bought).model, condition: bought.condition, warrantyEnd: was?.warrantyEnd }, actor);
         if (was?.note && deviceId) next = addNote(next, deviceId, { text: was.note, how: 'typed', ...actor });
       } else if (order) {
         const spot = openCanvasSpots(viewOf(next, []), 1)[0] ?? { x: 0, y: 0 };
@@ -254,6 +254,7 @@ export function planSort(
           ...(row.serial.trim() ? { serial: row.serial.trim() } : {}),
           ...(bought?.condition ? { condition: bought.condition } : {}),
           ...(was?.optic ? { optic: was.optic } : {}),
+          ...(was?.warrantyEnd ? { warrantyEnd: was.warrantyEnd } : {}),
           ...(note ? { note } : {}),
           storeId,
           ...(bin ? { bin } : {}),

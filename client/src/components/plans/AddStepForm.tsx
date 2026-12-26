@@ -17,6 +17,8 @@ import { TypedSentence, usePasteMark } from './PlanParts';
 import { FirmwareContext, type FirmwareApi } from '../firmware/context';
 import { chosenFor, deviceFirmware } from '../../document/firmware';
 import { STATE_LABEL, itemTitle, sparesFor } from '../../document/stock';
+import { dayWords } from '../purchases/model';
+import { OPTIC_WARRANTY_WORDS } from '../warranty/words';
 import type { PlansController } from './usePlansController';
 
 function Pick({
@@ -202,6 +204,7 @@ export function AddStepForm({ controller, stepCount, branch }: { controller: Pla
         : [],
     [doc, form.kind, form.part],
   );
+  const pickedOptic = spares.find((s) => s.id === form.spare && s.item.part === 'optic')?.item;
   const lagDefault = useMemo(() => (doc && form.kind === 'lag' && form.device !== '' ? nextLagName(doc, form.device) : ''), [doc, form.kind, form.device]);
   const kindChoices: readonly (StepKind | 'firmware')[] = firmware ? [...STEP_KINDS.filter((k) => k !== 'other'), 'firmware', 'other'] : STEP_KINDS;
   const kindId = useId();
@@ -395,6 +398,11 @@ export function AddStepForm({ controller, stepCount, branch }: { controller: Pla
                 />
               ) : form.part !== '' ? (
                 <p className="plans-members__none">No spare of this sort in stock. Add one on the Inventory, Parts, On hand.</p>
+              ) : null}
+              {pickedOptic?.warrantyEnd ? (
+                <p className="plans-members__none" data-testid="plans-optic-warranty">
+                  {OPTIC_WARRANTY_WORDS} It ends {dayWords(pickedOptic.warrantyEnd)}.
+                </p>
               ) : null}
               <Field label="New serial" value={form.value} onChange={(v) => set('value', v)} onPaste={paste.onPaste} />
               <Field label="New model or part no. (if it changes)" value={form.partModel} onChange={(v) => set('partModel', v)} onPaste={paste.onPaste} />

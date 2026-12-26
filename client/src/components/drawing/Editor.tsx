@@ -12,6 +12,7 @@ import '../../styles/drawing.css';
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
 import { PowerSection } from './PowerSection';
+import { WarrantyField } from './WarrantyField';
 import { VirtualAddressesSection } from './VirtualAddressesSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
@@ -2424,6 +2425,7 @@ function panelFor(
                   <TypedNote shown={(chassis.serial ?? '').length > 0} />
 
                   <ConditionField chassis={chassis} actions={actions} />
+                  <WarrantyField key={chassis.id} id={chassis.id} end={chassis.warrantyEnd} actions={actions} />
                   <MissingMark id={chassis.id} since={chassis.missingSince} actions={actions} />
                   <CameFrom node={chassis.id} />
 
@@ -2534,6 +2536,7 @@ function panelFor(
                                   }
                                 />
                                 <TypedNote shown={(inlet.serial ?? '').length > 0} />
+                                <WarrantyField key={inlet.supplyId} id={inlet.supplyId} end={inlet.warrantyEnd} actions={actions} />
                                 <SupplyAction
                                   label="remove"
                                   onCommit={actions.onEdit ? () => actions.onEdit!({ kind: 'supply-remove', id: inlet.supplyId! }) : undefined}

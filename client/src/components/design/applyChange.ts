@@ -2,7 +2,7 @@
 // `handleEdit` calls it once per edit, and the Inventory table calls it in a loop for a bulk edit
 // or a paste so the whole thing is one save.
 
-import { setCondition, setMissing } from '../../document/stock';
+import { setCondition, setMissing, setWarrantyEnd } from '../../document/stock';
 import { setPortSpeed } from '../../document/portSpeed';
 import type { CatalogueModel } from '../../api/catalogue';
 import type { EditorChange } from '../drawing';
@@ -127,6 +127,8 @@ export function applyEditorChange(
     next = setSurfaceLabel(doc, change.id, change.value, opts);
   } else if (change.kind === 'chassis-condition') {
     next = setCondition(doc, change.id, change.value, opts);
+  } else if (change.kind === 'warranty') {
+    next = setWarrantyEnd(doc, change.id, change.value, opts);
   } else if (change.kind === 'missing') {
     next = setMissing(doc, change.id, change.since, opts);
   } else if (change.kind === 'device-remove') {

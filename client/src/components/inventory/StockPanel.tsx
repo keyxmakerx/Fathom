@@ -66,6 +66,10 @@ import { buildCanon } from '../checks/checksModel';
 import { devicesOf, partsOfDevice } from '../plans/plansModel';
 import { getSession } from '../../state/sessionState';
 import { ScanButton } from '../phone/ScanButton';
+import { WarrantyCopyOffer } from '../warranty/WarrantyCopyOffer';
+import { WarrantySoon } from '../warranty/WarrantySoon';
+import { OPTIC_WARRANTY_WORDS, warrantyLine } from '../warranty/words';
+import { dayWords } from '../purchases/model';
 import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
 import { SpareFirmware } from './SpareFirmware';
 import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
@@ -167,6 +171,7 @@ function isOut(state: string): boolean {
 
 function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: Document; item: StockItemView; canDraw: boolean; apply: (next: Document) => void; fieldDefs: readonly FieldDefView[]; designId?: string }) {
   const stores = listStores(doc);
+  const warrantyId = useId();
   const issues = useMemo(() => listIssues(doc).filter((i) => i.stage !== 'closed'), [doc]);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -180,6 +185,9 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
     version: item.version ?? '',
     condition: item.condition ?? '',
   });
+  // Null until typed in, so the field follows the design (a copy across, an undo) until then.
+  const [typedWarranty, setTypedWarranty] = useState<string | null>(null);
+  const warranty = typedWarranty ?? item.warrantyEnd ?? '';
   const [verb, setVerb] = useState<'' | 'repair' | 'lend' | 'order' | 'take' | 'missing'>('');
   const [writingOff, setWritingOff] = useState(false);
   const [record, setRecord] = useState<DocumentSheet | null>(null);
@@ -223,6 +231,11 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
       <div className="stock__detail">
         {about}
         {item.condition ? <p className="stock__note">Condition: {CONDITION_LABEL[item.condition]}.</p> : null}
+        {item.warrantyEnd ? (
+          <p className="stock__note" data-testid="stock-warranty">
+            {warrantyLine(item.warrantyEnd)}. <WarrantySoon end={item.warrantyEnd} />
+          </p>
+        ) : null}
         {custom.length > 0 ? (
           <p className="stock__note">{custom.filter((r) => r.value).map((r) => `${r.def.name}: ${r.value}`).join(' · ')}</p>
         ) : null}
@@ -242,7 +255,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
         className="stock__grid"
         onSubmit={(e) => {
           e.preventDefault();
-          run(() =>
+          const saved = run(() =>
             setStockItem(
               doc,
               item.id,
@@ -255,12 +268,14 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
                 bin: form.bin,
                 note: form.note,
                 condition: form.condition === '' ? null : (form.condition as Condition),
+                warrantyEnd: typedWarranty === null ? undefined : typedWarranty || null,
                 // INV-4: only when it changed, so its scheme is read again only then.
                 version: form.version === (item.version ?? '') ? undefined : form.version || null,
               },
               actorOpts(),
             ),
           );
+          if (saved) setTypedWarranty(null);
         }}
       >
         <Field label="Name">
@@ -301,12 +316,25 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
             ))}
           </select>
         </Field>
+        <div className="stock__field">
+          <label htmlFor={warrantyId}>Warranty ends</label>
+          <span className="stock__date">
+            <input id={warrantyId} className="stock__input" type="date" value={warranty} onChange={(e) => setTypedWarranty(e.target.value)} />
+            {warranty ? (
+              <button type="button" aria-label="Clear the warranty date" onClick={() => setTypedWarranty('')}>
+                Clear
+              </button>
+            ) : null}
+          </span>
+          <WarrantySoon end={item.warrantyEnd} />
+        </div>
         <Field label="Firmware">
           <input className="stock__input stock__input--mono" value={form.version} onChange={(e) => set('version', e.target.value)} placeholder="21.4R3-S5" />
         </Field>
         <Field label="Note" wide>
           <input className="stock__input" value={form.note} onChange={(e) => set('note', e.target.value)} />
         </Field>
+        {item.part === 'optic' && item.warrantyEnd ? <p className="stock__note stock__field--wide">{OPTIC_WARRANTY_WORDS}</p> : null}
         <div className="stock__actions">
           <button type="submit" className="stock__primary">
             Save
@@ -508,7 +536,10 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
               <input className="stock__input stock__input--num" type="number" min={1} max={item.count} value={extra.take} onChange={(e) => setExtra({ ...extra, take: e.target.value })} />
             </Field>
           ) : (
-            <p className="stock__note">It leaves stock. To fit it in place of a drawn part, use Swap a part in a plan or on the device.</p>
+            <p className="stock__note">
+              It leaves stock. To fit it in place of a drawn part, use Swap a part in a plan or on the device.
+              {item.part === 'optic' && item.warrantyEnd ? ` ${OPTIC_WARRANTY_WORDS} It ends ${dayWords(item.warrantyEnd)}.` : ''}
+            </p>
           )}
           <div className="stock__actions">
             <button type="submit" className="stock__primary">
@@ -958,7 +989,6 @@ export const STARTER_FIELDS: readonly { name: string; type: FieldType }[] = [
   { name: 'Price', type: 'number' },
   { name: 'Supplier', type: 'text' },
   { name: 'Order number', type: 'text' },
-  { name: 'Warranty end', type: 'date' },
 ];
 
 function StarterFields({ createField }: { createField: (kind: FieldFor, name: string, type: FieldType) => Promise<{ refused: string } | void> }) {
@@ -1293,6 +1323,7 @@ export function StockPanel({
         ) : null}
       </div>
       {notice ? <p className="stock__notice">{notice}</p> : null}
+      <WarrantyCopyOffer doc={doc} defs={fieldDefs} canDraw={canDraw} apply={applyDocChange} actor={actorOpts()} />
       {adding && canDraw ? (
         <AddStock
           doc={doc}

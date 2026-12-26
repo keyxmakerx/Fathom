@@ -187,6 +187,17 @@
   flex: 1 1 240px;
 }
 
+.stock__date {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.stock__date .stock__input {
+  flex: 1;
+  min-width: 0;
+}
+
 .stock__input {
   height: var(--control-h-sm);
   padding: 0 var(--s1);

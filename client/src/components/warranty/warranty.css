@@ -1,0 +1,18 @@
+/* ADR-0110: an ended or close warranty, in words as well as colour. */
+.warranty-soon {
+  color: var(--caution);
+  font-weight: 700;
+}
+
+.warranty-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin: var(--s1) 0 var(--s2);
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--ink);
+  background: var(--surface-2);
+  font-size: var(--t-small);
+}

@@ -264,6 +264,8 @@ export type EditorChange =
   | { kind: 'device-remove'; chassisId: string }
   /** ADR-0110: a device's condition, and the "not found since" mark on a fitted thing (null: found it). */
   | { kind: 'chassis-condition'; id: string; value: 'new' | 'refurbished' | 'used' | null }
+  /** `id` is a chassis, card or power supply; `value` is `YYYY-MM-DD`, or null to clear it. */
+  | { kind: 'warranty'; id: string; value: string | null }
   | { kind: 'missing'; id: string; since: string | null }
   /** Sign-off rua-ui-audit: an empty rack, shelf or surface removed (`removeHolder`); refused,
    * with what is still on it, until it is empty. One undo step. */

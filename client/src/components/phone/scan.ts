@@ -79,6 +79,8 @@ export function scanHash(doc: Document, nodeId: string): string | null {
   if (isNodeOfKind(nodeId, 'PhysicalPort')) return open('ports', `port:${nodeId}`);
   // A store's bin page lives under Parts › On hand; its own id is the open key.
   if (isNodeOfKind(nodeId, 'Store')) return open('parts', nodeId);
+  // A spare opens in that list, its own details showing (the Work tab's warranties, ADR-0110).
+  if (isNodeOfKind(nodeId, 'StockItem')) return open('parts', nodeId);
   // Sign-off r74: the Work tab opens an It's down issue on its own page.
   if (isNodeOfKind(nodeId, 'Issue')) return open('issues', nodeId);
   if (isNodeOfKind(nodeId, 'Chassis')) {
