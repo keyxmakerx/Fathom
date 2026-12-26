@@ -39,6 +39,7 @@ DRIVES=(
   purchases         # signed access, a purchase, receiving at a desk and a phone; a receiver is sent no price (ADR-0111)
   purchases-placing # received items into a design: undo, put back, Unsorted, two people after one item
   purchases-access  # start an order from low stock; Purchases access on the team and person pages
+  warranty          # warranty dates, the copy across, the list, and the reminder read off a local relay (ADR-0110)
   node-identity     # a select or a drag redraws only the devices it changed (#72)
   faces             # the face editor, and a phone opens a device the quick card must not cover (#481)
 )
