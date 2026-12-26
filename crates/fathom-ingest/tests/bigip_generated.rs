@@ -612,6 +612,14 @@ fn a_second_line_for_a_one_value_key_never_keeps_a_secret() {
             "{want} is not a one-value key: {paths:?}"
         );
     }
+    // A wrapped line is compared by its first words alone, so no key may be longer.
+    for p in &paths {
+        assert!(
+            p.len() <= fathom_ingest::bigip::WRAPPED_WORDS,
+            "{} is longer than a wrapped line is compared",
+            p.join(" ")
+        );
+    }
     let firsts = [
         "",
         "\"\"",
@@ -651,24 +659,45 @@ fn a_second_line_for_a_one_value_key_never_keeps_a_secret() {
                 w => w.to_owned(),
             })
             .collect();
+        let quoted_head: Vec<String> = head
+            .iter()
+            .map(|w| {
+                if w == "/Common/o1" {
+                    "\"/Common/o1\"".to_owned()
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
         let head = head.join(" ");
+        let quoted_head = quoted_head.join(" ");
         let key = path[object_end..=key_end].join(" ");
+        let long = format!("password {}", "x".repeat(120));
         for first in firsts {
-            for layout in 0..3 {
+            for layout in 0..6 {
                 let s = secret(&mut rng);
                 let one = format!("{key} {first}").trim_end().to_owned();
                 let two = format!("{key} {s}");
-                let block = |lines: &[&str]| {
+                let block_of = |head: &str, lines: &[&str]| {
                     let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
                     format!("{head} {{\n{body}}}\n")
                 };
+                let block = |lines: &[&str]| block_of(&head, lines);
+                // #560's shapes: both on one line; the object named quoted, then not; and the
+                // first line after a long one, destroyed as its wrapped rest.
+                let both = format!("{one} {two}");
                 let text = match layout {
                     0 => block(&[&one, &two]),
                     1 => format!("{}{}", block(&[&one]), block(&[&two])),
-                    _ => block(&[&one, &two]).repeat(2),
+                    2 => block(&[&one, &two]).repeat(2),
+                    3 => block(&[&both]),
+                    4 => format!("{}{}", block_of(&quoted_head, &[&one]), block(&[&two])),
+                    _ => block(&[&long, &one, &two]),
                 };
                 let mut allowed: BTreeSet<String> = BTreeSet::new();
                 allowed.extend(head.split_whitespace().map(str::to_owned));
+                allowed.extend(quoted_head.split_whitespace().map(str::to_owned));
+                allowed.extend(long.split_whitespace().map(str::to_owned));
                 allowed.extend(one.split_whitespace().map(str::to_owned));
                 let out = ingest_bigip(text.as_bytes(), &dict).expect("within the caps");
                 let stored = out.capture.text();
