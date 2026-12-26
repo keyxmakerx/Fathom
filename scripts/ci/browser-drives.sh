@@ -36,6 +36,9 @@ DRIVES=(
   people@50         # whole-organisation Remove, Signed-in browsers, make a Steward, Share invite (#50)
   people@50b        # view links and AI and API (#50 part two)
   paste-real        # config pastes saved by the real server: every paste door, OPNsense config.xml through the after-gate backstop
+  purchases         # signed access, a purchase, receiving at a desk and a phone; a receiver is sent no price (ADR-0111)
+  purchases-placing # received items into a design: undo, put back, Unsorted, two people after one item
+  purchases-access  # start an order from low stock; Purchases access on the team and person pages
   node-identity     # a select or a drag redraws only the devices it changed (#72)
   faces             # the face editor, and a phone opens a device the quick card must not cover (#481)
 )

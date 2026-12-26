@@ -252,3 +252,34 @@ together (ADR-0079).
    tray opens that design at the far port.
 4. In the far design, link that port back the same way. Until you do, Checks note the link as
    one-sided, and a trace from the far side stops at its edge.
+
+## 16. Order spares, receive them and put them on the shelf
+
+You need Purchases access with **Edit** to order, and **Receive** to do the rest.
+
+1. In a design's **Inventory**, open **Parts › On hand**. Where it says a model is below the level you keep,
+   press **Start an order**. Home opens a new purchase with the quantity short of each model.
+2. Choose a supplier, add the PO number if there is one, and press **Add the purchase**. Prices go on each
+   line with **Change**.
+3. When a box arrives, open the purchase and press **Receive a slip**. Type the slip number, or tick
+   **Not on the box**. Give this slip's count on each line and its serials: type them, scan them on a
+   phone, or press **Paste the lines**. A serial count that does not match warns and does not stop you.
+4. Press **Receive**. Whatever did not come stays owed, and the next slip counts against it.
+5. On the slip, press **Items**, then **Put items into a design**. Choose the items and the design. The design
+   opens with them ready to sort: say what each one is, choose a store, and press the button. **Undo** takes
+   them out again as one step.
+
+Someone who can read a design but not draw in it sends the items to its Unsorted instead. If you undo a
+placing and the items are back on the shelf unopened, press **Put back to waiting** so they can be placed again.
+
+## 17. Decide who can see purchases
+
+A Steward of the whole organisation does this, in the browser that holds their signing key.
+
+1. On Home, open **Purchases** and press **Who can see purchases**, then **Give access**.
+2. Choose a person or a team. **Receive** shows purchases without prices and records what arrives. **Read** adds
+   prices and order files. **Edit** also creates and changes purchases. A team can hold Receive only.
+3. Press **Sign and give access**.
+
+Someone added to a team later is not covered until a Steward presses **Sign again to include them**. **Take away**
+ends access at once, also what a team would give that person.
