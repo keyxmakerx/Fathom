@@ -294,7 +294,7 @@ async fn purchases_of(
                     line(
                         "20",
                         "EX2300-24P",
-                        "Switch, 24 port",
+                        "Switch EX2300-48P, 48 port",
                         5,
                         "Branch B",
                         "refurbished",

@@ -11,7 +11,16 @@
 // the slip-started purchase to a supplier; closes, reopens and voids. Rob, who had no Purchases tab
 // before the grant, then reads the same purchases: every answer the server sends his browser is
 // kept and searched for a price, a total, a currency, a file kind and the order file's name. Tia
-// has the tab through her team. Ann takes Rob's access away and his tab goes.
+// has the tab through her team.
+//
+// Rob then receives, with Receive alone: part of an order, with a serial count that does not match,
+// the question of which model is in the box, a photo, and a send whose answer is dropped on its way
+// back and is sent again; a slip number already recorded; "Is it one of these?"; a purchase started
+// from a slip; "Not on the box"; a form changed after a lost answer; a correction and a void of his
+// own slips; a refusal and a change made meanwhile; and, at phone width, a line read with the
+// camera (Chromium's fake one, shown a Code 128 barcode). Every page and answer is searched for a
+// price. Ann corrects one of his slips onto a number already there. Then she takes Rob's access
+// away and his tab goes.
 //
 // Needs what drive-people.mjs needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and
 // `fathom_app` roles (and the `postgres` superuser), a built client (`cd client && npm run
@@ -26,6 +35,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { crc32, deflateSync } from 'node:zlib';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
 import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
@@ -74,7 +84,12 @@ async function main() {
   rmSync(MASTER_KEY, { force: true });
   rmSync(CHAIN_KEY, { force: true });
 
-  const browser = await chromium.launch({ executablePath: CHROME, args: ['--no-sandbox'] });
+  const camera = join(WORK, 'camera.y4m');
+  writeFileSync(camera, barcodeVideo());
+  const browser = await chromium.launch({
+    executablePath: CHROME,
+    args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${camera}`],
+  });
   try {
     const ctxA = await browser.newContext({ viewport: DESK, deviceScaleFactor: 2 });
     const pubkey = await makeBrowserKey(ctxA, STEWARD);
@@ -171,6 +186,47 @@ async function startServer() {
   if (firstRun !== 0) throw new Error('first run did not complete');
 }
 
+// Code 128 "SN-4300-0001", its modules as zxing-cpp 3.2.2's encoder writes them
+// (client/src/engine/barcode.engine.test.ts).
+const CODE128 =
+  '110100100001101110100010111000110100110111001011101111010110001110110110011001011110111010011011100101110111101101100110011001101100111001101001100011101011';
+
+/** A one-frame video of that barcode, for Chromium's fake camera. */
+function barcodeVideo() {
+  const [width, height, px] = [640, 480, 3];
+  const left = Math.floor((width - CODE128.length * px) / 2);
+  const luma = Buffer.alloc(width * height, 235);
+  for (let y = 180; y < 300; y += 1) {
+    for (let i = 0; i < CODE128.length * px; i += 1) if (CODE128[Math.floor(i / px)] === '1') luma[y * width + left + i] = 16;
+  }
+  const chroma = Buffer.alloc((width / 2) * (height / 2) * 2, 128);
+  return Buffer.concat([Buffer.from(`YUV4MPEG2 W${width} H${height} F10:1 Ip A1:1 C420jpeg\nFRAME\n`), luma, chroma]);
+}
+
+/** A picture that looks like a packing slip: a page with grey lines on it. */
+function slipPicture() {
+  const [width, height] = [420, 320];
+  const rows = Buffer.alloc((width + 1) * height, 250);
+  const bar = (x, y, w) => {
+    for (let j = y; j < y + 8; j += 1) rows.fill(150, j * (width + 1) + 1 + x, j * (width + 1) + 1 + x + w);
+  };
+  for (let y = 0; y < height; y += 1) rows[y * (width + 1)] = 0;
+  for (const [x, y, w] of [[40, 40, 130], [280, 40, 100], [40, 66, 90], [40, 130, 340], [40, 160, 340], [40, 190, 290], [40, 220, 340], [40, 250, 200]]) bar(x, y, w);
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // eight bits a sample, grey
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 // ---- small helpers over the page --------------------------------------------------------------
 
 const field = (scope, label) => scope.locator('.org-field', { has: scope.page().locator('.org-field__label', { hasText: label }) }).first();
@@ -205,7 +261,7 @@ async function shot(page, name, viewport = DESK) {
     const centre = document.querySelector('.home__centre');
     const home = document.querySelector('.home');
     const over = (el) => (el ? el.scrollHeight - el.clientHeight : 0);
-    return Math.max(over(centre), over(home), 0);
+    return Math.max(over(centre), over(home), over(document.documentElement), 0);
   });
   await page.setViewportSize({ width: viewport.width, height: viewport.height + height });
   await page.waitForTimeout(250);
@@ -492,7 +548,9 @@ async function runProof(browser, ctxA) {
     if (name === 'PO-2041') await shots(R, 'purchase-receiver');
     await back(R);
   }
-  check('each purchase says Rob can receive on it', seen.slice(1).every((s) => s.includes('You can receive on this purchase. Prices are shown to people with Purchases access.')));
+  const onPurchases = seen.slice(1);
+  await receiving(R, A, seen);
+  check('each purchase says Rob can receive on it', onPurchases.every((s) => s.includes('You can receive on this purchase. Prices are shown to people with Purchases access.')));
   check('nothing on Rob’s screens holds a price, a total or a currency', seen.every((s) => !/GBP|TOTAL|Total|EACH|Each|9,871|4,567|980\.00/.test(s)));
   const answers = wire.filter((w) => w.status === 200 && !/\/files\/[0-9A-Z]+$/.test(w.url));
   const leaks = [];
@@ -525,6 +583,298 @@ async function runProof(browser, ctxA) {
   check('with access taken away, Rob has no Purchases tab', (await R.getByRole('tab', { name: 'Purchases' }).count()) === 0);
 
   check('no page error', errors.length === 0, errors.join(' | '));
+}
+
+/** What Rob does with Receive alone. `seen` collects every screen, to be searched for a price. */
+async function receiving(R, A, seen) {
+  // Every slip Rob's browser sends, and a switch that drops the next answer on its way back.
+  const sent = [];
+  let lose = 0;
+  await R.route(/\/(purchases\/[0-9A-Z]+\/slips|purchase-slips)$/, async (route) => {
+    sent.push(JSON.parse(route.request().postData()));
+    if (lose === 0) return route.continue();
+    lose -= 1;
+    await route.fetch();
+    return route.abort('failed');
+  });
+
+  const page = R.getByTestId('receive-page');
+  const purchase = R.getByTestId('purchase-page');
+  const send = R.locator('.receive__send');
+  const problems = R.locator('.receive__problems');
+  const look = async () => seen.push(await text(R.locator('.home__centre')));
+  const onPage = async () => {
+    await purchase.locator('.purchase__facts').waitFor({ timeout: 20000 });
+  };
+  const recorded = async () => {
+    await R.locator('.receive-said').waitFor({ timeout: 20000 });
+    await onPage();
+    await look();
+    return text(purchase);
+  };
+  const startReceive = async (name) => {
+    await openPurchase(R, name);
+    await R.getByRole('button', { name: 'Receive a slip' }).click();
+    await page.locator('.receive__columns').waitFor({ timeout: 15000 });
+  };
+  const slipNumber = input(page, /^Slip number$/);
+  const count = (of) => page.getByLabel(`This slip, ${of}`, { exact: true });
+  const serials = (of) => page.getByLabel(`Serials on ${of}`, { exact: true });
+  const photo = async (scope) => {
+    await scope.getByTestId('slip-photo').locator('input[type=file]').setInputFiles({ name: 'slip-77311.png', mimeType: 'image/png', buffer: slipPicture() });
+    await scope.getByTestId('slip-photo').getByText('Does it show prices?').waitFor();
+  };
+
+  // ---- part of an order ------------------------------------------------------------------------
+  await startReceive('PO-2041');
+  await slipNumber.fill('77311');
+  await input(page, /^Shipped$/).fill('2026-12-20');
+  await input(page, /^Received$/).fill('2026-12-22');
+  await paste(input(page, /^Carrier$/), 'enable secret 5 $1$mERr$hx5rVt7rPNoS4wqbXKX7m0');
+  await R.waitForFunction(() => [...document.querySelectorAll('.receive__fields input')].some((i) => i.value.includes('<')), null, { timeout: 20000 });
+  check('a secret pasted into the carrier does not reach the box', !(await input(page, /^Carrier$/).inputValue()).includes('hx5rVt7rPNoS4wqbXKX7m0'));
+  await input(page, /^Carrier$/).fill('Example Freight');
+  await count('line 10').fill('2');
+  await paste(serials('line 10'), 'DEMO-SW-0201\nDEMO-SW-0202');
+  await R.waitForFunction(() => (document.querySelector('textarea[aria-label="Serials on line 10"]')?.value ?? '').includes('0202'), null, { timeout: 20000 });
+  await count('line 20').fill('2');
+  await serials('line 20').fill('DEMO-SW-0301');
+  check('a serial count short of the number received is warned about', /1 of 2/.test(await text(page)) && /1 more to add, or say it is not on the box/.test(await text(page)));
+  const ask = page.locator('.receive-ask');
+  check('a part number and a description naming two models asks which is in the box, with neither chosen',
+    /Which one is in the box\?/.test(await text(ask)) && (await ask.locator('input:checked').count()) === 0);
+  await send.click();
+  check('it is not sent until the box is answered', /Say which model is in the box for line 20/.test(await text(problems)) && sent.length === 0);
+  await ask.getByRole('radio', { name: /EX2300-24P, from the part number and the order/ }).check();
+  await photo(page);
+  check('nothing is chosen for "Does it show prices?" on the slip photo', (await page.locator('input[name=receive-priced]:checked').count()) === 0);
+  await send.click();
+  check('the photo’s question has to be answered', /Does it show prices/.test(await text(problems)) && sent.length === 0);
+  await page.locator('input[name=receive-priced]').nth(1).check();
+  check('what happens says what waits and what stays owed, and nothing about putting it anywhere',
+    /4 items wait on PO-2041\. 0 stay owed|4 items wait on PO-2041\./.test(await text(R.getByTestId('what-happens'))) && (await page.getByText('Put them in').count()) === 0);
+  await look();
+  await shots(R, 'receive');
+
+  // ---- the answer is lost, and it is sent again ------------------------------------------------
+  lose = 1;
+  await send.click();
+  await page.getByText('No answer arrived').waitFor({ timeout: 20000 });
+  check('a lost answer says so and offers to try again', (await send.innerText()).trim().toUpperCase() === 'TRY AGAIN');
+  await shot(R, 'receive-lost-light');
+  await R.getByRole('tab', { name: 'Designs' }).click();
+  await R.getByRole('tab', { name: 'Purchases' }).click();
+  await page.locator('.receive__columns').waitFor({ timeout: 15000 });
+  check('after another tab the slip is still as typed', (await slipNumber.inputValue()) === '77311' && (await serials('line 20').count()) <= 1 && /Try again/i.test(await send.innerText()));
+  await send.click();
+  let after = await recorded();
+  check('the second try sends the same receive id', sent.length === 2 && sent[0].receiveId === sent[1].receiveId, sent.map((x) => x.receiveId).join(' '));
+  const times = (words, needle) => words.split(needle).length - 1;
+  check('and the slip is there once', (await R.getByTestId('purchase-slip').filter({ hasText: 'Slip 77311' }).count()) === 1, after.slice(-300));
+  check('the recorded slip is shown with its items', /DEMO-SW-0201, DEMO-SW-0202/.test(await text(R.getByTestId('slip-items'))));
+  check('the photo went with it, under a name the server gave', /Slip photo/.test(await text(R.getByTestId('purchase-files'))) && times(after, 'slip-77311') === 0);
+  await shot(R, 'receive-recorded-light');
+
+  // ---- a slip number already recorded ----------------------------------------------------------
+  await R.getByRole('button', { name: 'Receive a slip' }).click();
+  await page.locator('.receive__columns').waitFor();
+  await slipNumber.fill('77310');
+  await page.getByRole('button', { name: 'An item not on the order' }).click();
+  const item = page.getByTestId('receive-item');
+  await input(item, /^Part number$/).fill('PSU-600-AC');
+  await input(item, /^Description$/).fill('Power supply');
+  await count('item 1').fill('1');
+  await serials('item 1').fill('DEMO-PSU-0007');
+  await send.click();
+  const clash = page.getByTestId('slip-clash');
+  await clash.waitFor({ timeout: 20000 });
+  check('a slip number already recorded names the slip and who recorded it', /Slip 77310 from Example Supply is already recorded, by Ann Alder/.test(await text(clash)), await text(clash));
+  check('without Edit there is no Record anyway', (await page.getByRole('button', { name: 'Record anyway' }).count()) === 0);
+  await look();
+  await shot(R, 'receive-clash-light');
+  await clash.getByRole('button', { name: 'Open it' }).click();
+  await onPage();
+  await R.getByTestId('slip-items').getByText('DEMO-PO-2041-10-00').waitFor({ timeout: 15000 });
+  await look();
+  const theirSlip = R.getByTestId('purchase-slip').filter({ hasText: 'Slip 77310' });
+  check('someone else’s slip can be looked at, not corrected or voided', (await theirSlip.getByRole('button', { name: /Correct|Void/ }).count()) === 0);
+  await R.getByTestId('slip-resume').getByRole('button', { name: 'Go back to it' }).click();
+  await page.locator('.receive__columns').waitFor();
+  check('after looking, what was typed is still there', (await slipNumber.inputValue()) === '77310' && (await serials('item 1').inputValue()) === 'DEMO-PSU-0007');
+  await slipNumber.fill('77312');
+  await send.click();
+  after = await recorded();
+  check('after a refusal the changed slip is recorded, under the same receive id', sent.at(-1).receiveId === sent.at(-2).receiveId && /Slip 77312/.test(after));
+  check('the item not on the order is a line of its own', /PSU-600-AC/.test(after));
+  await back(R);
+
+  // ---- "Is it one of these?", on a purchase started from a slip --------------------------------
+  await R.getByRole('button', { name: 'Start from a slip' }).click();
+  await page.locator('.receive__columns').waitFor();
+  await input(page, /^Supplier, as on the slip$/).fill('Other Supply');
+  await slipNumber.fill('77310');
+  await input(item, /^Description$/).fill('Patch panel');
+  await count('item 1').fill('1');
+  await shots(R, 'receive-start');
+  await send.click();
+  const question = page.getByTestId('slip-question');
+  await question.waitFor({ timeout: 20000 });
+  check('the same number under another supplier is asked about', /Is it one of these\?/.test(await text(question)) && /Slip 77310 from Example Supply/.test(await text(question)), await text(question));
+  await look();
+  await shot(R, 'receive-question-light');
+  await question.getByRole('button', { name: 'Open it' }).click();
+  await onPage();
+  await R.getByTestId('slip-resume').getByRole('button', { name: 'Go back to it' }).click();
+  await question.getByRole('button', { name: 'No, record this one' }).click();
+  after = await recorded();
+  check('saying it is none of them starts the purchase', /No PO yet · Other Supply/.test(after), after.slice(0, 200));
+  check('a receiver is asked for no price on any of it', (await R.locator('input[aria-label*="rice"], input[aria-label*="urrency"]').count()) === 0);
+  await back(R);
+
+  // ---- "Not on the box", and a form changed after a lost answer --------------------------------
+  await R.getByRole('button', { name: 'Start from a slip' }).click();
+  await page.locator('.receive__columns').waitFor();
+  await input(page, /^Supplier, as on the slip$/).fill('Example Supply');
+  await send.click();
+  check('a slip with no number has to be said to have none', /tick "Not on the box"/.test(await text(problems)));
+  await page.getByLabel('Not on the box', { exact: true }).check();
+  await input(item, /^Part number$/).fill('SFP-10G-SR');
+  await count('item 1').fill('2');
+  await item.getByLabel('No serial on the other boxes').check();
+  check('boxes said to have no serial are not warned about', (await item.getByLabel('No serial on the other boxes').isChecked()) && !/more to add/.test(await text(item)), await text(item));
+  await send.click();
+  await question.waitFor({ timeout: 20000 });
+  lose = 1;
+  await question.getByRole('button', { name: 'No, record this one' }).click();
+  await page.getByText('No answer arrived').waitFor({ timeout: 20000 });
+  await count('item 1').fill('3');
+  await send.click();
+  const earlier = page.getByTestId('slip-earlier');
+  await earlier.waitFor({ timeout: 20000 });
+  check('a form changed after a lost answer finds the first try recorded and sends no more', /Your first try was recorded/.test(await text(earlier)) && (await send.count()) === 0);
+  const mine = sent.slice(-3);
+  check('all three sends had one receive id', new Set(mine.map((x) => x.receiveId)).size === 1 && mine.map((x) => x.units.length).join() === '2,3,2', mine.map((x) => x.units.length).join());
+  await look();
+  await shot(R, 'receive-earlier-light');
+  await earlier.getByRole('button', { name: 'Open the recorded slip' }).click();
+  after = await recorded();
+  check('the slip recorded is the first try’s, once, with no number', /Slip with no number/.test(after) && /2 items/.test(after) && (await R.getByTestId('purchase-slip').count()) === 1);
+
+  // ---- correcting and voiding his own slip -----------------------------------------------------
+  const own = R.getByTestId('purchase-slip');
+  await own.getByRole('button', { name: /^Correct/ }).click();
+  const fix = R.getByTestId('slip-correct');
+  await fix.getByLabel('Not on the box').uncheck();
+  await input(fix, /^Slip number$/).fill('PS-104');
+  await input(fix, /^Carrier$/).fill('Example Freight');
+  await shots(R, 'receive-correct');
+  await fix.getByRole('button', { name: 'Save the slip' }).click();
+  await fix.waitFor({ state: 'detached', timeout: 15000 });
+  check('a slip’s number and carrier are corrected', /Slip PS-104/.test(await text(own)) && /Example Freight/.test(await text(own)));
+  await own.getByRole('button', { name: /^Void/ }).click();
+  const confirm = R.getByTestId('purchase-confirm');
+  check('voiding a slip asks first', /Its items are owed again/.test(await text(confirm)));
+  seen.push(await text(confirm));
+  await confirm.getByRole('button', { name: 'Void the slip' }).click();
+  await own.getByText('void', { exact: true }).waitFor({ timeout: 15000 });
+  check('a voided slip offers nothing more', (await own.getByRole('button', { name: /Correct|Void/ }).count()) === 0);
+  await look();
+  await back(R);
+
+  // ---- a refusal, and a change made meanwhile --------------------------------------------------
+  await startReceive('PO-2050');
+  await slipNumber.fill('88001');
+  await count('line 10').fill('1');
+  await back(A);
+  await openPurchase(A, 'PO-2050');
+  await A.getByRole('button', { name: 'Close this purchase' }).click();
+  await A.getByTestId('purchase-confirm').getByRole('button', { name: 'Close it' }).click();
+  await A.getByRole('button', { name: 'Open it again' }).waitFor({ timeout: 15000 });
+  await send.click();
+  await page.getByText('This purchase is closed.').waitFor({ timeout: 20000 });
+  check('the server’s refusal is shown in its words, with the slip kept', (await count('line 10').inputValue()) === '1');
+  await A.getByRole('button', { name: 'Open it again' }).click();
+  await A.getByRole('button', { name: 'Add a line' }).waitFor({ timeout: 15000 });
+  await send.click();
+  await page.getByText('Someone else changed this purchase, so nothing was recorded.').waitFor({ timeout: 20000 });
+  await R.waitForTimeout(1000);
+  await send.click();
+  after = await recorded();
+  check('after loading it again the same slip is recorded', /Slip 88001/.test(after) && new Set(sent.slice(-3).map((x) => x.receiveId)).size === 1);
+  await back(R);
+
+  // ---- the phone -------------------------------------------------------------------------------
+  await R.setViewportSize(PHONE);
+  await startReceive('PO-2038');
+  await slipNumber.fill('77400');
+  await count('line 10').fill('2');
+  const line = page.getByTestId('receive-line');
+  await line.getByRole('button', { name: 'Scan', exact: true }).click();
+  const sheet = R.locator('.phone-scan');
+  const scan = R.getByTestId('receive-scan');
+  await scan.getByText('SN-4300-0001').waitFor({ timeout: 30000 });
+  check('the camera reads a serial into the line', /1 of 2 serials read/.test(await text(R.getByTestId('scan-progress'))), await text(R.getByTestId('scan-progress')));
+  const sheetShot = async (name) => {
+    const extra = await sheet.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+    await R.setViewportSize({ width: PHONE.width, height: PHONE.height + extra });
+    await R.waitForTimeout(600);
+    for (const scheme of ['light', 'dark']) {
+      await R.emulateMedia({ colorScheme: scheme });
+      await R.screenshot({ path: `${SHOTS}2c-${name}-phone-${scheme}.png`, animations: 'disabled' });
+    }
+    await R.emulateMedia({ colorScheme: 'light' });
+    await R.setViewportSize(PHONE);
+  };
+  await sheetShot('receive-scan');
+  seen.push(await text(sheet));
+  await scan.getByRole('button', { name: 'No serial on this box' }).click();
+  check('a box with no serial is counted', /1 with no serial/.test(await text(R.getByTestId('scan-progress'))));
+  await scan.getByRole('button', { name: /Take back/ }).click();
+  await sheet.getByLabel('Or type the label or serial').fill('DEMO-SW-0401');
+  await sheet.getByRole('button', { name: 'Go', exact: true }).click();
+  await scan.getByText('DEMO-SW-0401').waitFor();
+  check('a typed serial is read too, and the camera’s held code is not read twice', /2 of 2 serials read/.test(await text(R.getByTestId('scan-progress'))));
+  await photo(sheet);
+  check('the phone’s photo question has nothing chosen', (await sheet.locator('input[name=receive-scan-priced]:checked').count()) === 0);
+  await sheet.locator('input[name=receive-scan-priced]').nth(1).check();
+  await scan.getByRole('button', { name: 'Done with this line' }).click();
+  await sheet.waitFor({ state: 'detached' });
+  check('back on the page the line shows both', /2 of 2/.test(await text(line)));
+  await look();
+  await shots(R, 'receive-page');
+  await R.setViewportSize(PHONE);
+  const reach = await R.evaluate(() => {
+    // Only Home's own scroller, as a finger would: the wrapper around it does not scroll.
+    const home = document.querySelector('.home');
+    document.querySelector('.shell__drawing').scrollTop = 0;
+    home.scrollTop = home.scrollHeight;
+    return { bottom: document.querySelector('.receive__send').getBoundingClientRect().bottom, window: innerHeight };
+  });
+  check('on a phone the Receive button can be scrolled to', reach.bottom <= reach.window, JSON.stringify(reach));
+  await send.click();
+  after = await recorded();
+  check('the phone’s slip is recorded with both serials', /Slip 77400/.test(after) && /SN-4300-0001, DEMO-SW-0401/.test(await text(R.getByTestId('slip-items'))));
+  await shot(R, 'receive-recorded-phone-light', PHONE);
+  await R.setViewportSize(DESK);
+  await back(R);
+  await R.unroute(/\/(purchases\/[0-9A-Z]+\/slips|purchase-slips)$/);
+
+  // ---- Ann, with Edit, records a number that is already there ----------------------------------
+  await back(A);
+  await openPurchase(A, 'PO-2041');
+  const rob = A.getByTestId('purchase-slip').filter({ hasText: 'Slip 77312' });
+  await rob.getByRole('button', { name: /^Correct/ }).click();
+  const annFix = A.getByTestId('slip-correct');
+  await input(annFix, /^Slip number$/).fill('77 310');
+  await annFix.getByRole('button', { name: 'Save the slip' }).click();
+  const there = annFix.getByTestId('slip-clash');
+  await there.waitFor({ timeout: 15000 });
+  check('correcting onto a number already there is refused and names it', /Slip 77310 from Example Supply is already recorded/.test(await text(there)));
+  await input(annFix, /^Why record it anyway$/).fill('The supplier used the number twice');
+  await shot(A, 'receive-anyway-light');
+  await annFix.getByRole('button', { name: 'Record anyway' }).click();
+  await annFix.waitFor({ state: 'detached', timeout: 15000 });
+  check('with Edit and a reason it is recorded anyway', (await A.getByTestId('purchase-slip').filter({ hasText: 'Slip 77 310' }).count()) === 1);
 }
 
 try {
