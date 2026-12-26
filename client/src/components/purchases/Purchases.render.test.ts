@@ -32,7 +32,7 @@ const photo = { id: 'F2', name: 'Slip photo 1.jpg', media: 'image' as const, not
 const base = {
   id: 'P1', version: 2, state: 'open' as const, supplier: { id: 'S1', name: 'Example Supply' }, typedSupplier: null,
   poNumber: 'PO-2041', deliverTo: 'Head office store', contact: '', orderedOn: '2026-12-03', dueOn: '', supplierOrder: 'SO-55120', reference: '',
-  slips: [{ id: 'K1', number: '77310', shippedOn: '', receivedOn: '2026-12-19', carrier: '', units: 4, createdAt: 0, voidedAt: null }],
+  slips: [{ id: 'K1', number: '77310', shippedOn: '', receivedOn: '2026-12-19', carrier: '', units: 4, createdBy: 'U', createdAt: 0, voidedAt: null }],
   createdAt: 0, updatedAt: 0,
 };
 const receiver: ReceiverPurchase = { ...base, kind: 'receiver', lines: [line], files: [photo] };
@@ -47,7 +47,7 @@ const full: FullPurchase = {
   ],
 };
 
-const list = (l: List, mayGrant = false) => html(createElement(PurchaseList, { list: l, chip: 'all', mayGrant, onChip: noop, onOpen: noop, onNew: noop, onAccess: noop, now }));
+const list = (l: List, mayGrant = false) => html(createElement(PurchaseList, { list: l, chip: 'all', mayGrant, onChip: noop, onOpen: noop, onNew: noop, onStart: noop, onAccess: noop, now }));
 const page = (p: FullPurchase | ReceiverPurchase, levels: ('receive' | 'read' | 'edit')[], onReceive?: () => void) =>
   html(
     createElement(PurchaseDetail, {

@@ -1,0 +1,381 @@
+/* Receiving a slip (ADR-0111; mockups inv-2 and inv-2p). Buttons, fields and tables are the
+   Organisation tab's; only what those have no rule for is here. */
+
+/* Two columns while the page, not the window, is wide enough: Home's side panels take the rest. */
+.receive {
+  container-type: inline-size;
+}
+.receive__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: start;
+}
+@container (min-width: 50rem) {
+  .receive__columns {
+    grid-template-columns: minmax(0, 1fr) 14.5rem;
+  }
+}
+.receive__main,
+.receive__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.receive__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+.receive__fields > * {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.receive__fields > .receive__supplier {
+  flex-basis: 100%;
+}
+.receive__fields .org-input,
+.receive-item__fields .org-input,
+.receive-serials .org-field .org-input,
+.receive__side .org-box .org-input,
+.receive-slip__form .org-input {
+  width: 100%;
+}
+.receive__tick {
+  margin-top: var(--s1);
+  font-size: var(--t-small);
+}
+
+.receive .receive__count {
+  width: 3.5rem;
+  text-align: right;
+}
+
+.receive-table th,
+.receive-table td {
+  padding-left: var(--s1);
+  padding-right: var(--s1);
+}
+.receive-table th {
+  vertical-align: bottom;
+}
+.receive-table td {
+  vertical-align: middle;
+}
+.receive-line__part > div {
+  min-width: 7rem;
+  overflow-wrap: anywhere;
+}
+.receive-line__row--open td {
+  border-bottom: none;
+}
+.receive-line__detail > td {
+  padding-top: 0;
+}
+
+/* "2 of 3" stays on one line; the longer words may wrap. */
+.receive-line__state--ok,
+.receive-line__state--short {
+  white-space: nowrap;
+}
+.receive-line__state {
+  background: none;
+  border: none;
+  padding: var(--s1) 0;
+  margin-right: var(--s2);
+  font: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.receive-line__state--ok {
+  color: var(--safe);
+}
+.receive-line__state--short {
+  color: var(--caution);
+}
+.receive-line__state--muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.receive-ask {
+  border: none;
+  border-left: var(--rule-sel) solid var(--caution);
+  background: color-mix(in srgb, var(--caution) 8%, transparent);
+  margin: 0 0 var(--s3);
+  padding: var(--s3) var(--s4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.receive-ask__legend {
+  /* A legend sits across its fieldset's edge; floated, it is the first line inside it. */
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-size: var(--t-body);
+}
+
+.receive-serials {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+}
+.receive-serials > .org-field {
+  align-self: stretch;
+}
+.receive-serials__say {
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.receive-serials__warn {
+  color: var(--caution);
+}
+.receive-serials textarea {
+  resize: vertical;
+}
+.receive-serials__foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--s2) var(--s4);
+}
+.receive-serials__tocome {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-left: auto;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+.receive-serials__foot .receive-serials__tocome .org-input {
+  width: 4.5rem;
+}
+
+.receive-item {
+  margin: 0;
+  min-width: 0;
+}
+.receive-item__fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--s3);
+}
+
+.receive-photo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.receive-photo__picker {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.receive-photo__choose {
+  min-height: 44px;
+}
+.receive-photo__frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 8rem;
+  padding: var(--s3);
+  border: var(--rule-hair) solid var(--hairline);
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.receive-photo__frame img {
+  max-width: 100%;
+  max-height: 14rem;
+}
+.receive-photo legend {
+  padding: 0;
+}
+.receive-photo p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.receive__happens p {
+  margin: 0 0 var(--s1);
+  font-size: var(--t-body);
+  overflow-wrap: anywhere;
+}
+.receive__problems {
+  margin: 0;
+  padding-left: var(--s4);
+  color: var(--danger);
+  font-size: var(--t-small);
+}
+.receive__send {
+  min-height: 44px;
+}
+.receive__recorded {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+}
+.receive__recorded p,
+.receive__side .org-box p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.receive__recorded > .org-field {
+  align-self: stretch;
+  max-width: var(--col);
+}
+
+/* The slips on a purchase's page. */
+.org-row.receive-slip {
+  flex-direction: column;
+  gap: var(--s2);
+}
+.receive-slip--shown {
+  border-left: var(--rule-sel) solid var(--ink);
+  padding-left: var(--s3);
+}
+.receive-slip__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+.receive-slip__items {
+  margin: 0;
+  padding-left: var(--s4);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.receive-said {
+  color: var(--ink);
+  border-left: var(--rule-sel) solid var(--safe);
+  padding-left: var(--s3);
+}
+
+/* One line on the scan sheet. */
+.receive-scan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+.receive-scan p {
+  margin: 0;
+}
+.receive-scan__what {
+  font-size: var(--t-mast);
+}
+.receive-scan__reads {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+.receive-scan__reads li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+.receive-scan__reads li > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.receive-scan__state {
+  color: var(--safe);
+  font-weight: 700;
+  font-size: var(--t-small);
+}
+.receive-scan .btn,
+.receive-scan .receive-photo__choose {
+  min-height: 44px;
+}
+.receive-scan .btn-small {
+  min-height: 36px;
+}
+
+/* A phone: each line is a short block, and controls are a thumb high. */
+@media (max-width: 760px) {
+  .receive-table,
+  .receive-table tbody,
+  .receive-table td,
+  .receive-table tr {
+    display: block;
+  }
+  .receive-table thead {
+    display: none;
+  }
+  .receive-table tbody {
+    padding: var(--s2) 0;
+    border-bottom: var(--rule-hair) solid var(--hairline);
+  }
+  .receive-table tbody:first-of-type {
+    border-top: var(--rule-accent) solid var(--ink);
+  }
+  .receive-table tr.receive-line__row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: var(--s3);
+    row-gap: var(--s2);
+    align-items: end;
+  }
+  .receive-table td,
+  .receive-table td.purchase__num {
+    border: 0;
+    padding: 0;
+    text-align: left;
+  }
+  .receive-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-family: var(--sans);
+    font-size: var(--t-micro);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+  .receive-table td.receive-line__part {
+    grid-column: 1 / -1;
+    order: -1;
+  }
+  .receive-table td.receive-line__serials {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3);
+  }
+  .receive-table td.receive-line__serials::before {
+    display: none;
+  }
+  .receive-line__detail > td {
+    padding-top: var(--s2);
+  }
+  .receive .receive__count {
+    width: 100%;
+    text-align: left;
+  }
+  .receive .org-input,
+  .receive .btn,
+  .receive-line__state {
+    min-height: 44px;
+  }
+  .receive-item__fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

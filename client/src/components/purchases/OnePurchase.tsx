@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
-import { changePurchase, fetchPurchase, hasMoved, turnPurchase, type Answered, type Purchase } from '../../api/purchases';
+import { changePurchase, fetchPurchase, hasMoved, mayReceive, turnPurchase, type Answered, type Purchase } from '../../api/purchases';
 import { BackButton } from '../ui/NavButtons';
 import { Confirm } from './Confirm';
 import { Files } from './Files';
 import { LineEditor } from './LineEditor';
-import type { PurchasesMemory } from './memory';
+import { halfTyped, slipKey, type PurchasesMemory } from './memory';
 import { refusalWords, Words } from './problems';
 import { draftOf, PurchaseEditor } from './PurchaseEditor';
 import { PurchaseDetail, purchaseTitle } from './PurchaseDetail';
@@ -21,8 +21,13 @@ export interface OnePurchaseProps {
   id: string;
   memory: PurchasesMemory;
   onBack: () => void;
-  onOpen: (purchase: string) => void;
-  onReceive?: (purchase: string) => void;
+  onOpen: (purchase: string, slip?: string) => void;
+  /** `null` starts a purchase from a slip. */
+  onReceive: (purchase: string | null) => void;
+  /** The signed-in account. */
+  me: string;
+  /** A slip to show open. */
+  slip?: string;
 }
 
 /** The line form a person left open, if any. */
@@ -31,7 +36,7 @@ function keptLine(memory: PurchasesMemory, id: string): string | null {
   return key === undefined ? null : key.slice(`line:${id}:`.length);
 }
 
-export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceive }: OnePurchaseProps) {
+export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceive, me, slip }: OnePurchaseProps) {
   const [data, setData] = useState<Answered<Purchase> | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [editing, setEditing] = useState(() => memory.drafts.has(`edit:${id}`));
@@ -39,6 +44,12 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
   const [asking, setAsking] = useState<'close' | 'void' | null>(null);
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState<string | null>(null);
+  // Said once: taken from the memory as this page is first drawn.
+  const [said] = useState(() => (memory.said?.purchase === id ? memory.said.words : null));
+  const [, setDrawn] = useState(0);
+  useEffect(() => {
+    if (memory.said?.purchase === id) memory.said = null;
+  }, [memory, id]);
 
   const load = useCallback(
     () =>
@@ -108,7 +119,8 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
         busy={busy}
         onBack={onBack}
         onEdit={() => setEditing(true)}
-        onReceive={onReceive && (() => onReceive(id))}
+        onReceive={mayReceive(levels) ? () => onReceive(id) : undefined}
+        slipActs={{ organisation, me, memory, onAnswered: setData, onOpen, show: slip }}
         onLine={(l) => setLine(l)}
         onTurn={(to) => (to === 'reopen' ? turn('reopen') : setAsking(to))}
         onEmptyContact={() => {
@@ -116,7 +128,36 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
           const { supplier, newSupplier: _n, ...header } = d;
           void act(() => changePurchase(organisation, id, purchase.version, supplier, { ...header, contact: '' }));
         }}
-        notes={<Words text={words ?? failed} />}
+        notes={
+          <>
+            {said && (
+              <p className="org-note receive-said" role="status">
+                {said}
+              </p>
+            )}
+            {halfTyped(memory).map((h) => (
+              <div key={h.purchase ?? 'new'} className="org-box receive-resume" data-testid="slip-resume">
+                <p className="org-note">{h.purchase === null ? 'A slip that starts a purchase is half typed.' : `A slip for ${h.name || 'a purchase'} is half typed.`}</p>
+                <div className="org-actions">
+                  <button type="button" className="btn btn-small" onClick={() => onReceive(h.purchase)}>
+                    Go back to it
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-small btn-quiet"
+                    onClick={() => {
+                      memory.drafts.delete(slipKey(h.purchase));
+                      setDrawn((n) => n + 1);
+                    }}
+                  >
+                    Discard it
+                  </button>
+                </div>
+              </div>
+            ))}
+            <Words text={words ?? failed} />
+          </>
+        }
         lineForm={
           line !== null &&
           purchase.kind === 'full' && (

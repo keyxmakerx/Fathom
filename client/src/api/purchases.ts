@@ -94,6 +94,8 @@ export interface Slip {
   receivedOn: string;
   carrier: string;
   units: number;
+  /** The account that recorded it: without Edit, only their own may be changed. */
+  createdBy: string;
   createdAt: number;
   voidedAt: number | null;
 }
@@ -239,6 +241,7 @@ function slip(v: unknown, what: string): Slip {
     receivedOn: str(s, 'receivedOn', what),
     carrier: str(s, 'carrier', what),
     units: int(s, 'units', what),
+    createdBy: str(s, 'createdBy', what),
     createdAt: int(s, 'createdAt', what),
     voidedAt: optInt(s, 'voidedAt', what),
   };
@@ -525,4 +528,93 @@ export async function changeFileKind(organisation: string, purchase: string, fil
 
 export async function deleteFile(organisation: string, purchase: string, file: string, ifRevision: number): Promise<Answered<Purchase>> {
   return parsePurchase(await call('POST', `${one(organisation, purchase)}/files/${encodeURIComponent(file)}/delete`, { ifRevision }));
+}
+
+// ---------------------------------------------------------------------------
+// Slips. Nothing sent or answered here has a price, so both levels use one shape.
+// ---------------------------------------------------------------------------
+
+/** A line as a slip prints it: an item not on the order, or a line of a purchase a slip starts. */
+export interface SlipLine {
+  part: string;
+  model: string;
+  description: string;
+  note: string;
+  number: string;
+  condition: Condition;
+  /** The slip's own back-order count, when it prints one. */
+  backorder?: number;
+}
+
+export interface SlipDelivery {
+  number: string;
+  shippedOn: string;
+  receivedOn: string;
+  carrier: string;
+}
+
+export interface ReceiveBody extends SlipDelivery {
+  /** Made once for a slip, and sent again with every try (decision 8.1). */
+  receiveId: string;
+  ifVersion: number;
+  units: ({ line: string; serial: string } | { newLine: number; serial: string })[];
+  newLines: SlipLine[];
+  backorders: { line: string; count: number }[];
+  /** The slips the person was shown when asked "Is it one of these?". */
+  shown: string[];
+  /** Edit only: record it although the number is already there. */
+  reason?: string;
+}
+
+export interface StartBody extends SlipDelivery {
+  receiveId: string;
+  supplierName: string;
+  lines: SlipLine[];
+  units: { line: number; serial: string }[];
+  shown: string[];
+  reason?: string;
+}
+
+export interface Received {
+  purchase: Purchase;
+  slip: string;
+}
+
+export function parseReceived(bytes: Uint8Array): Answered<Received> {
+  const r = jsonObject(bytes, 'received slip');
+  const levels = levelsOf(r, 'received slip');
+  const got = asRec(r.received, 'received slip');
+  return { levels, body: { purchase: purchaseOf(levels, got.purchase), slip: str(got, 'slip', 'received slip') } };
+}
+
+export async function recordSlip(organisation: string, purchase: string, sent: ReceiveBody): Promise<Answered<Received>> {
+  return parseReceived(await call('POST', `${one(organisation, purchase)}/slips`, sent));
+}
+
+export async function startFromSlip(organisation: string, sent: StartBody): Promise<Answered<Received>> {
+  return parseReceived(await call('POST', `${org(organisation)}/purchase-slips`, sent));
+}
+
+export interface SlipUnit {
+  id: string;
+  line: string;
+  serial: string;
+}
+
+/** The items on one slip. */
+export async function fetchSlipUnits(organisation: string, purchase: string, slipId: string): Promise<SlipUnit[]> {
+  const r = jsonObject(await call('GET', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}`), 'slip');
+  return arrayOf(asRec(r.slip, 'slip'), 'units', 'slip').map((v) => {
+    const u = asRec(v, 'slip unit');
+    return { id: str(u, 'id', 'slip unit'), line: str(u, 'line', 'slip unit'), serial: str(u, 'serial', 'slip unit') };
+  });
+}
+
+/** `ifVersion` is the purchase's. All four words are sent: one left out is not one emptied. */
+export async function correctSlip(organisation: string, purchase: string, slipId: string, ifVersion: number, words: SlipDelivery, reason?: string): Promise<Answered<Purchase>> {
+  return parsePurchase(await call('POST', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}/number`, { ifVersion, ...words, reason }));
+}
+
+export async function voidSlip(organisation: string, purchase: string, slipId: string, ifVersion: number): Promise<Answered<Purchase>> {
+  return parsePurchase(await call('POST', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}/void`, { ifVersion }));
 }

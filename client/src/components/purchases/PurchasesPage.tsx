@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 
 import { fetchList, mayEdit, type PurchaseList as List } from '../../api/purchases';
 import { fetchTeams } from '../../api/teams';
+import { ACCOUNT_PLANE, getSessionOn } from '../../state/sessionState';
 import '../organisation/organisation.css';
 import '../work/work.css';
 import { initialPageLink, leavePageLink, showPageLink } from '../home/pageLink';
@@ -17,13 +18,12 @@ import { OnePurchase } from './OnePurchase';
 import { redact, refusalWords, Words } from './problems';
 import { PurchaseEditor } from './PurchaseEditor';
 import { PurchaseList } from './PurchaseList';
+import { ReceivePage } from './ReceivePage';
 import './purchases.css';
 
 export interface PurchasesPageProps {
   organisation: string;
   memory: PurchasesMemory;
-  /** Set by the part that records slips. */
-  onReceive?: (purchase: string) => void;
 }
 
 function viewFromLink(): View | null {
@@ -34,7 +34,7 @@ function viewFromLink(): View | null {
   return { kind: 'one', id: link.page };
 }
 
-export function PurchasesPage({ organisation, memory, onReceive }: PurchasesPageProps) {
+export function PurchasesPage({ organisation, memory }: PurchasesPageProps) {
   const [view, setView] = useState<View>(() => viewFromLink() ?? memory.view);
   const [list, setList] = useState<List | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +47,9 @@ export function PurchasesPage({ organisation, memory, onReceive }: PurchasesPage
   };
   useEffect(() => {
     memory.view = view;
-    if (view.kind !== 'new') showPageLink({ tab: 'purchases', page: view.kind === 'one' ? view.id : view.kind });
+    // A form has no address of its own: its typing is kept here, not in a link.
+    if (view.kind === 'one' || view.kind === 'list' || view.kind === 'access') showPageLink({ tab: 'purchases', page: view.kind === 'one' ? view.id : view.kind });
+    else leavePageLink('purchases');
   }, [view, memory]);
   useEffect(() => () => leavePageLink('purchases'), []);
 
@@ -77,12 +79,24 @@ export function PurchasesPage({ organisation, memory, onReceive }: PurchasesPage
   }, [organisation, onList]);
 
   const back = () => go({ kind: 'list' });
-  const open = (id: string) => go({ kind: 'one', id });
+  const open = (id: string, slip?: string) => go({ kind: 'one', id, slip });
+  const receive = (purchase: string | null) => go(purchase === null ? { kind: 'start' } : { kind: 'receive', id: purchase });
+  const me = getSessionOn(ACCOUNT_PLANE)?.accountId ?? '';
 
   return (
     <PasteGateBoundary redact={redact}>
       {view.kind === 'one' ? (
-        <OnePurchase key={view.id} organisation={organisation} id={view.id} memory={memory} onBack={back} onOpen={open} onReceive={onReceive} />
+        <OnePurchase key={`${view.id}:${view.slip ?? ''}`} organisation={organisation} id={view.id} slip={view.slip} me={me} memory={memory} onBack={back} onOpen={open} onReceive={receive} />
+      ) : view.kind === 'receive' || view.kind === 'start' ? (
+        <ReceivePage
+          key={view.kind === 'receive' ? view.id : 'start'}
+          organisation={organisation}
+          purchase={view.kind === 'receive' ? view.id : null}
+          memory={memory}
+          onBack={view.kind === 'receive' ? () => open(view.id) : back}
+          onRecorded={open}
+          onOpen={open}
+        />
       ) : view.kind === 'access' ? (
         <AccessPage organisation={organisation} onBack={back} />
       ) : view.kind === 'new' ? (
@@ -116,6 +130,7 @@ export function PurchasesPage({ organisation, memory, onReceive }: PurchasesPage
             }}
             onOpen={open}
             onNew={() => go({ kind: 'new' })}
+            onStart={() => receive(null)}
             onAccess={() => go({ kind: 'access' })}
           />
         </>

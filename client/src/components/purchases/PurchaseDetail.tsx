@@ -5,7 +5,8 @@ import type { ReactNode } from 'react';
 
 import { mayEdit, type FullPurchase, type PricedLine, type Purchase, type ReceiverLine, type Level } from '../../api/purchases';
 import { BackButton } from '../ui/NavButtons';
-import { dayWords, fromPurchase, isoDay, moneyWords, purchaseName, standing, standingWords, supplierWords, timesQuantity } from './model';
+import { dayWords, fromPurchase, moneyWords, purchaseName, standing, standingWords, supplierWords, timesQuantity } from './model';
+import { Slips, type SlipActs } from './Slips';
 
 export const RECEIVER_SENTENCE = 'You can receive on this purchase. Prices are shown to people with Purchases access.';
 
@@ -17,8 +18,10 @@ export interface PurchaseDetailProps {
   busy: boolean;
   onBack: () => void;
   onEdit: () => void;
-  /** Set by the part that records slips; absent, there is no button. */
+  /** Absent for someone who may not receive: there is no button. */
   onReceive?: () => void;
+  /** Absent, the slips are only listed. */
+  slipActs?: SlipActs;
   onLine: (line: string | 'new') => void;
   onTurn: (turn: 'close' | 'reopen' | 'void') => void;
   onEmptyContact: () => void;
@@ -29,7 +32,7 @@ export interface PurchaseDetailProps {
 
 export const purchaseTitle = (p: Purchase): string => `${purchaseName(p.poNumber)} · ${supplierWords(p)}`;
 
-export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onReceive, onLine, onTurn, onEmptyContact, notes, lineForm, files }: PurchaseDetailProps) {
+export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onReceive, slipActs, onLine, onTurn, onEmptyContact, notes, lineForm, files }: PurchaseDetailProps) {
   const edit = mayEdit(levels);
   const stand = fromPurchase(p);
   const s = standing(stand);
@@ -90,30 +93,7 @@ export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onRe
       {lineForm}
 
       <div className="home__label">Slips and files</div>
-      {p.slips.length > 0 && (
-        <ul className="org-rows" data-testid="purchase-slips">
-          {p.slips.map((slip) => (
-            <li key={slip.id} className="org-row">
-              <div className="org-row__main">
-                <div>
-                  <strong>{slip.number === '' ? 'Slip with no number' : `Slip ${slip.number}`}</strong>
-                  {slip.voidedAt !== null && <span className="org-tag">void</span>}
-                </div>
-                <div className="org-sub">
-                  {[
-                    `Received ${dayWords(slip.receivedOn !== '' ? slip.receivedOn : isoDay(slip.createdAt))}`,
-                    `${slip.units} ${slip.units === 1 ? 'item' : 'items'}`,
-                    slip.shippedOn !== '' ? `shipped ${dayWords(slip.shippedOn)}` : '',
-                    slip.carrier,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Slips purchase={p} levels={levels} acts={slipActs} />
       {files}
 
       {edit && !voided && (

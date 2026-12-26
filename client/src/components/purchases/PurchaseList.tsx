@@ -2,7 +2,7 @@
 // no Total column to leave empty.
 
 import type { PurchaseList as List } from '../../api/purchases';
-import { mayEdit } from '../../api/purchases';
+import { mayEdit, mayReceive } from '../../api/purchases';
 import { EmptyState } from '../ui/EmptyState';
 import { PageHeader } from '../ui/PageHeader';
 import { CHIPS, fromSummary, lastSlipWords, moneyWords, purchaseName, standing, standingWords, supplierWords, underChip, type Chip } from './model';
@@ -15,12 +15,15 @@ export interface PurchaseListProps {
   onChip: (chip: Chip) => void;
   onOpen: (purchase: string) => void;
   onNew: () => void;
+  /** Start a purchase from a slip: Receive or Edit. */
+  onStart: () => void;
   onAccess: () => void;
   now?: Date;
 }
 
-export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAccess, now }: PurchaseListProps) {
+export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onStart, onAccess, now }: PurchaseListProps) {
   const edit = mayEdit(list.levels);
+  const receive = mayReceive(list.levels);
   const rows: List['rows'][number][] = list.rows;
   const shown = rows.filter((r) => underChip(chip, fromSummary(r)));
   const words = CHIPS.find((c) => c.chip === chip)!.words;
@@ -29,11 +32,16 @@ export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAc
       <PageHeader
         title="Purchases"
         actions={
-          (edit || mayGrant) && (
+          (receive || mayGrant) && (
             <>
               {mayGrant && (
                 <button type="button" className="btn btn-quiet" onClick={onAccess}>
                   Who can see purchases
+                </button>
+              )}
+              {receive && (
+                <button type="button" className={edit ? 'btn' : 'btn btn-main'} onClick={onStart}>
+                  Start from a slip
                 </button>
               )}
               {edit && (
@@ -46,8 +54,12 @@ export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAc
         }
       />
       {rows.length === 0 ? (
-        <EmptyState title="No purchases yet." action={edit ? { label: 'New purchase', onClick: onNew } : undefined}>
-          {edit ? 'A purchase holds what was ordered from a supplier and what has arrived.' : 'Purchases appear here once someone with Edit adds one.'}
+        <EmptyState title="No purchases yet." action={edit ? { label: 'New purchase', onClick: onNew } : receive ? { label: 'Start from a slip', onClick: onStart } : undefined}>
+          {edit
+            ? 'A purchase holds what was ordered from a supplier and what has arrived.'
+            : receive
+              ? 'Purchases appear here once someone with Edit adds one, or when you start one from a packing slip.'
+              : 'Purchases appear here once someone with Edit adds one.'}
         </EmptyState>
       ) : (
         <>
