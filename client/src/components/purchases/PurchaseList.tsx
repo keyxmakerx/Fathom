@@ -76,6 +76,7 @@ export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAc
                 {shown.map((r) => {
                   const s = standing(fromSummary(r));
                   const total = 'total' in r ? (r as { total: { amount: string; currency: string } | null }).total : undefined;
+                  const last = lastSlipWords(r, now);
                   return (
                     <tr key={r.id} data-testid="purchase-row">
                       <td className="purchase__c-name">
@@ -86,8 +87,11 @@ export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAc
                       <td className="purchase__c-supplier">{supplierWords(r)}</td>
                       <td className="purchase__c-for">{r.useAt.join(', ')}</td>
                       <td className={`purchase__c-standing purchase__standing purchase__standing--${s}`}>{standingWords(s, r.owed)}</td>
-                      <td className="purchase__c-last">{lastSlipWords(r, now)}</td>
-                      {list.kind === 'full' && <td className="purchase__c-total purchase__num">{total ? moneyWords(total.amount, total.currency) : 'Not known'}</td>}
+                      {/* A bare date needs its word where there is no column heading (phone); "Due" has one. */}
+                      <td className="purchase__c-last" data-label={last === '' || last.startsWith('Due') ? undefined : 'Last slip'}>
+                        {last}
+                      </td>
+                      {list.kind === 'full' && <td className={total ? 'purchase__c-total purchase__num' : 'purchase__c-total purchase__num purchase__c-unknown'}>{total ? moneyWords(total.amount, total.currency) : 'Not known'}</td>}
                     </tr>
                   );
                 })}

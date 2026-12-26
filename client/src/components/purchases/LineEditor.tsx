@@ -87,7 +87,10 @@ export function LineEditor({ organisation, purchase, line, memory, onAnswered, o
   const [also, setAlso] = useState<string | null>(null);
   const [moved, setMoved] = useState(false);
   const box = useRef<HTMLFormElement>(null);
-  useEffect(() => box.current?.scrollIntoView({ block: 'nearest' }), []);
+  // Braces: scrollIntoView returns a Promise in newer browsers, and React would call it as the cleanup.
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
 
   function keep(next: Kept) {
     memory.drafts.set(key, next);

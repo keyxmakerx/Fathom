@@ -194,8 +194,15 @@
   .purchase__c-last {
     grid-column: 1;
   }
+  .purchase__c-last[data-label]::before {
+    content: attr(data-label) ' ';
+  }
   .purchase__c-total {
     grid-column: 2;
+  }
+  /* "Not known" means nothing without the Total heading over it. */
+  .purchase-table td.purchase__c-unknown {
+    display: none;
   }
 
   /* A line: the part across the top, then each number under its own word. */
@@ -219,6 +226,7 @@
   .purchase-table--access td[data-label]::before {
     content: attr(data-label);
     display: block;
+    font-family: var(--sans);
     color: var(--muted);
     font-size: var(--t-micro);
     letter-spacing: var(--track-label);
