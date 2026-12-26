@@ -22,12 +22,13 @@ use std::net::IpAddr;
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
-use crate::authority::Capability;
+use crate::authority::{self, Capability, RowFacts};
 use crate::chain::EntryType;
 use crate::chains;
 use crate::device_read::{Range, Settings};
 use crate::device_reading as reading;
-use crate::grants::Authority;
+use crate::grants::{self, Authority};
+use crate::keys::KeyRing;
 use crate::vault::{entry_metadata, VaultError};
 
 /// The most NetBird hosts an organisation keeps at once.
@@ -115,6 +116,9 @@ pub struct Host {
     pub login: String,
     pub added_by: String,
     pub added_at_ms: i64,
+    /// The row's version and the chain entry that filed its last change: both in its seal.
+    pub version: i32,
+    pub seq: i64,
 }
 
 impl Host {
@@ -185,6 +189,8 @@ impl Host {
             login,
             added_by: String::new(),
             added_at_ms: 0,
+            version: 0,
+            seq: 0,
         })
     }
 
@@ -269,12 +275,58 @@ impl Host {
 }
 
 const COLUMNS: &str = "id, name, host, address, trust, confirmed, learned, routes, login, \
-    added_by, (extract(epoch from added_at) * 1000)::bigint";
+    added_by, (extract(epoch from added_at) * 1000)::bigint, row_version, chain_seq, row_seal";
 
-fn host_from_row(r: &tokio_postgres::Row) -> Result<Host, VaultError> {
+/// What a host's seal covers: everything that decides where a token goes or what is trusted
+/// when it gets there, and whether the host is listed at all.
+fn state_of(h: &Host, removed: bool) -> Vec<u8> {
+    Json::Obj(BTreeMap::from([
+        (
+            "address".to_string(),
+            h.address.map_or(Json::Null, |a| s(&a.to_string())),
+        ),
+        (
+            "confirmed".to_string(),
+            Json::Arr(h.confirmed.iter().map(|k| s(k)).collect()),
+        ),
+        ("host".to_string(), s(&h.host)),
+        (
+            "learned".to_string(),
+            h.learned.clone().unwrap_or(Json::Null),
+        ),
+        ("login".to_string(), s(&h.login)),
+        ("name".to_string(), s(&h.name)),
+        ("removed".to_string(), Json::Bool(removed)),
+        ("routes".to_string(), Json::Bool(h.routes)),
+        ("trust".to_string(), s(h.trust.as_str())),
+    ]))
+    .to_canonical_bytes()
+}
+
+fn seal_of(ring: &KeyRing, organisation: &str, h: &Host, removed: bool) -> [u8; 32] {
+    authority::row_seal(
+        &grants::row_key_for(ring, organisation),
+        &RowFacts {
+            table: "netbird_hosts",
+            row_id: &format!("{organisation}/{}", h.id),
+            chain_seq: h.seq,
+            row_version: h.version,
+            row_state: &state_of(h, removed),
+        },
+    )
+}
+
+/// The row as stored, and read only if its seal verifies: a host changed in the database (its
+/// address, its keys, its login, or listed again after removal) fails closed, and nothing is
+/// sent to it.
+fn host_from_row(
+    r: &tokio_postgres::Row,
+    ring: &KeyRing,
+    organisation: &str,
+) -> Result<Host, VaultError> {
     let confirmed: String = r.get(5);
     let learned: Option<String> = r.get(6);
-    Ok(Host {
+    let h = Host {
         id: r.get(0),
         name: r.get(1),
         host: r.get(2),
@@ -299,11 +351,24 @@ fn host_from_row(r: &tokio_postgres::Row) -> Result<Host, VaultError> {
         login: r.get(8),
         added_by: r.get(9),
         added_at_ms: r.get(10),
-    })
+        version: r.get(11),
+        seq: r.get(12),
+    };
+    let stored: Vec<u8> = r.get(13);
+    if stored != seal_of(ring, organisation, &h, false) {
+        return Err(VaultError::Corrupt(
+            "a NetBird host's seal does not verify: it was changed outside Fathom, so nothing is sent to it",
+        ));
+    }
+    Ok(h)
 }
 
 /// The organisation's hosts, oldest first.
-pub async fn hosts(tx: &Transaction<'_>, organisation: &str) -> Result<Vec<Host>, VaultError> {
+pub async fn hosts(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+) -> Result<Vec<Host>, VaultError> {
     let rows = tx
         .query(
             &format!(
@@ -313,11 +378,14 @@ pub async fn hosts(tx: &Transaction<'_>, organisation: &str) -> Result<Vec<Host>
             &[&organisation],
         )
         .await?;
-    rows.iter().map(host_from_row).collect()
+    rows.iter()
+        .map(|r| host_from_row(r, ring, organisation))
+        .collect()
 }
 
 async fn host(
     tx: &Transaction<'_>,
+    ring: &KeyRing,
     organisation: &str,
     id: &str,
 ) -> Result<Option<Host>, VaultError> {
@@ -329,12 +397,17 @@ async fn host(
         &[&organisation, &id],
     )
     .await?
-    .map(|r| host_from_row(&r))
+    .map(|r| host_from_row(&r, ring, organisation))
     .transpose()
 }
 
-async fn found(tx: &Transaction<'_>, organisation: &str, id: &str) -> Result<Host, VaultError> {
-    host(tx, organisation, id)
+async fn found(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    id: &str,
+) -> Result<Host, VaultError> {
+    host(tx, ring, organisation, id)
         .await?
         .ok_or(VaultError::NotAllowed("there is no such NetBird host"))
 }
@@ -348,27 +421,83 @@ pub async fn steward(tx: &Transaction<'_>, auth: &Authority<'_>) -> Result<(), V
     }
 }
 
+/// What a host's chain entry records: where a token would go and what is trusted there, so a
+/// change to any of it is on the history.
+fn detail(h: &Host) -> Vec<(&'static str, Json)> {
+    vec![
+        ("host", s(&h.host)),
+        (
+            "address",
+            s(&h.address.map(|a| a.to_string()).unwrap_or_default()),
+        ),
+        ("trust", s(h.trust.as_str())),
+        ("login", s(&h.login)),
+        ("keys", s(&h.confirmed.join(","))),
+    ]
+}
+
+/// Files one change on the organisation's history. Answers the entry's sequence, which the host's
+/// seal then carries.
 async fn file(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     host: &str,
     action: &str,
-) -> Result<(), VaultError> {
-    chains::append_org(
+    more: &[(&'static str, Json)],
+) -> Result<i64, VaultError> {
+    let actor = auth.ctx.actor().to_string();
+    let mut fields: Vec<(&str, Json)> = vec![
+        ("action", s(action)),
+        ("actor", s(&actor)),
+        ("source", s(host)),
+        ("system", s("netbird")),
+    ];
+    for (k, v) in more {
+        fields.push((k, v.clone()));
+    }
+    let appended = chains::append_org(
         tx,
         auth.ring,
         auth.ctx,
         auth.tenant_key,
         EntryType::DeviceReadSourceSet,
-        &entry_metadata(
-            EntryType::DeviceReadSourceSet,
-            &[
-                ("action", s(action)),
-                ("actor", s(&auth.ctx.actor().to_string())),
-                ("source", s(host)),
-                ("system", s("netbird")),
-            ],
-        ),
+        &entry_metadata(EntryType::DeviceReadSourceSet, &fields),
+    )
+    .await?;
+    Ok(appended.seq)
+}
+
+/// Writes a host's changeable columns with a fresh seal. `removed_by` marks it removed.
+async fn resave(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    h: &Host,
+    removed_by: Option<&str>,
+) -> Result<(), VaultError> {
+    let learned = h
+        .learned
+        .as_ref()
+        .map(|l| String::from_utf8(l.to_canonical_bytes()))
+        .transpose()
+        .map_err(|_| VaultError::Corrupt("what a host showed"))?;
+    let seal = seal_of(ring, organisation, h, removed_by.is_some());
+    tx.execute(
+        "UPDATE netbird_hosts SET confirmed = $3, learned = $4, routes = $5, chain_seq = $6, \
+                row_version = $7, row_seal = $8, removed_by = $9, \
+                removed_at = CASE WHEN $9::text IS NULL THEN NULL ELSE now() END \
+          WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
+        &[
+            &organisation,
+            &h.id,
+            &h.confirmed.join("\n"),
+            &learned,
+            &h.routes,
+            &h.seq,
+            &h.version,
+            &seal.to_vec(),
+            &removed_by,
+        ],
     )
     .await?;
     Ok(())
@@ -412,8 +541,10 @@ pub async fn set_public_hosts(
         } else {
             "public_hosts_off"
         },
+        &[],
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 /// A Steward lists a host. Answers it with its new id.
@@ -437,16 +568,20 @@ pub async fn add_host(
             }
         }
     }
-    if hosts(tx, &organisation).await?.len() >= MAX_HOSTS {
+    if hosts(tx, auth.ring, &organisation).await?.len() >= MAX_HOSTS {
         return Err(VaultError::NotAllowed(
             "an organisation keeps at most 8 NetBird hosts",
         ));
     }
     new.id = crate::ids::new_ulid().to_string();
     new.added_by = auth.ctx.actor().to_string();
+    new.version = 1;
+    new.seq = file(tx, auth, &new.id, "added", &detail(&new)).await?;
+    let seal = seal_of(auth.ring, &organisation, &new, false);
     tx.execute(
-        "INSERT INTO netbird_hosts (organisation_id, id, name, host, address, trust, routes, login, added_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO netbird_hosts (organisation_id, id, name, host, address, trust, routes, login, added_by, \
+                                    row_version, chain_seq, row_seal) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         &[
             &organisation,
             &new.id,
@@ -457,10 +592,12 @@ pub async fn add_host(
             &new.routes,
             &new.login,
             &new.added_by,
+            &new.version,
+            &new.seq,
+            &seal.to_vec(),
         ],
     )
     .await?;
-    file(tx, auth, &new.id, "added").await?;
     Ok(new)
 }
 
@@ -472,14 +609,17 @@ pub async fn remove_host(
 ) -> Result<(), VaultError> {
     steward(tx, auth).await?;
     let organisation = auth.ctx.tenant().to_string();
-    found(tx, &organisation, id).await?;
-    tx.execute(
-        "UPDATE netbird_hosts SET removed_by = $3, removed_at = now() \
-          WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
-        &[&organisation, &id, &auth.ctx.actor().to_string()],
+    let mut h = found(tx, auth.ring, &organisation, id).await?;
+    h.seq = file(tx, auth, id, "removed", &detail(&h)).await?;
+    h.version += 1;
+    resave(
+        tx,
+        auth.ring,
+        &organisation,
+        &h,
+        Some(&auth.ctx.actor().to_string()),
     )
-    .await?;
-    file(tx, auth, id, "removed").await
+    .await
 }
 
 /// A Steward ticks or clears the optional routes read for a host.
@@ -491,13 +631,18 @@ pub async fn set_routes(
 ) -> Result<(), VaultError> {
     steward(tx, auth).await?;
     let organisation = auth.ctx.tenant().to_string();
-    found(tx, &organisation, id).await?;
-    tx.execute(
-        "UPDATE netbird_hosts SET routes = $3 WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
-        &[&organisation, &id, &on],
+    let mut h = found(tx, auth.ring, &organisation, id).await?;
+    h.routes = on;
+    h.seq = file(
+        tx,
+        auth,
+        id,
+        if on { "routes_on" } else { "routes_off" },
+        &detail(&h),
     )
     .await?;
-    file(tx, auth, id, if on { "routes_on" } else { "routes_off" }).await
+    h.version += 1;
+    resave(tx, auth.ring, &organisation, &h, None).await
 }
 
 /// A Steward confirms keys by typing the last 16 hex characters of each. Each must be a key the
@@ -511,7 +656,7 @@ pub async fn confirm(
 ) -> Result<Host, VaultError> {
     steward(tx, auth).await?;
     let organisation = auth.ctx.tenant().to_string();
-    let mut h = found(tx, &organisation, id).await?;
+    let mut h = found(tx, auth.ring, &organisation, id).await?;
     let limit = match h.trust {
         Trust::Exact => 1,
         Trust::PublicCa => MAX_KEYS,
@@ -543,13 +688,10 @@ pub async fn confirm(
             Trust::PublicCa => "a host holds at most four issuing keys",
         }));
     }
-    tx.execute(
-        "UPDATE netbird_hosts SET confirmed = $3 WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
-        &[&organisation, &id, &chosen.join("\n")],
-    )
-    .await?;
-    file(tx, auth, id, "keys_confirmed").await?;
     h.confirmed = chosen;
+    h.seq = file(tx, auth, id, "keys_confirmed", &detail(&h)).await?;
+    h.version += 1;
+    resave(tx, auth.ring, &organisation, &h, None).await?;
     Ok(h)
 }
 
@@ -592,22 +734,38 @@ pub fn learned_from(answer: &Json) -> Option<Json> {
     ])))
 }
 
+/// What is kept after a new answer: a stop that shows a certificate but no issuing key keeps the
+/// issuers shown before.
+pub fn merged_learned(old: Option<&Json>, new: &Json) -> Json {
+    let mut next = new.clone();
+    if let (Json::Obj(n), Some(Json::Obj(old))) = (&mut next, old) {
+        let none = matches!(n.get("issuers"), Some(Json::Arr(a)) if a.is_empty());
+        if none {
+            if let Some(kept) = old.get("issuers") {
+                n.insert("issuers".to_string(), kept.clone());
+            }
+        }
+    }
+    next
+}
+
 /// Keeps what a first contact showed, so a Steward can confirm it. A reader's answer that shows
-/// nothing leaves what was kept as it was.
+/// nothing leaves what was kept as it was, and a stop that shows a certificate but no issuing key
+/// (a failed handshake) keeps the issuers already shown rather than wiping them.
 pub async fn record_learned(
     tx: &Transaction<'_>,
+    ring: &KeyRing,
     organisation: &str,
     id: &str,
     learned: &Json,
 ) -> Result<(), VaultError> {
-    let text = String::from_utf8(learned.to_canonical_bytes())
-        .map_err(|_| VaultError::Corrupt("what a host showed"))?;
-    tx.execute(
-        "UPDATE netbird_hosts SET learned = $3 WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
-        &[&organisation, &id, &text],
-    )
-    .await?;
-    Ok(())
+    let Some(mut h) = host(tx, ring, organisation, id).await? else {
+        return Ok(());
+    };
+    let next = merged_learned(h.learned.as_ref(), learned);
+    h.learned = Some(next);
+    h.version += 1;
+    resave(tx, ring, organisation, &h, None).await
 }
 
 fn range_of(h: &Host, settings: &Settings) -> Result<Option<Range>, VaultError> {
@@ -640,7 +798,7 @@ async fn ready(
             "reading is off for this organisation; a Steward turns it on under Device reading",
         ));
     }
-    let h = found(tx, &organisation, id).await?;
+    let h = found(tx, auth.ring, &organisation, id).await?;
     if h.address.is_none() && !public_hosts_on(tx, &organisation).await? {
         return Err(VaultError::NotAllowed(
             "named public hosts are off for this organisation",
@@ -680,6 +838,9 @@ pub async fn prepare_read(
             "confirm the certificate or the issuing keys first: Fathom sends no token until a Steward has",
         ));
     }
+    // Being a Steward with Draw is not enough to send a login somewhere: the person must hold the
+    // login themselves, as anyone who hands Fathom a login must.
+    crate::vault_fathom::require_holds(tx, auth, &h.login).await?;
     let token = crate::vault_fathom::use_token_for_source(
         tx,
         auth,
@@ -731,6 +892,109 @@ pub fn pass(v: &mut Json) -> usize {
     reading::gate(v) + reading::refuse_hidden(v) + uuid(v)
 }
 
+/// What the browser is told about a failed contact. The reader's wording is kept for the stops a
+/// Steward needs to act on, but the variable parts are checked on their own and the sentence is
+/// built here: a key's fingerprint must be a fingerprint, a name goes through the same pass as
+/// any text. A whole sentence is no longer held back because a fingerprint in it looks like a
+/// secret. Any other failure's words go through the pass as before.
+pub fn failure_words(answer: &Json) -> Json {
+    let Json::Obj(a) = answer else {
+        return Json::Null;
+    };
+    let Some(Json::Obj(f)) = a.get("failure") else {
+        return Json::Null;
+    };
+    let code = match f.get("code") {
+        Some(Json::Str(c))
+            if c.len() <= 40 && c.chars().all(|c| c.is_ascii_lowercase() || c == '_') =>
+        {
+            c.clone()
+        }
+        _ => "failed".to_string(),
+    };
+    let certificate = match f.get("certificate") {
+        Some(Json::Str(c)) if fingerprint_ok(c) => Some(c.clone()),
+        _ => None,
+    };
+    let message = match code.as_str() {
+        "issuer_not_confirmed" => {
+            let shown = learned_from(answer);
+            let list = match &shown {
+                Some(Json::Obj(l)) => match l.get("issuers") {
+                    Some(Json::Arr(is)) => is
+                        .iter()
+                        .filter_map(|i| match i {
+                            Json::Obj(i) => match (i.get("name"), i.get("key")) {
+                                (Some(Json::Str(n)), Some(Json::Str(k))) => {
+                                    Some(format!("{n} ({k})"))
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let who = if list.is_empty() {
+                "a key that is not shown here; run Look again".to_string()
+            } else {
+                list
+            };
+            format!("the certificate was signed by a key nobody confirmed: {who}; a Steward must add it to the host's keys")
+        }
+        "certificate_changed" => match &certificate {
+            Some(c) => format!("the host's certificate is now {c}; someone must confirm it again"),
+            None => "the host's certificate changed; someone must confirm it again".to_string(),
+        },
+        "login_refused" => {
+            "NetBird refused the token; check it in the vault, and that it has not expired"
+                .to_string()
+        }
+        "not_allowed" => {
+            let what = match f.get("message") {
+                Some(Json::Str(m)) => m
+                    .strip_prefix("the token may not read ")
+                    .and_then(|r| r.split(';').next())
+                    .filter(|w| {
+                        !w.is_empty()
+                            && w.len() <= 40
+                            && w.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || " /_-".contains(c))
+                    })
+                    .map(str::to_string),
+                _ => None,
+            };
+            format!(
+                "the token may not read {}; use the token of a service user with the Auditor role",
+                what.as_deref().unwrap_or("part of NetBird")
+            )
+        }
+        _ => {
+            let mut m = f.get("message").cloned().unwrap_or(Json::Null);
+            pass(&mut m);
+            match m {
+                Json::Str(m) => m,
+                _ => String::new(),
+            }
+        }
+    };
+    let mut m = message;
+    if m.chars().any(crate::field_defs::is_unsafe_char) {
+        m = reading::HIDDEN.to_string();
+    }
+    let mut out = BTreeMap::from([
+        ("code".to_string(), s(&code)),
+        ("message".to_string(), s(&m)),
+    ]);
+    if let Some(c) = certificate {
+        out.insert("certificate".to_string(), s(&c));
+    }
+    Json::Obj(out)
+}
+
 /// What the browser is answered after a read: the reader's outcome and reading, with the server's
 /// own pass counted in `withheld`.
 pub fn read_answer(answer: &Json) -> Json {
@@ -760,8 +1024,9 @@ pub fn read_answer(answer: &Json) -> Json {
         withheld += pass(&mut r);
         out.insert("reading".to_string(), r);
     }
-    // The reader's words about a failure are its own, and still go through the same pass.
-    for k in ["failure", "failed", "notModelled"] {
+    // A failure is worded by `failure_words`; the others still go through the same pass.
+    out.insert("failure".to_string(), failure_words(answer));
+    for k in ["failed", "notModelled"] {
         if let Some(v) = out.get_mut(k) {
             withheld += pass(v);
         }
@@ -940,5 +1205,107 @@ mod tests {
         assert!(text.contains("core-sw-01"));
         let Json::Obj(o) = out else { panic!() };
         assert_eq!(o.get("withheld"), Some(&Json::Int(2)));
+    }
+
+    #[test]
+    fn a_stop_keeps_its_useful_words_and_only_the_variable_parts_are_checked() {
+        let answer = obj(vec![
+            ("outcome", Json::Str("failed".into())),
+            (
+                "issuers",
+                Json::Arr(vec![obj(vec![
+                    ("key", Json::Str(FP.into())),
+                    ("name", Json::Str("Let's Encrypt R10".into())),
+                ])]),
+            ),
+            (
+                "failure",
+                obj(vec![
+                    ("code", Json::Str("issuer_not_confirmed".into())),
+                    ("certificate", Json::Str(FP.into())),
+                    ("message", Json::Str("whatever the reader said".into())),
+                ]),
+            ),
+        ]);
+        let Json::Obj(f) = failure_words(&answer) else {
+            panic!()
+        };
+        let Some(Json::Str(m)) = f.get("message") else {
+            panic!()
+        };
+        assert!(
+            m.contains("signed by a key nobody confirmed")
+                && m.contains(FP)
+                && m.contains("Let's Encrypt R10"),
+            "{m}"
+        );
+        // A name that reads as a secret is withheld on its own; the sentence stays.
+        let mut bad = answer.clone();
+        if let Json::Obj(b) = &mut bad {
+            b.insert(
+                "issuers".into(),
+                Json::Arr(vec![obj(vec![
+                    ("key", Json::Str(FP.into())),
+                    ("name", Json::Str("password=Hunter2Hunter2!".into())),
+                ])]),
+            );
+        }
+        let Json::Obj(f) = failure_words(&bad) else {
+            panic!()
+        };
+        let Some(Json::Str(m)) = f.get("message") else {
+            panic!()
+        };
+        assert!(
+            m.contains("signed by a key nobody confirmed") && !m.contains("Hunter2"),
+            "{m}"
+        );
+        let denied = obj(vec![(
+            "failure",
+            obj(vec![
+                ("code", Json::Str("not_allowed".into())),
+                ("message", Json::Str("the token may not read groups; use the token of a service user with the Auditor role".into())),
+            ]),
+        )]);
+        let Json::Obj(f) = failure_words(&denied) else {
+            panic!()
+        };
+        let Some(Json::Str(m)) = f.get("message") else {
+            panic!()
+        };
+        assert_eq!(
+            m,
+            "the token may not read groups; use the token of a service user with the Auditor role"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_issuers_it_showed_before() {
+        let old = obj(vec![
+            ("certificate", Json::Str(FP.into())),
+            (
+                "issuers",
+                Json::Arr(vec![obj(vec![
+                    ("key", Json::Str(FP.into())),
+                    ("name", Json::Str("A".into())),
+                ])]),
+            ),
+        ]);
+        let new = obj(vec![
+            ("certificate", Json::Str(FP.into())),
+            ("issuers", Json::Arr(vec![])),
+        ]);
+        assert_eq!(merged_learned(Some(&old), &new), old);
+        let fresh = obj(vec![
+            ("certificate", Json::Str(FP.into())),
+            (
+                "issuers",
+                Json::Arr(vec![obj(vec![
+                    ("key", Json::Str(FP.into())),
+                    ("name", Json::Str("B".into())),
+                ])]),
+            ),
+        ]);
+        assert_eq!(merged_learned(Some(&old), &fresh), fresh);
     }
 }

@@ -10,6 +10,10 @@
 --   last 16 hex of a key they were shown. The token stays in the vault: `login` is its id. Like
 --   `device_read_sources` this is the organisation's own setting and sits in the clear: names,
 --   addresses and public-key fingerprints, nothing secret. A removed host keeps its row.
+--   **Sealed.** Each row carries a MAC (`row_seal`, the organisation's row key, over the row's
+--   id, name, host, address, trust, keys, what it showed, routes, login and whether it is removed,
+--   with its version and the chain entry that filed its last change), checked at every read: a
+--   row edited in the database fails closed and nothing is sent to it.
 --
 -- B. THE SETTING. Whether named public hosts may be added at all; off until a Steward turns it
 --   on, so Fathom contacts no public name by default.
@@ -29,6 +33,9 @@ CREATE TABLE IF NOT EXISTS netbird_hosts (
     login            text        NOT NULL CHECK (char_length(login) = 26),
     added_by         text        NOT NULL REFERENCES accounts(id),
     added_at         timestamptz NOT NULL DEFAULT now(),
+    row_version      integer     NOT NULL DEFAULT 1,
+    chain_seq        bigint      NOT NULL DEFAULT 0,
+    row_seal         bytea       NOT NULL,
     removed_by       text        NULL REFERENCES accounts(id),
     removed_at       timestamptz NULL,
     PRIMARY KEY (organisation_id, id)
@@ -37,7 +44,7 @@ CREATE TABLE IF NOT EXISTS netbird_hosts (
 ALTER TABLE netbird_hosts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE netbird_hosts FORCE ROW LEVEL SECURITY;
 REVOKE DELETE, TRUNCATE, UPDATE ON netbird_hosts FROM fathom_app;
-GRANT UPDATE (confirmed, learned, routes, removed_by, removed_at) ON netbird_hosts TO fathom_app;
+GRANT UPDATE (confirmed, learned, routes, row_version, chain_seq, row_seal, removed_by, removed_at) ON netbird_hosts TO fathom_app;
 
 CREATE POLICY netbird_hosts_tenant ON netbird_hosts
     USING (organisation_id = current_setting('app.tenant_id', true))

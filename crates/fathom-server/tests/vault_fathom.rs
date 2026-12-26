@@ -2585,6 +2585,49 @@ async fn a_proxmox_certificate_is_confirmed_on_its_own_and_only_a_read_only_api_
     );
 }
 
+/// A NetBird host is sent a login only by someone who holds it (director's check on step two): a
+/// member with Draw who does not hold the login cannot send it to a host they listed.
+#[tokio::test]
+async fn a_login_goes_to_a_netbird_host_only_for_someone_who_holds_it() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let alice = a_member(&pool, &ring, &estate, "alice", Some(Capability::Draw)).await;
+    let bob = a_member(&pool, &ring, &estate, "bob", Some(Capability::Draw)).await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    let _b = enrol_vault(&pool, &ring, org, &bob).await;
+    let design = a_design(&pool, &estate).await;
+    let meta = Meta::clean(
+        "nb-auditor",
+        "api",
+        vec![(design.to_string(), "source:netbird-X".to_string())],
+    )
+    .unwrap()
+    .with_read_only(true);
+    let token = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &alice,
+        meta,
+        &[(&a, alice.account.to_string())],
+    )
+    .await;
+    for (who, ok) in [(&alice, true), (&bob, false)] {
+        let credential = token.id.clone();
+        let r = with_auth(&pool, &ring, org, who.account, move |tx, auth| {
+            Box::pin(async move { vault_fathom::require_holds(tx, auth, &credential).await })
+        })
+        .await;
+        match (ok, &r) {
+            (true, Ok(())) => {}
+            (false, Err(VaultError::NotAllowed(m))) => assert!(m.contains("hold yourself"), "{m}"),
+            _ => panic!("{ok}: {r:?}"),
+        }
+    }
+}
+
 /// The token reaches the reader as `{token, secret}` with the confirmed certificate in the job,
 /// and a Proxmox reading is kept through the gate like any other (CLAUDE.md rule 4).
 /// The server's own check, whatever the reader did (attack round two on ADR-0103): a text from a

@@ -334,7 +334,8 @@ function plan(doc: Document, overlayId: string, rd: NetBirdReading, incomplete: 
       continue;
     }
     const m = members.find((x) => x.deviceId === dev);
-    const patch = { address: p.ip, peerId: p.id };
+    // A peer with no address leaves the member's stored address alone.
+    const patch = p.ip === null ? { peerId: p.id } : { address: p.ip, peerId: p.id };
     if (!m) {
       add({ key, kind: 'peer', state: 'new', thing, sub, says, design: `${hostOf(dev)} is drawn but not on this VPN`, writes: true, ticked: true, needs: [] }, (d, o) => setMember(d, overlayId, dev, patch, o));
     } else if (m.peerId !== p.id || (p.ip !== null && m.address !== p.ip)) {
@@ -488,13 +489,23 @@ function plan(doc: Document, overlayId: string, rd: NetBirdReading, incomplete: 
   // --- Policies (one row per rule the design can hold) ---------------------
   const designPolicyName = (p: RPolicy, i: number): string => clip(p.rules.length > 1 ? `${p.name} · ${i + 1}` : p.name);
   const seenPolicy = new Set<string>();
+  // Two rules that would be drawn under one name are never guessed between: neither is written.
+  const policyDupes = dupes(rd.policies.flatMap((p) => p.rules.map((_, i) => designPolicyName(p, i))));
+  let policyNo = 0;
   for (const p of rd.policies) {
+    policyNo += 1;
+    const pn = policyNo;
     p.rules.forEach((rule, i) => {
       const name = designPolicyName(p, i);
-      const key = `policy:${fold(name)}`;
+      const dupe = policyDupes.has(fold(name));
+      const key = dupe ? `policy:${fold(name)}#${pn}:${i}` : `policy:${fold(name)}`;
       seenPolicy.add(fold(name));
       const ports = portsOf(rule);
       const says = `${rule.protocol}${ports.length > 0 ? ` ${ports.join(', ')}` : ''} · ${rule.sources.join(', ') || 'no source'} → ${rule.destinations.join(', ') || 'no destination'}${rule.bidirectional ? ' · both ways' : ''}`;
+      if (dupe) {
+        add({ key, kind: 'policy', state: 'unmatched', thing: name, sub: '', says, design: 'Two NetBird policies share this name, so neither is written', writes: false, ticked: false, needs: [] });
+        return;
+      }
       const have = view.policies.filter((x) => fold(x.name) === fold(name));
       const off = !p.enabled || !rule.enabled;
       if (rule.destinationResource !== null) {

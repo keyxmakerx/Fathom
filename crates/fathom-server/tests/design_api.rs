@@ -14227,7 +14227,7 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
 
 /// A reader that answers ping and a NetBird first contact: one certificate and one issuing key.
 /// It refuses a request that carries a login when no key is confirmed.
-struct NetBirding;
+struct NetBirding(Arc<std::sync::atomic::AtomicUsize>);
 
 const NB_CERT: &str = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
 const NB_KEY: &str = "DF:86:89:2F:CA:1C:12:CD:50:BC:6A:0E:DA:B4:A2:95:2D:FC:39:01:51:9E:D0:6A:0B:38:C9:C0:3D:C7:ED:EE";
@@ -14246,6 +14246,7 @@ impl fathom_server::device_read::Transport for NetBirding {
             let body = match op.as_str() {
                 "ping" => "{\"ok\":true,\"protocol\":1}".to_string(),
                 "netbird_read" => {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(Json::Obj(job)) = m.get("job") else {
                         return Err("no job".to_string());
                     };
@@ -14290,7 +14291,7 @@ async fn netbird_hosts_are_a_stewards_a_public_name_needs_the_setting_and_only_a
             &pool,
             Arc::clone(&ring),
             Vec::new(),
-            Some(Arc::new(NetBirding)),
+            Some(Arc::new(NetBirding(Arc::default()))),
         )
         .await,
     )
@@ -14439,6 +14440,149 @@ async fn netbird_hosts_are_a_stewards_a_public_name_needs_the_setting_and_only_a
     assert_eq!(status, "200");
     let (_, body) = call(addr, steward, "GET", &base, b"").await;
     assert_eq!(body, b"{\"hosts\":[],\"publicHosts\":false}\n");
+}
+
+/// A host edited in the database, by someone who can write there but holds no key, no longer
+/// verifies: nothing is sent to it, whatever it was edited to (director's check on step two).
+#[tokio::test]
+async fn a_netbird_host_edited_in_the_database_fails_closed_and_nothing_is_sent() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(NetBirding(Arc::clone(&calls)))),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let base = format!("/organisations/{org}/netbird");
+    let hosts = format!("{base}/hosts");
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{base}/public-hosts"),
+        br#"{"on":true}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let login = fathom_server::ids::new_ulid().to_string();
+    let (status, body) = post(
+        addr,
+        steward,
+        &hosts,
+        format!(r#"{{"host":"api.netbird.io","login":"{login}","name":"NetBird Cloud"}}"#)
+            .as_bytes(),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let id = String::from_utf8_lossy(&body)
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("id")
+        .to_string();
+    let (status, _) = post(addr, steward, &format!("{hosts}/{id}/learn"), b"{}").await;
+    assert_eq!(status, "200");
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{hosts}/{id}/confirm"),
+        br#"{"keys":["0b38c9c03dc7edee"]}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    // It lists and looks, sealed as it was filed.
+    let (status, _) = call(addr, steward, "GET", &base, b"").await;
+    assert_eq!(status, "200");
+    let looked = calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(looked, 1);
+
+    let db = support::superuser_client_on_test_database().await;
+    let attacker_key = "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00";
+    let read = format!("/organisations/{org}/designs/{design}/netbird/hosts/{id}/read");
+    let edits: [(&str, &str); 4] = [
+        ("confirmed", attacker_key),
+        ("host", "evil.example.net"),
+        ("address", "10.20.0.66"),
+        ("login", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+    ];
+    for (column, value) in edits {
+        let old: String = db
+            .query_one(
+                &format!("SELECT coalesce({column}::text, '') FROM netbird_hosts WHERE id = $1"),
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        db.execute(
+            &format!("UPDATE netbird_hosts SET {column} = $2 WHERE id = $1"),
+            &[&id, &value],
+        )
+        .await
+        .unwrap();
+        for path in [read.clone(), format!("{hosts}/{id}/learn")] {
+            let (status, body) = post(addr, steward, &path, b"{}").await;
+            assert_ne!(
+                status,
+                "200",
+                "{column}: {path}: {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+        let (status, _) = call(addr, steward, "GET", &base, b"").await;
+        assert_ne!(status, "200", "{column} listed");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            looked,
+            "{column}: something was sent"
+        );
+        db.execute(
+            &format!("UPDATE netbird_hosts SET {column} = nullif($2, '') WHERE id = $1"),
+            &[&id, &old],
+        )
+        .await
+        .unwrap();
+    }
+    // Un-removing a removed host does not verify either.
+    let (status, _) = post(addr, steward, &format!("{hosts}/{id}/remove"), b"{}").await;
+    assert_eq!(status, "200");
+    db.execute(
+        "UPDATE netbird_hosts SET removed_at = NULL, removed_by = NULL WHERE id = $1",
+        &[&id],
+    )
+    .await
+    .unwrap();
+    let (status, _) = post(addr, steward, &read, b"{}").await;
+    assert_ne!(status, "200");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), looked);
+    // Host, address, trust, login and keys are on the history.
+    let seen: i64 = db
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE organisation_id = $1 AND entry_type = 'device_read_source_set'",
+            &[&org.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(seen >= 4, "{seen}");
 }
 
 // ---------------------------------------------------------------------------

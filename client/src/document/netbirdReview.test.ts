@@ -182,4 +182,34 @@ describe('a NetBird reading against the design', () => {
     expect(readNetBirdReading({ peers: [] })).toBeNull();
     expect(readNetBirdReading({ peers: [], groups: [], policies: [], networks: [], services: [] })).not.toBeNull();
   });
+
+  it('writes neither of two policies that would be drawn under one name', () => {
+    const { doc, vpn } = network();
+    const rule = (port: string) => ({ enabled: true, bidirectional: false, protocol: 'tcp', ports: [port], portRanges: [], sources: ['staff'], destinations: ['servers'], destinationResource: null });
+    const rd = reading({
+      policies: [
+        { name: 'access', enabled: true, rules: [rule('22')] },
+        { name: 'Access', enabled: true, rules: [rule('3389')] },
+      ],
+    });
+    const rows = reviewNetBird(doc, vpn, rd, []);
+    const mine = rows.filter((r) => r.kind === 'policy');
+    expect(mine).toHaveLength(2);
+    expect(mine.every((r) => r.state === 'unmatched' && !r.writes && !r.ticked)).toBe(true);
+    expect(new Set(mine.map((r) => r.key)).size).toBe(2);
+    const keys = rows.filter((r) => r.writes && r.ticked).map((r) => r.key);
+    const next = acceptNetBird(doc, vpn, rd, keys, [], at());
+    expect(readNetBird(next, vpn).policies.map((p) => p.name)).not.toContain('access');
+  });
+
+  it('leaves a member\'s address alone when NetBird lists the peer with none', () => {
+    const { doc, vpn } = network();
+    const rd = reading({ peers: [{ id: 'p1', name: 'sw1', hostname: 'sw1', ip: null, groups: [] }] });
+    const rows = reviewNetBird(doc, vpn, rd, []);
+    const row = rows.find((r) => r.key === 'peer:p1');
+    expect(row?.state).toBe('differ');
+    const next = acceptNetBird(doc, vpn, rd, ['peer:p1'], [], at());
+    const m = overlayById(next, vpn)?.members.find((x) => x.address === '100.64.0.2');
+    expect(m?.peerId).toBe('p1');
+  });
 });

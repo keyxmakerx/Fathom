@@ -96,7 +96,7 @@ async fn list_handler(
         let o = auth.ctx.tenant().to_string();
         (
             nb::public_hosts_on(&tx, &o).await?,
-            nb::hosts(&tx, &o).await?,
+            nb::hosts(&tx, auth.ring, &o).await?,
         )
     });
     Ok(json_response(Json::Obj(BTreeMap::from([
@@ -207,14 +207,7 @@ fn outcome_of(a: &Json) -> Option<&str> {
 }
 
 fn failure_of(a: &Json) -> Json {
-    match a {
-        Json::Obj(a) => {
-            let mut f = a.get("failure").cloned().unwrap_or(Json::Null);
-            nb::pass(&mut f);
-            f
-        }
-        _ => Json::Null,
-    }
+    nb::failure_words(a)
 }
 
 async fn learn_handler(
@@ -232,7 +225,7 @@ async fn learn_handler(
     let learned = nb::learned_from(&answer);
     if let Some(l) = &learned {
         in_org!(state, signed, organisation, |tx, auth| {
-            nb::record_learned(&tx, &auth.ctx.tenant().to_string(), &host, l).await?
+            nb::record_learned(&tx, auth.ring, &auth.ctx.tenant().to_string(), &host, l).await?
         });
     }
     let mut out = BTreeMap::from([(
@@ -272,7 +265,7 @@ async fn read_handler(
     // A stop that names a certificate is kept, so the Steward can see what changed.
     if let Some(l) = nb::learned_from(&answer) {
         in_org!(state, signed, organisation, |tx, auth| {
-            nb::record_learned(&tx, &auth.ctx.tenant().to_string(), &host, &l).await?
+            nb::record_learned(&tx, auth.ring, &auth.ctx.tenant().to_string(), &host, &l).await?
         });
     }
     Ok(json_response(Json::Obj(BTreeMap::from([

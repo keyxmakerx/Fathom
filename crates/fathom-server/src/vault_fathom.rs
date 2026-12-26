@@ -438,6 +438,33 @@ async fn require_holder(
     Ok(())
 }
 
+/// Refused unless the signed-in person holds the login themselves, at its current epoch.
+pub async fn require_holds(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    credential: &str,
+) -> Result<(), VaultError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let epoch: i32 = tx
+        .query_opt(
+            "SELECT epoch FROM vault.entries \
+              WHERE organisation_id = $1 AND id = $2 AND deleted_at IS NULL",
+            &[&tenant, &credential],
+        )
+        .await?
+        .ok_or(VaultError::NotFound)?
+        .get(0);
+    require_holder(
+        tx,
+        &tenant,
+        &auth.ctx.actor().to_string(),
+        credential,
+        epoch,
+        "choose a login you hold yourself: Fathom sends a login to a NetBird host only for someone who can open it",
+    )
+    .await
+}
+
 fn seal_copy(
     fk: &FathomKey,
     tenant: &str,
