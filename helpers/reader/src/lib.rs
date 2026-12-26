@@ -133,6 +133,12 @@ fn only(m: &Map<String, Value>, allowed: &[&str]) -> Result<(), Refused> {
 /// How long one device's read may take, inside the server's 60-second wait.
 pub const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(50);
 
+/// A NetBird read: four calls, two for each of up to 50 networks, services and optionally routes,
+/// with a 600 ms pause before each. About 110 calls, so about 66 s of pauses and the time to
+/// connect each; 150 s holds it, and a read that runs out of time returns what it has, marked
+/// incomplete (ADR-0114 §8).
+pub const NETBIRD_BUDGET: std::time::Duration = std::time::Duration::from_secs(150);
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -717,7 +723,7 @@ fn netbird_read(m: &Map<String, Value>) -> Result<Value, Refused> {
     };
     let routes = matches!(job.get("routes"), Some(Value::Bool(true)));
     let started = Instant::now();
-    let deadline = started + READ_BUDGET;
+    let deadline = started + NETBIRD_BUDGET;
     let base = |outcome: &str| json!({"host": host, "outcome": outcome});
     let elapsed = || json!(started.elapsed().as_millis() as u64);
     let failed = |f: proxmox::Failure| {

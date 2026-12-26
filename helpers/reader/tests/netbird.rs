@@ -316,6 +316,49 @@ fn a_renewal_under_any_confirmed_key_is_read_and_one_under_another_stops_before_
 }
 
 #[test]
+fn an_appended_certificate_with_a_confirmed_key_is_not_an_issuer() {
+    // The host sends the leaf and a certificate it appended: same subject as the leaf's issuer,
+    // a different key, and the Steward has "confirmed" that key (the director's round-2 probe).
+    let cases: [(&str, &[&str], &str); 3] = [
+        (
+            "decoy instead of the intermediate",
+            &["leaf-a", "decoy-a"],
+            "decoy-a",
+        ),
+        (
+            "decoy after the real intermediate",
+            &["leaf-a", "int-a", "decoy-a"],
+            "decoy-a",
+        ),
+        (
+            "decoy named as the root",
+            &["leaf-root", "decoy-root"],
+            "decoy-a",
+        ),
+    ];
+    for (what, chain, key) in cases {
+        let (addr, seen) = host(chain, json_answers(account));
+        let f = read_err(&site(addr, Kind::PublicCa, &[fp(&format!("{key}.key-fp"))]));
+        assert!(
+            f.code == "issuer_not_confirmed" || f.code == "certificate_untrusted",
+            "{what}: {} {}",
+            f.code,
+            f.message
+        );
+        assert_eq!(
+            sent_tokens(&seen),
+            0,
+            "{what}: a token reached the decoy's key"
+        );
+    }
+    // First contact does not show the decoy's key as an issuer either.
+    let (addr, _) = host(&["leaf-a", "int-a", "decoy-a"], json_answers(account));
+    let s = learn(&site(addr, Kind::PublicCa, &[]));
+    assert_eq!(s.issuers.len(), 1, "{:?}", s.issuers);
+    assert_eq!(s.issuers[0].key, fp("int-a.key-fp"));
+}
+
+#[test]
 fn a_set_holds_at_most_four_keys() {
     let five: Vec<String> = (0..5).map(|_| fp("int-a.key-fp")).collect();
     let (addr, _) = host(&["leaf-a", "int-a"], json_answers(account));
@@ -789,6 +832,18 @@ fn an_answer_that_is_not_public_stops_the_read_whatever_its_class() {
         "2001:db8::1",
         "::ffff:127.0.0.1",
         "::ffff:10.0.0.1",
+        // Wrapped and tunnelled forms (the director's round-2 probe).
+        "2002:7f00:1::",
+        "2002:a9fe:a9fe::1",
+        "2002:a00:1::",
+        "::7f00:1",
+        "::a9fe:a9fe",
+        "::a00:1",
+        "2001::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "fec0::1",
+        "3fff::1",
+        "64:ff9b::7f00:1",
     ] {
         let r = Rebinding {
             calls: Cell::new(0),
@@ -796,6 +851,22 @@ fn an_answer_that_is_not_public_stops_the_read_whatever_its_class() {
         };
         let f = netbird::resolve_public("api.netbird.io", &r).err().unwrap();
         assert_eq!(f.code, "address_refused", "{ip}");
+    }
+    // What is public stays public.
+    for ip in [
+        "2606:4700::1111",
+        "2a00:1450:4001:80b::200e",
+        "35.64.17.9",
+        "2001:4860:4860::8888",
+    ] {
+        let r = Rebinding {
+            calls: Cell::new(0),
+            answers: vec![ip.parse().unwrap()],
+        };
+        assert!(
+            netbird::resolve_public("api.netbird.io", &r).is_ok(),
+            "{ip}"
+        );
     }
     // Every address in the answer is checked, not only the one connected to.
     struct Two;
@@ -843,4 +914,221 @@ fn a_read_connects_only_to_the_address_it_was_given() {
     let _ = read_ok(&site(addr, Kind::PublicCa, &[fp("int-a.key-fp")]));
     assert!(!seen.lock().unwrap().is_empty());
     assert!(other_seen.lock().unwrap().is_empty());
+}
+
+fn keys_of(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                out.insert(k.clone());
+                keys_of(x, out);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| keys_of(x, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn each_endpoint_yields_only_the_fields_the_adr_lists_and_never_holds_a_secret() {
+    // ADR-0114 §8.2: the field set per endpoint. The answers carry every secret and every field
+    // the model has no use for; what the projection yields is exactly this, and nothing else.
+    use netbird::{GROUPS, NETWORKS, PEERS, POLICIES, RESOURCES, ROUTERS, ROUTES, SERVICES};
+    let allowed: [(&str, &netbird::Shape, &[&str]); 8] = [
+        (
+            "/api/peers",
+            &PEERS,
+            &["id", "name", "hostname", "ip", "groups"],
+        ),
+        (
+            "/api/groups",
+            &GROUPS,
+            &["id", "name", "peers", "resources"],
+        ),
+        (
+            "/api/policies",
+            &POLICIES,
+            &[
+                "name",
+                "enabled",
+                "rules",
+                "action",
+                "protocol",
+                "bidirectional",
+                "ports",
+                "port_ranges",
+                "start",
+                "end",
+                "sources",
+                "destinations",
+                "sourceResource",
+                "destinationResource",
+                "id",
+            ],
+        ),
+        ("/api/networks", &NETWORKS, &["id", "name"]),
+        (
+            "/api/networks/net1/resources",
+            &RESOURCES,
+            &["id", "name", "type", "address", "enabled", "groups"],
+        ),
+        (
+            "/api/networks/net1/routers",
+            &ROUTERS,
+            &[
+                "peer",
+                "peer_groups",
+                "metric",
+                "masquerade",
+                "enabled",
+                "id",
+            ],
+        ),
+        (
+            "/api/reverse-proxies/services",
+            &SERVICES,
+            &[
+                "domain",
+                "mode",
+                "enabled",
+                "private",
+                "auth",
+                "password_auth",
+                "pin_auth",
+                "bearer_auth",
+                "link_auth",
+                "header_auths",
+                "access_restrictions",
+                "allowed_cidrs",
+                "blocked_cidrs",
+                "allowed_countries",
+                "blocked_countries",
+                "crowdsec_mode",
+                "targets",
+                "target_id",
+                "target_type",
+                "host",
+                "port",
+                "access_action",
+            ],
+        ),
+        ("/api/routes", &ROUTES, &[]),
+    ];
+    let secrets = [
+        PASSWORD,
+        PIN,
+        HEADER_VALUE,
+        CUSTOM_HEADER,
+        SETUP_KEY,
+        PUBLIC_IP,
+        SERIAL,
+        CITY,
+        MAC,
+        USER,
+        EMAIL,
+        OS,
+        CIDR,
+        "X-API-Key",
+    ];
+    for (path, shape, keep) in allowed {
+        let body = serde_json::to_vec(&account(path).1).unwrap();
+        if body == b"null" {
+            continue;
+        }
+        let v = netbird::project(&body, shape).unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        keys_of(&v, &mut keys);
+        for k in &keys {
+            assert!(
+                keep.contains(&k.as_str()),
+                "{path} yields the unlisted field {k}"
+            );
+        }
+        let text = v.to_string();
+        for s in secrets {
+            assert!(!text.contains(s), "{path} held {s}");
+        }
+    }
+}
+
+#[test]
+fn the_gate_reads_the_whole_text_before_anything_is_cut() {
+    // A setup key that starts 92 characters in: 36 characters, of which the first 35 fall inside
+    // a 128-character cut. Cutting first let 35 of them through (round-2 finding 2).
+    let name = format!("{} {SETUP_KEY}", "a".repeat(91));
+    let long = "core switch ".repeat(20);
+    let (n2, l2) = (name.clone(), long.clone());
+    let answers = json_answers(move |p| {
+        let (s, mut v) = account(p);
+        if p == "/api/peers" {
+            v[0]["name"] = json!(n2);
+            v[1]["name"] = json!(l2);
+        }
+        (s, v)
+    });
+    let (addr, _) = host(&["leaf-a", "int-a"], answers);
+    let (reading, _, not_modelled, drops) =
+        read_ok(&site(addr, Kind::PublicCa, &[fp("int-a.key-fp")]));
+    let all = reading.to_string();
+    assert!(
+        !all.contains(&SETUP_KEY[..35]),
+        "a prefix of the key came back: {all}"
+    );
+    assert!(drops >= 1);
+    // A text that is only long is cut, and the reading says so.
+    let cut = reading["peers"][1]["name"].as_str().unwrap();
+    assert_eq!(cut.chars().count(), 128);
+    assert!(
+        not_modelled.contains_key("texts cut to 128 characters"),
+        "{not_modelled:?}"
+    );
+}
+
+#[test]
+fn an_id_shaped_like_a_credential_is_dropped_and_counted() {
+    let answers = json_answers(|p| {
+        let (s, mut v) = account(p);
+        if p == "/api/groups" {
+            v[0]["id"] = json!(SETUP_KEY);
+            v[1]["peers"] = json!([{"id": SETUP_KEY}, {"id": "ch8i4ug6lnn4g9hqv7m2"}]);
+        }
+        (s, v)
+    });
+    let (addr, _) = host(&["leaf-a", "int-a"], answers);
+    let (reading, _, _, drops) = read_ok(&site(addr, Kind::PublicCa, &[fp("int-a.key-fp")]));
+    assert!(!reading.to_string().contains(SETUP_KEY));
+    assert!(drops >= 2);
+    assert_eq!(
+        reading["groups"][1]["peers"],
+        json!(["ch8i4ug6lnn4g9hqv7m2"])
+    );
+}
+
+#[test]
+fn a_read_that_runs_short_of_time_returns_what_it_has_and_says_what_is_missing() {
+    let (addr, _) = host(&["leaf-a", "int-a"], json_answers(account));
+    let s = site(addr, Kind::PublicCa, &[fp("int-a.key-fp")]);
+    // 600 ms pauses and five seconds left: the four first calls fit, the networks' pairs do not.
+    let plan = Plan {
+        routes: false,
+        pace: Duration::from_millis(600),
+    };
+    match netbird::read(
+        &s,
+        Some(login()),
+        &plan,
+        Instant::now() + Duration::from_secs(5),
+    ) {
+        Ok(Outcome::Read {
+            reading,
+            incomplete,
+            ..
+        }) => {
+            assert!(incomplete.iter().any(|w| w == "networks"), "{incomplete:?}");
+            assert_eq!(reading["peers"].as_array().unwrap().len(), 2);
+            assert_eq!(reading["networks"].as_array().unwrap().len(), 0);
+        }
+        Ok(_) => panic!("learned"),
+        Err(f) => panic!("{}: {}", f.code, f.message),
+    }
 }

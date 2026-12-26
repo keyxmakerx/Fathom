@@ -42,8 +42,13 @@ read (a 51st is counted and said); the reader waits 600 ms between calls, so a f
 
 ## 3. What is copied
 
-Per endpoint, from a struct that holds only these fields (unknown fields are dropped unread; serde `deny_unknown_fields` is **not**
-used, so a new NetBird field fails closed by being ignored):
+Per endpoint, through a parser that holds only these fields. The answer is parsed **through** the list (`netbird::Shape`, one
+constant per endpoint): a key that is not on it is skipped by the parser and never becomes a value, so a password, PIN, header
+value or setup key sharing an object with a kept field is never held in memory (director's round-2 check, 2026-12-26). A new
+NetBird field fails closed by being ignored. `targets[].host` of a service is kept on purpose: it is the upstream the service
+forwards to, the one text NetBird lets an operator type there, and the design needs it to draw where the service ends; it
+passes the gate like every text. Every text is read **whole** by the gate and cut to 128 characters afterwards; a text that is
+cut, a list past its bound and an id outside its shape are each counted in the reading. Ids pass the gate too.
 
 | Endpoint | Copied | Becomes |
 |---|---|---|
@@ -73,7 +78,7 @@ ADR-0103's exact pin fails on NetBird Cloud and on any ACME host: the certificat
 stop every read each time. Three modes per host, chosen by a Steward:
 
 - **Exact** (as ADR-0103): a self-hosted NetBird with a long-lived or private certificate. Type the last 16 hex of its SHA-256.
-- **Public CA (Cloud and ACME):** the chain must verify to a root in a list **shipped in Fathom** (Mozilla's, never the host's own store), the leaf must name the entered host exactly, dates must be valid. A Steward confirms **a set of up to four issuing keys**, the last 16 hex of each key's SHA-256. The first read shows every issuing key it saw and the issuer's name. A chain whose issuing key is **not in the set** stops every read, and the stop names the issuer and the key so it can be added. A renewal under any confirmed key passes.
+- **Public CA (Cloud and ACME):** the chain must verify to a root in a list **shipped in Fathom** (Mozilla's, never the host's own store), the leaf must name the entered host exactly, dates must be valid. A Steward confirms **a set of up to four issuing keys**, the last 16 hex of each key's SHA-256. The key is taken from the path webpki **verified** to a shipped root (the first intermediate's key, or the root's when the leaf was issued straight from it); a certificate the server merely appended is never looked at (director's round-2 probe: an appended certificate with the issuer's name and a confirmed key). If a path to a root exists under no confirmed key, another path is tried, and the read stops only when none is confirmed. The first read shows the issuing key and the issuer's name. A chain whose issuing key is **not in the set** stops every read, and the stop names the issuer and the key so it can be added. A renewal under any confirmed key passes.
   Why a set and not one key: Let's Encrypt has "four intermediates in active rotation" (YE1, YE2, YR1, YR2) and backups (YE3, YR3) that may start issuing "at any time, without warning", so one confirmed key would stop reads at random renewals (letsencrypt.org/certificates/, page last updated 11 Nov 2026, read 2026-12-26). The CA that signs `api.netbird.io` today: **not established** (recorded at build time if reachable).
 - **Private CA: not built.** A self-hosted NetBird on a private CA uses **Exact** (a long-lived certificate). The set rule needs a CA's certificate to check signatures against, and Fathom has nowhere to hold one yet; it can be added with its own record.
 
@@ -87,7 +92,7 @@ ADR-0082 allows a read only to management ranges a Steward listed, and refuses l
 addresses. NetBird Cloud is public, so a new entry kind, **named public host** (a DNS name, Steward-only, off by default per
 organisation, logged):
 
-1. The reader resolves the name **once**, requires every address to be public (refusing private, loopback, link-local, CGNAT 100.64.0.0/10, ULA, multicast, unspecified and `169.254.169.254`), connects **to that address**, and uses the name for the handshake. It never connects to a name's second lookup, so a changed answer can't rebind it. A test makes the name's second lookup answer `127.0.0.1`, then `169.254.169.254`, and the connection still goes only to the first address.
+1. The reader resolves the name **once**, requires every address to be public (refusing private, loopback, link-local, CGNAT 100.64.0.0/10, multicast, unspecified and `169.254.169.254`; for IPv6, **only 2000::/3 is allowed**, minus 6to4 2002::/16, the IETF block 2001::/23 with Teredo, and the documentation ranges 2001:db8::/32 and 3fff::/20; IPv4-mapped addresses are unwrapped and judged as IPv4; IANA IPv6 special-purpose address registry), connects **to that address**, and uses the name for the handshake. It never connects to a name's second lookup, so a changed answer can't rebind it. A test makes the name's second lookup answer `127.0.0.1`, then `169.254.169.254`, and the connection still goes only to the first address.
 2. Port 443, HTTPS only, no redirects, the fixed list of §2 only.
 3. A self-hosted NetBird stays on the existing path: its management address inside a listed range.
 4. A site reader (ADR-0089) runs the same job unchanged; a Cloud job runs where the Steward puts the host.
@@ -122,10 +127,10 @@ ADR-0103's reader entries use. If it fits, no migration; if not, one (0335).
 Enforcement is in the reader's types (§3), not in a filter after the fact. Tests, at real length (CLAUDE.md rule 2):
 
 1. **Canary response.** A recorded-shape response for every endpoint with each forbidden field set: a setup-key UUID, a 40-character `nbp_` and `nbx_` token, a 20-character service password, a PIN, a 40-character bearer header value, `custom_headers`, a public `connection_ip`, a serial number, a city, a MAC, a user id and e-mail. The serialized reading, the job record, the logs and the error strings must contain **none** of them.
-2. **Every endpoint, every field:** a test lists each copied field and asserts the struct has exactly that set, so a new field forces a decision (as ADR-0113's field list does).
+2. **Every endpoint, every field:** a test (`each_endpoint_yields_only_the_fields_the_adr_lists_and_never_holds_a_secret`) feeds each endpoint every secret and unlisted field and asserts the projection yields exactly the listed set, so a new field forces a decision (as ADR-0113's field list does).
 3. **Fail closed on an unknown field:** a response with new fields reads exactly as without them.
 4. **Sign-in is a boolean:** a service with a password in `password_auth` yields `password_on = true` and nowhere holds the value.
-5. **Bounds:** 4 MiB, 50 networks, redirect refused, non-public address refused (each listed class), rebind refused, wrong host name refused, Public CA with a changed issuing key refused, expired refused, id outside the allowed shape refused.
+5. **Bounds:** 4 MiB, 50 networks (the read has 150 s, about 110 calls under the 600 ms pause; one that runs short returns what it has and marks `networks` incomplete), redirect refused, non-public address refused (each listed class), rebind refused, wrong host name refused, Public CA with a changed issuing key refused, expired refused, id outside the allowed shape refused.
 6. **Token:** never in a URL, log or error; a read without a pass in §4 sends nothing.
 7. The server's gate and unsafe-character pass run over the reading (ADR-0103 §3.5), with a name like `root-pw-Summer2024` listed as the residual it already is.
 

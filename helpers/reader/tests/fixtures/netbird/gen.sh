@@ -21,7 +21,7 @@ commonName = supplied
 CNF
 touch index.txt; echo 1000 > serial
 key() { openssl ecparam -name prime256v1 -genkey -noout -out "$1"; }
-key root-key.pem; key int-a-key.pem; key int-b-key.pem; key leaf-key.pem; key self-key.pem
+key decoy-key.pem; key root-key.pem; key int-a-key.pem; key int-b-key.pem; key leaf-key.pem; key self-key.pem
 openssl req -x509 -new -key root-key.pem -subj "/CN=Test Root" -days 3650 -out root.pem \
   -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
 inter() { # name subject
@@ -47,10 +47,15 @@ leaf leaf-root root nb.test 3000
 leaf leaf-expired int-a nb.test 1 20200101000000Z 20200102000000Z
 # A self-signed certificate for the same name, which no root vouches for.
 openssl req -x509 -new -key self-key.pem -subj "/CN=nb.test" -days 3000 -out self.pem -addext "subjectAltName=DNS:nb.test"
+# A decoy: a self-signed certificate that takes the subject of an issuer (once "Test Issuer A", once
+# "Test Root") and carries a key no chain uses. A host may append it to what it sends; it must
+# never make its key a key that "signed the leaf" (the director's round-2 probe).
+openssl req -x509 -new -key decoy-key.pem -subj "/CN=Test Issuer A" -days 3000 -out decoy-a.pem
+openssl req -x509 -new -key decoy-key.pem -subj "/CN=Test Root" -days 3000 -out decoy-root.pem
 # The independent answer the tests compare to: SHA-256 of each certificate's SubjectPublicKeyInfo and
 # of each leaf, as `AB:CD:...`, made by openssl and not by the reader.
 colon() { awk '{ s=toupper($1); o=""; for(i=1;i<=length(s);i+=2){ o=o (i>1?":":"") substr(s,i,2) } print o }'; }
-for c in root int-a int-b; do
+for c in root int-a int-b decoy-a; do
   openssl x509 -in $c.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 | colon > $c.key-fp
 done
 for c in leaf-a leaf-b leaf-root; do
