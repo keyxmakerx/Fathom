@@ -44,8 +44,44 @@ the inventory build plan.
 
 ## Not built
 
-- "Came on", "Received" and "Warranty ends" on a spare. They are later steps.
+- "Came on" and "Received" on a spare. They are later steps.
 - A mark on the canvas. The mark shows in Inventory and on the thing's page.
+
+## Warranty end and the reminder (2026-12-26)
+
+**The date.** Schema 0.56 adds `warranty_end`, the last day of a warranty, to StockItem (920),
+Chassis (921), Card (922) and PowerSupply (923); 924 stays free. It moves with the item when a spare
+is fitted, taken out or swapped. A fitted optic is a value on its port and not a node, so it has no
+date. The estate index carries the date in the sealed body of the row. A written-off or missing item
+has none there, and neither does a card or power supply in a box that is marked not found.
+
+**The reminder** is a mail of its own kind, `warranty_ending`: in the daily digest by default, at
+once or off under Your account, Mail.
+
+- It says how many items end in the next 30 days, how many of those in the next 7, and links to
+  Fathom. Nothing else: no organisation, design, item, model, serial, supplier or price.
+- It goes when an item comes within 30 days of its end, and again within 7. The pass runs once a UTC
+  day for each organisation and catches up days the server was off, in one line. An item whose end
+  has passed never triggers. A date first entered when it is already inside 30 days sends nothing
+  for that point; it is still counted, and still listed.
+- It goes to members who can Draw on the design the item is in, and counts only the items in designs
+  that person can draw in, checked as them when the notice is written. A disabled account gets
+  nothing. A line already waiting for a digest is sent even if access ends before the digest goes,
+  as a "due tomorrow" line is.
+- One organisation is one transaction: its notices and the day it was checked commit together. A
+  pass that fails writes nothing and is tried again. A person whose stored notice address does not
+  open is skipped and logged, and the others are not held up.
+
+**The list.** Home, Work shows items ending within 90 days or ended in the last 30, in the designs
+the reader can read.
+
+**What the database can learn.** No date is stored in the clear: it is only in sealed bodies.
+Migration 0325 adds `mail_organisations.warranty_checked_on`, the day the pass last ran, which is
+not a warranty date. Rows with a date share one keyed term, so someone reading the database can
+count the rows that have a date and, their design, element id and kind being in the clear, say which
+rows those are. A notice waiting for a digest has its kind, person, organisation and time in the
+clear, so it says that something that person can draw in ends in about 30 or 7 days (a wider span
+after the server was off). The server holds the keys and can read every date.
 
 ## Consequences
 
