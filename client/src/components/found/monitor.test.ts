@@ -6,7 +6,7 @@ import { setDeviceField } from '../../document/edit';
 import { edgesOut, emptyDocument, parseNodeId, type Document } from '../../document/model';
 import { TYPED_AS_WRITTEN, addStep, createPlan, startPlan } from '../../document/plans';
 import { tick } from '../troubleshoot/fixtures';
-import { downInPlan, expectedFor, hostOfInstance, monitorDots, windowMs } from './monitor';
+import { downInPlan, expectedFor, hostOfInstance, monitorDots, monitorProblem, windowMs } from './monitor';
 import { dotTag, dotWords } from './status';
 
 const OPTS = { now: 1_700_000_000_000, actor: 'test' };
@@ -94,17 +94,53 @@ describe('what Prometheus and Alertmanager say about drawn devices (ADR-0115)', 
       doc,
       answer([
         prom([target('node', '10.20.0.30', 'down')]),
-        alerts([{ name: 'HostDown', severity: 'page', instance: '10.20.0.30:9100', hostname: null, device: null, since, state: 'active' }], [
+        alerts([{ name: 'HostDown', severity: 'page', instance: '10.20.0.30:9100', hostname: null, device: null, since, state: 'suppressed', silencedBy: ['S1'] }], [
           { id: 'S1', state: 'active', startsAt: null, endsAt: null, by: 'ann', matchers: [{ name: 'instance', value: '10.20.0.30:9100', regex: false, equal: true }] },
         ]),
       ]),
       NOW,
     );
     const ups = dots.get(c.chassisId)!;
-    expect(ups.notes?.[0]).toBe('HostDown is firing since 3 h ago, in Alertmanager');
+    expect(ups.notes?.[0]).toBe('HostDown is suppressed since 3 h ago, in Alertmanager');
     expect(ups.notes).toContain('silenced in Alertmanager, no plan here');
-    const regex = monitorDots(doc, answer([alerts([], [{ id: 'S', state: 'active', startsAt: null, endsAt: null, by: null, matchers: [{ name: 'instance', value: '10.20.0.30.*', regex: true, equal: true }] }])]), NOW);
-    expect(regex.size).toBe(0);
+    // A silence whose instance matcher matches but whose other matcher does not is not applied by
+    // Alertmanager (all matchers must match): the alert is not held back, so the device is not silenced.
+    const partial = monitorDots(
+      doc,
+      answer([
+        prom([target('node', '10.20.0.30', 'down')]),
+        alerts([{ name: 'HostDown', severity: 'page', instance: '10.20.0.30:9100', hostname: null, device: null, since, state: 'active', silencedBy: [] }], [
+          { id: 'DISK', state: 'active', startsAt: null, endsAt: null, by: 'ann', matchers: [{ name: 'instance', value: '10.20.0.30:9100', regex: false, equal: true }, { name: 'alertname', value: 'DiskFull', regex: false, equal: true }] },
+        ]),
+      ]),
+      NOW,
+    );
+    expect(partial.get(c.chassisId)!.notes).not.toContain('silenced in Alertmanager, no plan here');
+    // An expired silence named by an alert does not count, and a silence with no alert of this device does nothing.
+    const expired = monitorDots(
+      doc,
+      answer([
+        prom([target('node', '10.20.0.30', 'down')]),
+        alerts([{ name: 'HostDown', severity: null, instance: '10.20.0.30:9100', hostname: null, device: null, since, state: 'active', silencedBy: ['OLD'] }], [
+          { id: 'OLD', state: 'expired', startsAt: null, endsAt: null, by: null, matchers: [] },
+          { id: 'ELSE', state: 'active', startsAt: null, endsAt: null, by: null, matchers: [{ name: 'instance', value: '10.20.0.30.*', regex: true, equal: true }] },
+        ]),
+      ]),
+      NOW,
+    );
+    expect(expired.get(c.chassisId)!.notes).not.toContain('silenced in Alertmanager, no plan here');
+    expect(monitorDots(doc, answer([alerts([], [{ id: 'S', state: 'active', startsAt: null, endsAt: null, by: null, matchers: [] }])]), NOW).size).toBe(0);
+  });
+});
+
+describe('why a monitor is not shown', () => {
+  it('says plainly why: reading off, a login the person does not hold, or a failed read', () => {
+    const none = parseMonitor(new TextEncoder().encode(JSON.stringify({ sources: [], unavailable: 'reading is off for this organisation', readAt: NOW, freshForMs: 120_000 })));
+    expect(monitorProblem(none)).toBe('reading is off for this organisation');
+    const failed = answer([{ id: 'P', name: 'Lab', system: 'prometheus', outcome: 'failed', failure: { code: 'not_allowed', message: 'you cannot open the login this system is read with' } }]);
+    expect(monitorProblem(failed)).toBe('Lab: you cannot open the login this system is read with');
+    expect(monitorProblem(answer([prom([target('node', '10.20.0.30', 'up')])]))).toBeNull();
+    expect(monitorProblem(null)).toBeNull();
   });
 });
 

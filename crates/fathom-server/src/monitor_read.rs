@@ -593,6 +593,11 @@ pub async fn confirm(
     steward(tx, auth).await?;
     let organisation = auth.ctx.tenant().to_string();
     let mut x = found(tx, auth.ring, &organisation, id).await?;
+    // Pinning decides where the login goes next, and the next read is by someone who holds it:
+    // a Steward who cannot open the login cannot decide that for them.
+    if let Some(l) = &x.login {
+        crate::vault_fathom::require_holds(tx, auth, l).await?;
+    }
     let tail = typed_tail(typed).ok_or(VaultError::NotAllowed(
         "type the last 16 hex characters of the certificate, as shown",
     ))?;
@@ -765,6 +770,131 @@ pub async fn prepare_jobs(
     Ok(request(x.job("jobs", false, &range), used.as_ref(), x.auth))
 }
 
+/// The devices of one design, by management address and by hostname: what a status read is
+/// narrowed to, so a person who can read one folder is never shown another folder's targets.
+#[derive(Clone, Debug, Default)]
+pub struct Devices {
+    names: Vec<String>,
+}
+
+/// The host of an `instance` label or a scraped address: no scheme, no user or password, no path,
+/// no port, no brackets, lower case. `None` when nothing is left.
+pub fn host_of_instance(text: &str) -> Option<String> {
+    let mut t = text.trim();
+    if let Some((_, rest)) = t.split_once("://") {
+        t = rest;
+    }
+    t = t.split(['/', '?', '#']).next().unwrap_or("");
+    // Anything before the last '@' is a user and password, never a host.
+    t = t.rsplit_once('@').map_or(t, |(_, h)| h);
+    if let Some(rest) = t.strip_prefix('[') {
+        t = rest.split(']').next().unwrap_or("");
+    } else if t.parse::<IpAddr>().is_err() {
+        if let Some((h, p)) = t.rsplit_once(':') {
+            if !h.contains(':') && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+                t = h;
+            }
+        }
+    }
+    let t = t.trim().to_ascii_lowercase();
+    (!t.is_empty()).then_some(t)
+}
+
+impl Devices {
+    /// From a design's head: each live device's management address (without a prefix length)
+    /// and hostname.
+    pub fn from_plain(plain: &[u8]) -> Result<Devices, &'static str> {
+        use fathom_ir::generated::ir_types::{DeviceField, NodeKind};
+        let graph =
+            fathom_workspace::read_plain(plain).map_err(|_| "the design could not be read")?;
+        let snap = graph
+            .to_snapshot()
+            .map_err(|_| "the design could not be read")?;
+        let mut names = Vec::new();
+        for n in snap
+            .nodes
+            .iter()
+            .filter(|n| n.absent_since.is_none() && n.id.kind == NodeKind::Device)
+        {
+            for key in [
+                DeviceField::ManagementAddress.key(),
+                DeviceField::Hostname.key(),
+            ] {
+                if let Some(Json::Str(v)) = n
+                    .fields
+                    .iter()
+                    .find(|f| f.key == key)
+                    .and_then(|f| f.value.as_ref())
+                {
+                    let v = v
+                        .trim()
+                        .split('/')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if !v.is_empty() && !names.contains(&v) {
+                        names.push(v);
+                    }
+                }
+            }
+        }
+        Ok(Devices { names })
+    }
+
+    fn has(&self, host: Option<String>) -> bool {
+        host.is_some_and(|h| self.names.contains(&h))
+    }
+}
+
+fn text_of<'a>(o: &'a BTreeMap<String, Json>, k: &str) -> Option<&'a str> {
+    match o.get(k) {
+        Some(Json::Str(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// Narrows one source's reading to this design's devices (ADR-0115): a target whose host is a
+/// device's address or hostname; an alert naming one by `instance`, `hostname` or `device`; and
+/// only the silences those alerts say silence them. Everything else is dropped here, before it is
+/// held or returned, so it reaches nobody who is not shown that device.
+pub fn narrow(reading: &mut Json, devices: &Devices) {
+    let Json::Obj(r) = reading else {
+        return;
+    };
+    if let Some(Json::Arr(targets)) = r.get_mut("targets") {
+        targets.retain(|t| match t {
+            Json::Obj(t) => {
+                devices.has(text_of(t, "host").and_then(host_of_instance))
+                    || devices.has(text_of(t, "instance").and_then(host_of_instance))
+            }
+            _ => false,
+        });
+    }
+    let mut silenced_by: Vec<String> = Vec::new();
+    if let Some(Json::Arr(alerts)) = r.get_mut("alerts") {
+        alerts.retain(|a| match a {
+            Json::Obj(a) => {
+                let hit = ["instance", "hostname", "device"]
+                    .iter()
+                    .any(|k| devices.has(text_of(a, k).and_then(host_of_instance)));
+                if hit {
+                    if let Some(Json::Arr(ids)) = a.get("silencedBy") {
+                        silenced_by.extend(ids.iter().filter_map(|i| match i {
+                            Json::Str(i) => Some(i.clone()),
+                            _ => None,
+                        }));
+                    }
+                }
+                hit
+            }
+            _ => false,
+        });
+    }
+    if let Some(Json::Arr(silences)) = r.get_mut("silences") {
+        silences.retain(|x| matches!(x, Json::Obj(x) if text_of(x, "id").is_some_and(|i| silenced_by.iter().any(|s| s == i))));
+    }
+}
+
 /// One source ready to read, or why it is not.
 pub struct Prepared {
     pub source: Source,
@@ -777,13 +907,31 @@ pub struct Prepared {
 pub async fn prepare_status(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    fk: &crate::vault_fathom::FathomKey,
+    fk: Option<&crate::vault_fathom::FathomKey>,
     reader_present: bool,
     design: &str,
-) -> Result<Vec<Prepared>, VaultError> {
+) -> Result<(Vec<Prepared>, Devices), VaultError> {
     let organisation = auth.ctx.tenant().to_string();
-    reading::require(tx, auth, design, Capability::Draw).await?;
+    let scope = reading::require(tx, auth, design, Capability::Draw).await?;
     let settings = ready(tx, &organisation, reader_present).await?;
+    let design_id: crate::repo::DesignId = design
+        .parse()
+        .map_err(|_| VaultError::Malformed("design"))?;
+    // A design with nothing saved yet has no devices to show a status for.
+    let devices = match crate::designs::read_version_in_tx(
+        tx,
+        auth,
+        None,
+        design_id,
+        Some(scope),
+        None,
+    )
+    .await
+    {
+        Ok(head) => Devices::from_plain(&head.payload).map_err(VaultError::NotAllowed)?,
+        Err(crate::designs::DesignError::NoSuchVersion) => Devices { names: Vec::new() },
+        Err(_) => return Err(VaultError::Corrupt("the design's head")),
+    };
     let mut out = Vec::new();
     for x in sources(tx, auth.ring, &organisation).await? {
         let request = if x.confirmed.is_empty() {
@@ -792,23 +940,33 @@ pub async fn prepare_status(
             Err("no jobs are counted as reachability for this Prometheus, so it shows nothing")
         } else {
             match range_of(&x, &settings) {
-                Err(_) => Err("this system's address is no longer inside a range listed for reading"),
-                Ok(range) => match open_login(tx, auth, fk, &x, Some(design)).await {
-                    Ok(used) => Ok(request(
-                        x.job(x.system.status_purpose(), false, &range),
-                        used.as_ref(),
-                        x.auth,
-                    )),
-                    Err(VaultError::NotAllowed(_) | VaultError::NotFound) => Err(
-                        "you do not hold the login this system is read with, or it is not ticked read-only",
-                    ),
-                    Err(e) => return Err(e),
-                },
+                Err(_) => {
+                    Err("this system's address is no longer inside a range listed for reading")
+                }
+                Ok(range) => {
+                    // A person with no vault key (or one the login is not open to) is told so,
+                    // and the others are still read; nothing here fails the whole read.
+                    let opened = match (fk, &x.login) {
+                        (None, Some(_)) => Err(VaultError::NoServerKey),
+                        (Some(fk), _) => open_login(tx, auth, fk, &x, Some(design)).await,
+                        (None, None) => Ok(None),
+                    };
+                    match opened {
+                        Ok(used) => Ok(request(
+                            x.job(x.system.status_purpose(), false, &range),
+                            used.as_ref(),
+                            x.auth,
+                        )),
+                        Err(_) => Err(
+                            "you cannot open the login this system is read with (you do not hold it, it is not ticked read-only, or your vault is not set up), so it is not read for you",
+                        ),
+                    }
+                }
             }
         };
         out.push(Prepared { source: x, request });
     }
-    Ok(out)
+    Ok((out, devices))
 }
 
 /// The reader's request: the job, and the secret in its own envelope when there is one.
@@ -1099,6 +1257,74 @@ mod tests {
             ]),
         )]);
         assert_eq!(learned_from(&bad), None);
+    }
+
+    fn arr(v: Vec<Json>) -> Json {
+        Json::Arr(v)
+    }
+
+    #[test]
+    fn a_status_is_narrowed_to_the_designs_devices_and_the_silences_that_cover_them() {
+        let devices = Devices {
+            names: vec!["10.20.0.5".to_string(), "core-sw1".to_string()],
+        };
+        let t = |host: &str, instance: &str| {
+            obj(vec![
+                ("host", s(host)),
+                ("instance", s(instance)),
+                ("job", s("node")),
+            ])
+        };
+        let a = |instance: &str, silenced: &[&str]| {
+            obj(vec![
+                ("name", s("HostDown")),
+                ("instance", s(instance)),
+                ("silencedBy", arr(silenced.iter().map(|i| s(i)).collect())),
+            ])
+        };
+        let sil = |id: &str| obj(vec![("id", s(id)), ("state", s("active"))]);
+        let mut reading = obj(vec![
+            (
+                "targets",
+                arr(vec![
+                    t("10.20.0.5", "10.20.0.5:9100"),
+                    t("10.99.0.9", "10.99.0.9:9100"),
+                    t("", "Core-SW1:9100"),
+                    t("", "user:pass@10.99.0.9:9100"),
+                ]),
+            ),
+            (
+                "alerts",
+                arr(vec![
+                    a("10.20.0.5:9100", &["S1"]),
+                    a("10.99.0.9:9100", &["S2"]),
+                    a("https://x:y@core-sw1/metrics", &[]),
+                ]),
+            ),
+            ("silences", arr(vec![sil("S1"), sil("S2"), sil("S3")])),
+        ]);
+        narrow(&mut reading, &devices);
+        let Json::Obj(r) = &reading else { panic!() };
+        let len = |k: &str| match r.get(k) {
+            Some(Json::Arr(a)) => a.len(),
+            _ => 99,
+        };
+        assert_eq!((len("targets"), len("alerts"), len("silences")), (2, 2, 1));
+        let text = String::from_utf8(reading.to_canonical_bytes()).unwrap();
+        for other in ["10.99.0.9", "S2", "S3", "pass"] {
+            assert!(!text.contains(other), "{other}: {text}");
+        }
+        assert_eq!(
+            host_of_instance("user:pass@10.0.0.9:9100").as_deref(),
+            Some("10.0.0.9")
+        );
+        assert_eq!(
+            host_of_instance("[fe80::1]:9100").as_deref(),
+            Some("fe80::1")
+        );
+        assert_eq!(host_of_instance("Sw1.Lab:9100").as_deref(), Some("sw1.lab"));
+        assert_eq!(host_of_instance("fe80::1").as_deref(), Some("fe80::1"));
+        assert_eq!(host_of_instance(""), None);
     }
 
     #[test]

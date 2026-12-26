@@ -74,7 +74,7 @@ const monitor = () => ({
       id: 'A1', name: 'Lab Alertmanager', system: 'alertmanager', outcome: 'read', incomplete: false, drops: 0,
       reading: {
         alerts: [
-          { name: 'HostDown', severity: 'page', instance: 'fw-01:9100', hostname: null, device: null, since: new Date(Date.now() - 14 * 60_000).toISOString(), state: 'suppressed' },
+          { name: 'HostDown', severity: 'page', instance: 'fw-01:9100', hostname: null, device: null, since: new Date(Date.now() - 14 * 60_000).toISOString(), state: 'suppressed', silencedBy: ['a1b2c3d4-0000-4000-8000-000000000001'] },
           { name: 'DiskAlmostFull', severity: 'ticket', instance: 'nas-01:9100', hostname: null, device: null, since: new Date(Date.now() - 3 * 3_600_000).toISOString(), state: 'active' },
         ],
         silences: [{ id: 'a1b2c3d4-0000-4000-8000-000000000001', state: 'active', startsAt: null, endsAt: null, by: 'ann', matchers: [{ name: 'instance', value: 'fw-01:9100', regex: false, equal: true }] }],

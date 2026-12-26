@@ -2628,6 +2628,125 @@ async fn a_login_goes_to_a_netbird_host_only_for_someone_who_holds_it() {
     }
 }
 
+/// A monitoring source's certificate is pinned only by someone who holds its login (director's
+/// check on monitoring): a Steward who cannot open the login cannot decide where it goes next.
+#[tokio::test]
+async fn a_monitoring_certificate_is_pinned_only_by_someone_who_holds_the_login() {
+    use fathom_canon::Json;
+    use fathom_server::device_read::{Range, Settings};
+    use fathom_server::monitor_read::{self, Source};
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let alice = &estate.steward;
+    let bob = a_member(&pool, &ring, &estate, "bob", Some(Capability::Draw)).await;
+    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    let b = enrol_vault(&pool, &ring, org, &bob).await;
+    let design = a_design(&pool, &estate).await;
+    let meta = Meta::clean(
+        "prom-token",
+        "api",
+        vec![(design.to_string(), "source:monitor-X".to_string())],
+    )
+    .unwrap()
+    .with_read_only(true);
+    let token = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &bob,
+        meta,
+        &[
+            (&a, alice.account.to_string()),
+            (&b, bob.account.to_string()),
+        ],
+    )
+    .await;
+    let settings = Settings {
+        on: true,
+        ranges: vec![Range::parse("10.20.0.0/16", None, None).unwrap()],
+        set_by: None,
+        set_at_ms: None,
+    };
+    let cert = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+    let form = Json::Obj(
+        [
+            ("name", Json::Str("Lab".into())),
+            ("system", Json::Str("prometheus".into())),
+            ("address", Json::Str("10.20.0.9".into())),
+            ("auth", Json::Str("bearer".into())),
+            ("login", Json::Str(token.id.clone())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect(),
+    );
+    let new = Source::from_json(&form).unwrap();
+    let id = with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+        Box::pin(async move {
+            let x = monitor_read::add_source(tx, auth, &settings, new)
+                .await
+                .expect("alice adds");
+            monitor_read::record_learned(
+                tx,
+                auth.ring,
+                &auth.ctx.tenant().to_string(),
+                &x.id,
+                cert,
+            )
+            .await
+            .expect("learned");
+            x.id
+        })
+    })
+    .await;
+    // The login is moved to someone else's hands: the Steward who would pin cannot open it now.
+    let moved = rotate(
+        &pool,
+        &ring,
+        org,
+        &bob,
+        &token,
+        &[(&b, bob.account.to_string())],
+        "shared",
+    )
+    .await;
+    let confirm = |id: String| {
+        let (pool, ring) = (&pool, &ring);
+        async move {
+            with_auth(pool, ring, org, alice.account, move |tx, auth| {
+                Box::pin(
+                    async move { monitor_read::confirm(tx, auth, &id, "2233445566778899").await },
+                )
+            })
+            .await
+        }
+    };
+    match confirm(id.clone()).await {
+        Err(VaultError::NotAllowed(m)) => assert!(m.contains("hold yourself"), "{m}"),
+        other => panic!(
+            "a Steward who cannot open the login pinned: {:?}",
+            other.map(|x| x.id)
+        ),
+    }
+    let _ = rotate(
+        &pool,
+        &ring,
+        org,
+        &bob,
+        &moved,
+        &[
+            (&a, alice.account.to_string()),
+            (&b, bob.account.to_string()),
+        ],
+        "shared",
+    )
+    .await;
+    let pinned = confirm(id).await.expect("a holder pins");
+    assert_eq!(pinned.confirmed, cert);
+}
+
 /// The token reaches the reader as `{token, secret}` with the confirmed certificate in the job,
 /// and a Proxmox reading is kept through the gate like any other (CLAUDE.md rule 4).
 /// The server's own check, whatever the reader did (attack round two on ADR-0103): a text from a

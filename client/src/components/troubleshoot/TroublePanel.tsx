@@ -9,7 +9,7 @@ import type { Answer, Issue } from '../../document/issues';
 import { edgesOut } from '../../document/model';
 import { isTypingTarget } from '../checks/checksModel';
 import { dotWords } from '../found/status';
-import { StatusDotsContext } from '../found/useFound';
+import { MonitorProblemContext, StatusDotsContext } from '../found/useFound';
 import { Glossed } from '../learn/Glossed';
 import { TypedSentence, isPasteInput, usePasteMark } from '../plans/PlanParts';
 import { firstLine, progress } from '../plans/plansModel';
@@ -328,6 +328,14 @@ function MonitorSaysBlock({ draft, controller }: { draft: Draft; controller: Tro
   const dots = useContext(StatusDotsContext);
   const chassis = controller.doc ? edgesOut(controller.doc, draft.deviceId, 'HasChassis')[0]?.to : undefined;
   const dot = chassis ? dots?.get(chassis) : undefined;
+  const why = useContext(MonitorProblemContext);
+  if (!dot && why !== null) {
+    return (
+      <section className="trouble-monitor" aria-label="The monitor says" data-testid="trouble-monitor">
+        <p className="trouble-hint">The monitor is not shown here: {why}.</p>
+      </section>
+    );
+  }
   if (!dot || dot.stale || (dot.state === 'unknown' && (dot.notes?.length ?? 0) === 0)) return null;
   return (
     <section className="trouble-monitor" aria-label="The monitor says" data-testid="trouble-monitor">

@@ -51,7 +51,10 @@ fn answers(f: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static) -> Answers 
     })
 }
 
+/// `chain` is one certificate file, or several joined with `+` (the first is the leaf).
 fn host(chain: &str, answers: Answers) -> (SocketAddr, Seen) {
+    let files: Vec<&str> = chain.split('+').collect();
+    let chain = files[0];
     let key = PrivateKeyDer::from_pem_file(fixture(if chain == "self" {
         "self-key.pem"
     } else {
@@ -65,7 +68,7 @@ fn host(chain: &str, answers: Answers) -> (SocketAddr, Seen) {
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(vec![der(chain)], key)
+        .with_single_cert(files.iter().map(|f| der(f)).collect(), key)
         .unwrap(),
     );
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -454,10 +457,9 @@ fn alerts_and_silences_keep_named_fields_and_gate_the_words() {
         json!(["a1b2c3d4-0000-4000-8000-000000000001"])
     );
     let s = &r["silences"];
-    assert_eq!(
-        s[0]["comment"],
-        Value::Null,
-        "a comment that holds a token is dropped"
+    assert!(
+        s[0].get("comment").is_none(),
+        "a silence's comment is never read"
     );
     assert_eq!(s[0]["by"], "ann");
     assert_eq!(
@@ -522,4 +524,155 @@ fn a_long_list_is_cut_and_said() {
     assert_eq!(r["targets"].as_array().unwrap().len(), 3000);
     assert_eq!(incomplete, vec!["targets".to_string()]);
     assert!(notes.contains_key("targets past the first 3000"));
+}
+
+#[test]
+fn a_userinfo_in_an_instance_never_leaves_the_reader() {
+    let t = |inst: &str| {
+        json!({"discoveredLabels": {"__address__": "10.20.0.5:9100"},
+               "labels": {"instance": inst, "job": "node"}, "lastError": "", "lastScrape": "2026-12-26T10:00:00Z", "health": "down"})
+    };
+    let (addr, _) = host(
+        "self",
+        answers(move |_| {
+            (
+                200,
+                json!({"status": "success", "data": {"activeTargets": [t("scrape:Tr0ub4dor&3-horse-staple@10.20.0.5:9100"), t("https://u:Tr0ub4dor&3-horse-staple@sw1.lab:9100/metrics")]}}),
+            )
+        }),
+    );
+    let (r, _, _, _) = read(
+        addr,
+        &[pin("self")],
+        Cred::none(),
+        "prometheus",
+        "status",
+        &["node"],
+    )
+    .must();
+    let all = r.to_string();
+    assert!(
+        !all.contains("Tr0ub4dor") && !all.contains("scrape:"),
+        "{all}"
+    );
+    assert_eq!(r["targets"][0]["instance"], "10.20.0.5:9100");
+    assert_eq!(r["targets"][1]["instance"], "https://sw1.lab:9100/metrics");
+}
+
+#[test]
+fn an_answer_that_would_overflow_the_frame_is_cut_short_and_said() {
+    let long = "rack row seven shelf two port ".repeat(5);
+    let many: Vec<Value> = (0..3000)
+        .map(|i| json!({"discoveredLabels": {"__address__": format!("10.30.{}.{}:9100", i / 250, i % 250 + 1)},
+                        "labels": {"instance": format!("sw{i} {long}"), "job": "node"}, "lastError": format!("connection refused at {i} {long}"),
+                        "lastScrape": "2026-12-26T10:00:00Z", "health": "down"}))
+        .collect();
+    let (addr, _) = host(
+        "self",
+        answers(move |_| {
+            (
+                200,
+                json!({"status": "success", "data": {"activeTargets": many.clone()}}),
+            )
+        }),
+    );
+    let (r, incomplete, _, _) = read(
+        addr,
+        &[pin("self")],
+        Cred::none(),
+        "prometheus",
+        "status",
+        &["node"],
+    )
+    .must();
+    assert!(r.to_string().len() < 1024 * 1024, "{}", r.to_string().len());
+    assert!(
+        r["targets"].as_array().unwrap().len() < 3000,
+        "{} targets, {} bytes, {}",
+        r["targets"].as_array().unwrap().len(),
+        r.to_string().len(),
+        r["targets"][5]
+    );
+    assert_eq!(incomplete, vec!["targets".to_string()]);
+}
+
+#[test]
+fn a_cut_matcher_marks_the_silences_incomplete() {
+    let (addr, _) = host(
+        "self",
+        answers(|p| {
+            if p.starts_with("/api/v2/silences") {
+                (
+                    200,
+                    json!([{"id": "s1", "status": {"state": "active"}, "startsAt": "2026-12-26T09:05:00Z", "endsAt": "2026-12-26T23:00:00Z", "createdBy": "ann",
+                    "matchers": [{"name": "instance", "value": "h".repeat(200), "isRegex": false, "isEqual": true}]}]),
+                )
+            } else {
+                (200, json!([]))
+            }
+        }),
+    );
+    let (_, incomplete, _, _) = read(
+        addr,
+        &[pin("self")],
+        Cred::none(),
+        "alertmanager",
+        "alerts",
+        &[],
+    )
+    .must();
+    assert!(
+        incomplete.contains(&"silences".to_string()),
+        "{incomplete:?}"
+    );
+}
+
+#[test]
+fn a_job_list_over_four_mebibytes_is_read_in_linear_time() {
+    let many: Vec<Value> = (0..20000)
+        .map(|i| json!({"discoveredLabels": {"__address__": "10.1.0.1:9100"},
+                        "labels": {"instance": format!("h{i}"), "job": format!("job-{i}")}, "lastError": "", "lastScrape": "2026-12-26T10:00:00Z", "health": "up"}))
+        .collect();
+    let (addr, _) = host(
+        "self",
+        answers(move |_| {
+            (
+                200,
+                json!({"status": "success", "data": {"activeTargets": many.clone()}}),
+            )
+        }),
+    );
+    let t = Instant::now();
+    let (r, incomplete, _, _) = read(
+        addr,
+        &[pin("self")],
+        Cred::none(),
+        "prometheus",
+        "jobs",
+        &[],
+    )
+    .must();
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(r["jobs"].as_array().unwrap().len(), 200);
+    assert_eq!(incomplete, vec!["jobs".to_string()]);
+}
+
+/// The pin is on the leaf the server presents (ADR-0115 §3), so a certificate borrowed from the
+/// chain, a decoy the server sends behind its own leaf, pins nothing: no credential is sent.
+#[test]
+fn a_certificate_borrowed_from_behind_the_leaf_does_not_open_the_login() {
+    let (addr, seen) = host("leaf-a+decoy-a", answers(prometheus));
+    let f = read(
+        addr,
+        &[pin("decoy-a")],
+        Cred::bearer(BEARER).ok().unwrap(),
+        "prometheus",
+        "jobs",
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(f.code, "certificate_changed");
+    assert_eq!(f.certificate, Some(pin("leaf-a")));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(seen.lock().unwrap().is_empty());
 }

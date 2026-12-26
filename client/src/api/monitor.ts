@@ -173,6 +173,8 @@ export interface MonitorAlert {
   /** When it began firing (ms), or null. */
   since: number | null;
   state: 'active' | 'suppressed' | 'unprocessed';
+  /** Ids of the silences Alertmanager says hold this alert back. */
+  silencedBy: string[];
 }
 
 export interface Matcher {
@@ -255,6 +257,7 @@ function parseOne(r: Record<string, unknown>): MonitorSourceAnswer {
       device: s(a, 'device'),
       since: ms(a, 'since'),
       state: a.state === 'active' ? 'active' : a.state === 'suppressed' ? 'suppressed' : 'unprocessed',
+      silencedBy: Array.isArray(a.silencedBy) ? a.silencedBy.filter((i): i is string => typeof i === 'string') : [],
     })),
     silences: recs(reading.silences).map((x) => ({
       id: s(x, 'id') ?? '',

@@ -119,19 +119,15 @@ function alertHosts(a: MonitorAlert): (string | null)[] {
   return [hostOfInstance(a.instance), lower(a.hostname) || null, lower(a.device) || null];
 }
 
-/** An active silence names this device when an exact (not regex, not negated) matcher on instance, hostname or device is its address or name. */
-function silenced(devices: Drawn, silences: readonly MonitorSilence[]): boolean {
-  return silences.some(
-    (s) =>
-      s.state === 'active' &&
-      s.matchers.some(
-        (m) =>
-          !m.regex &&
-          m.equal &&
-          ['instance', 'hostname', 'device'].includes(m.name) &&
-          [hostOfInstance(m.value), lower(m.value)].some((v) => v !== null && v !== '' && (v === devices.address || v === devices.hostname)),
-      ),
-  );
+/**
+ * A device is silenced when Alertmanager itself says so: one of its alerts is held back by a silence
+ * that is active in the same answer (`silencedBy`). Fathom evaluates no matcher: Alertmanager applies
+ * a silence only when ALL its matchers match (prometheus.io/docs/alerting/latest/alertmanager/, read
+ * 2026-12-26), and a regex or negated one is its own to judge.
+ */
+function silenced(firing: readonly MonitorAlert[], silences: readonly MonitorSilence[]): boolean {
+  const active = new Set(silences.filter((s) => s.state === 'active').map((s) => s.id));
+  return firing.some((a) => a.silencedBy.some((id) => active.has(id)));
 }
 
 interface Per {
@@ -172,7 +168,7 @@ export function monitorDots(doc: Document, answer: MonitorAnswer | null, now: nu
       if (d) get(d, from).firing.push(a);
     }
   }
-  for (const p of per.values()) p.silenced = silenced(p.device, silences);
+  for (const p of per.values()) p.silenced = silenced(p.firing, silences);
   for (const p of per.values()) {
     const expectedBy = expectedFor(doc, p.device.id, now);
     const notes: string[] = [];
@@ -224,3 +220,14 @@ export function expectedWords(e: Expected | null): string {
   return `The plan “${e.title || 'Untitled'}” ${e.why === 'running' ? 'is under way now' : 'has its window around now'} and could touch this device.`;
 }
 
+
+/** Why a monitor's status is missing for this person, in plain words, or null when some source was read. */
+export function monitorProblem(answer: MonitorAnswer | null): string | null {
+  if (answer === null || answer.sources.every((s) => s.outcome === 'read')) {
+    return answer !== null && answer.sources.length === 0 && answer.unavailable !== null ? answer.unavailable : null;
+  }
+  const failed = answer.sources.filter((s) => s.outcome === 'failed');
+  if (failed.length === 0) return null;
+  const words = failed.map((s) => `${s.name}: ${s.failure.message}`);
+  return answer.sources.some((s) => s.outcome === 'read') ? `Not all monitors were read (${words.join('; ')})` : words.join('; ');
+}

@@ -255,11 +255,26 @@ async fn status_handler(
     PathExtractor((organisation, design)): PathExtractor<(String, String)>,
     signed: Signed,
 ) -> Result<Response, RouteError> {
-    // Read in memory first, for anyone who can read the design; only a read needs Draw.
+    // Read in memory first, for anyone who can read the design and only while reading is on for
+    // the organisation; only a fresh read needs Draw. What is held is for this design alone.
     let held = in_org!(state, signed, organisation, |tx, auth| {
         reading::require(&tx, &auth, &design, crate::authority::Capability::Read).await?;
-        mon::held(&auth.ctx.tenant().to_string(), &design)
+        let on = crate::device_read::load(&tx, &auth.ctx.tenant().to_string())
+            .await
+            .map_err(SessionError::Db)?
+            .on;
+        if on {
+            Ok::<_, VaultError>(Some(mon::held(&auth.ctx.tenant().to_string(), &design)))
+        } else {
+            Ok(None)
+        }
     });
+    let held = match held {
+        Ok(Some(h)) => h,
+        Ok(None) => return Ok(unavailable("reading is off for this organisation")),
+        Err(VaultError::NotAllowed(why)) => return Ok(unavailable(why)),
+        Err(e) => return Err(e.into()),
+    };
     if let Some(h) = held {
         return Ok(json_response(h));
     }
@@ -269,12 +284,9 @@ async fn status_handler(
     let fk = state.fathom_key.clone();
     let present = true;
     let prepared = in_org!(state, signed, organisation, |tx, auth| {
-        match fk.as_ref() {
-            None => Err(VaultError::NoServerKey),
-            Some(fk) => mon::prepare_status(&tx, &auth, fk, present, &design).await,
-        }
+        mon::prepare_status(&tx, &auth, fk.as_deref(), present, &design).await
     });
-    let prepared = match prepared {
+    let (prepared, devices) = match prepared {
         Ok(p) => p,
         Err(VaultError::NotAllowed(why)) => return Ok(unavailable(why)),
         Err(e) => return Err(e.into()),
@@ -284,7 +296,15 @@ async fn status_handler(
         let one = match &p.request {
             Err(why) => mon::source_answer(&p.source, Err(why)),
             Ok(request) => match reading::ask(transport.as_ref(), request.clone()).await {
-                Ok(a) => mon::source_answer(&p.source, Ok(&a)),
+                Ok(mut a) => {
+                    // Only this design's devices leave here, held or shown.
+                    if let Json::Obj(m) = &mut a {
+                        if let Some(r) = m.get_mut("reading") {
+                            mon::narrow(r, &devices);
+                        }
+                    }
+                    mon::source_answer(&p.source, Ok(&a))
+                }
                 Err(_) => mon::source_answer(&p.source, Err("the device reader did not answer")),
             },
         };

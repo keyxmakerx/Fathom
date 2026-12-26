@@ -14757,18 +14757,48 @@ async fn monitoring_sources_are_a_stewards_only_a_shown_certificate_is_pinned_an
     assert_eq!(status, "200");
     let before = calls.load(std::sync::atomic::Ordering::SeqCst);
 
-    // A reader of the design (no Draw) sees nothing read yet; a person who can draw reads it,
-    // and it is held for two minutes without asking again.
+    // The reader answers a target at 10.20.0.5, but this design has no such device: nothing of
+    // it is shown, held or served to anyone who can read this design (another folder's targets
+    // never reach a person who is not shown that device).
     let (_, body) = call(addr, steward, "GET", &status_path, b"").await;
     let text = String::from_utf8_lossy(&body).to_string();
+    assert!(text.contains("\"outcome\":\"read\""), "{text}");
     assert!(
-        text.contains("\"outcome\":\"read\"") && text.contains("\"health\":\"down\""),
+        !text.contains("10.20.0.5") && !text.contains("\"health\""),
         "{text}"
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+    let asked = calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(asked, before + 1);
     let (_, again) = call(addr, steward, "GET", &status_path, b"").await;
-    assert!(String::from_utf8_lossy(&again).contains("\"health\":\"down\""));
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+    assert!(!String::from_utf8_lossy(&again).contains("10.20.0.5"));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        asked,
+        "held, not asked again"
+    );
+    // A reader of the design with reading switched off is served nothing, held or not.
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":false,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (_, off) = call(addr, &drawer, "GET", &status_path, b"").await;
+    assert!(
+        String::from_utf8_lossy(&off).contains("reading is off"),
+        "{}",
+        String::from_utf8_lossy(&off)
+    );
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
 
     // A row edited in the database fails closed: nothing is sent to it, whatever it became.
     let db = support::superuser_client_on_test_database().await;

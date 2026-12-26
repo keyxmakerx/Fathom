@@ -29,9 +29,9 @@ import { refusalSentence } from '../../engine/mirror';
 import { buildCsv } from '../../print/csv';
 import { AiIdeasPanel, aiIdeasTab, useAiIdeas } from '../ai/AiIdeas';
 import { FoundPanel, foundTab, waitingCount } from '../found/FoundPanel';
-import { monitorDots } from '../found/monitor';
+import { monitorDots, monitorProblem } from '../found/monitor';
 import { dotsByChassis } from '../found/status';
-import { StatusDotsContext, useFound, useMonitor, useStatus } from '../found/useFound';
+import { MonitorProblemContext, StatusDotsContext, useFound, useMonitor, useStatus } from '../found/useFound';
 import { AiPreviewContext, createAiPreviewStore, drawnPreview } from '../ai/aiPreview';
 import { decideIdea, fetchIdeaChange, type AiIdea } from '../../api/ai';
 import { readChange, type Change } from '../../document/change';
@@ -922,6 +922,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const status = useStatus(organisationId, designId, statusOn);
   // Prometheus and Alertmanager (ADR-0115) are read beside Zabbix; the server answers quietly when none is listed.
   const monitor = useMonitor(organisationId, designId, readingOn);
+  const monitorWhy = useMemo(() => (readingOn ? monitorProblem(monitor.answer) : null), [readingOn, monitor.answer]);
   const statusDots = useMemo(() => {
     if (doc == null) return null;
     const zabbix = statusOn ? dotsByChassis(doc, status.answer, status.now) : new Map();
@@ -1474,7 +1475,9 @@ export function DesignPlace(props: DesignPlaceProps) {
                 <CollabContext.Provider value={collab}>
                   <WorkPlaceContext.Provider value={workPlace}>
                     <ElementHistoryContext.Provider value={elementHistory}>
-                      <StatusDotsContext.Provider value={statusDots}>{place}</StatusDotsContext.Provider>
+                      <StatusDotsContext.Provider value={statusDots}>
+                        <MonitorProblemContext.Provider value={monitorWhy}>{place}</MonitorProblemContext.Provider>
+                      </StatusDotsContext.Provider>
                     </ElementHistoryContext.Provider>
                   </WorkPlaceContext.Provider>
                 </CollabContext.Provider>

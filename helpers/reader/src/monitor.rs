@@ -189,6 +189,9 @@ pub const SILENCES: Shape = Shape::Arr(&Shape::Obj(&[
     ),
 ]));
 
+/// What the targets of one answer may weigh, leaving room in the 1 MiB frame for the rest.
+const FRAME_BUDGET: usize = 900 * 1024;
+
 #[derive(Default)]
 struct Cut {
     incomplete: Vec<String>,
@@ -293,6 +296,30 @@ fn host_of(s: &str) -> String {
             h.to_string()
         }
         _ => s.to_string(),
+    }
+}
+
+/// A label that may be a URL or `user:pass@host:port`: the part before the last `@` in its
+/// authority is dropped, so a login written into an instance never leaves the reader.
+fn strip_userinfo(s: &str) -> String {
+    let (scheme, rest) = match s.split_once("://") {
+        Some((a, b)) => (Some(a), b),
+        None => (None, s),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (auth, tail) = rest.split_at(end);
+    let auth = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    match scheme {
+        Some(a) => format!("{a}://{auth}{tail}"),
+        None => format!("{auth}{tail}"),
+    }
+}
+
+/// An `instance` label: userinfo stripped first, then the usual gate.
+fn instance_text(v: Option<&Value>, cut: &mut Cut) -> Value {
+    match v.and_then(Value::as_str) {
+        Some(s) => text(Some(&Value::String(strip_userinfo(s))), cut),
+        None => Value::Null,
     }
 }
 
@@ -433,18 +460,22 @@ pub fn read(
 
 /// Distinct job names with how many targets each has and how many are down, most first.
 fn job_list(targets: &[Value], cut: &mut Cut) -> Value {
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut by: Vec<(String, u64, u64)> = Vec::new();
     for t in targets {
         let Value::String(name) = word(t.pointer("/labels/job"), cut) else {
             continue;
         };
         let down = u64::from(health(t.get("health")) == "down");
-        match by.iter_mut().find(|j| j.0 == name) {
-            Some(j) => {
-                j.1 += 1;
-                j.2 += down;
+        match at.get(&name) {
+            Some(&i) => {
+                by[i].1 += 1;
+                by[i].2 += down;
             }
-            None => by.push((name, 1, down)),
+            None => {
+                at.insert(name.clone(), by.len());
+                by.push((name, 1, down));
+            }
         }
     }
     by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -459,6 +490,7 @@ fn job_list(targets: &[Value], cut: &mut Cut) -> Value {
 /// The counted jobs' targets: their job, scrape address host, health and what it last said.
 fn target_list(targets: &[Value], jobs: &[String], cut: &mut Cut) -> Value {
     let mut out = Vec::new();
+    let mut bytes = 0usize;
     for t in targets {
         let Value::String(job) = word(t.pointer("/labels/job"), cut) else {
             continue;
@@ -466,12 +498,13 @@ fn target_list(targets: &[Value], jobs: &[String], cut: &mut Cut) -> Value {
         if !jobs.contains(&job) {
             continue;
         }
-        if out.len() >= MAX_TARGETS {
+        // The answer must fit the 1 MiB frame whatever the monitor sent: stop short, and say so.
+        if out.len() >= MAX_TARGETS || bytes > FRAME_BUDGET {
             cut.count("targets past the first 3000");
             cut.mark("targets");
             continue;
         }
-        let instance = text(t.pointer("/labels/instance"), cut);
+        let instance = instance_text(t.pointer("/labels/instance"), cut);
         let probed = t
             .pointer("/discoveredLabels/__param_target")
             .and_then(Value::as_str);
@@ -482,14 +515,16 @@ fn target_list(targets: &[Value], jobs: &[String], cut: &mut Cut) -> Value {
             .or(scraped)
             .map(host_of)
             .map_or(Value::Null, |h| text(Some(&Value::String(h)), cut));
-        out.push(json!({
+        let one = json!({
             "job": job,
             "instance": instance,
             "host": host,
             "health": health(t.get("health")),
             "error": text(t.get("lastError"), cut),
             "scrapedAt": when(t.get("lastScrape")),
-        }));
+        });
+        bytes += one.to_string().len() + 1;
+        out.push(one);
     }
     json!({"targets": out})
 }
@@ -515,7 +550,7 @@ fn alert_list(v: &Value, cut: &mut Cut) -> Vec<Value> {
             json!({
                 "name": text(a.pointer("/labels/alertname"), cut),
                 "severity": text(a.pointer("/labels/severity"), cut),
-                "instance": text(a.pointer("/labels/instance"), cut),
+                "instance": instance_text(a.pointer("/labels/instance"), cut),
                 "hostname": text(a.pointer("/labels/hostname"), cut),
                 "device": text(a.pointer("/labels/device"), cut),
                 "since": when(a.get("startsAt")),
@@ -539,16 +574,30 @@ fn silence_list(v: &Value, cut: &mut Cut) -> Vec<Value> {
     all.iter()
         .take(MAX_SILENCES)
         .map(|s| {
-            let matchers: Vec<Value> = s
+            let raw = s
                 .get("matchers")
                 .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice)
+                .map_or(&[][..], Vec::as_slice);
+            if raw.len() > MAX_MATCHERS {
+                cut.mark("silences");
+            }
+            let matchers: Vec<Value> = raw
                 .iter()
                 .take(MAX_MATCHERS)
                 .map(|m| {
+                    // A matcher that was cut or stopped cannot be read as written.
+                    let long = m
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v.chars().count() > TEXT);
+                    let value = text(m.get("value"), cut);
+                    let name = word(m.get("name"), cut);
+                    if long || value.is_null() || name.is_null() {
+                        cut.mark("silences");
+                    }
                     json!({
-                        "name": word(m.get("name"), cut),
-                        "value": text(m.get("value"), cut),
+                        "name": name,
+                        "value": value,
                         "regex": matches!(m.get("isRegex"), Some(Value::Bool(true))),
                         "equal": !matches!(m.get("isEqual"), Some(Value::Bool(false))),
                     })

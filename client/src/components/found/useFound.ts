@@ -19,6 +19,8 @@ export type FoundLoad =
 
 /** Each drawn chassis's dot, for the canvas; null when no source is read for this design. */
 export const StatusDotsContext = createContext<ReadonlyMap<string, Dot> | null>(null);
+/** Why the monitors are not read for this person (reading off, no login of their own, a failed read), or null. */
+export const MonitorProblemContext = createContext<string | null>(null);
 
 function words(e: unknown): string {
   return e instanceof Error ? e.message : 'That did not work.';
