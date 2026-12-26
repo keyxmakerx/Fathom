@@ -377,6 +377,36 @@ async function runProof(ctx) {
   await A.getByTestId('save-jobs').click();
   check('5. the counted job is saved', !!(await until(async () => (await A.getByTestId('save-jobs').isDisabled()) && /this job/i.test(await A.getByTestId('save-jobs').innerText()), 15000)));
 
+  // ---- 5b. A source row put in by hand cannot be trusted: shown apart, to be removed (#586's look card) --------------
+  if (process.env.FATHOM_UNTRUSTED_SHOTS) {
+    const su = 'postgres://postgres:postgres@127.0.0.1:5432/' + DB_NAME;
+    const q = (sql) => sh('psql', [su, '-qAtc', sql]).trim();
+    const acct = q(`select id from accounts where email = '${PEOPLE.ann.address}'`);
+    const org = q(`select organisation_id from memberships where account_id = '${acct}' limit 1`);
+    q(`insert into device_read_sources (organisation_id, id, system, name, address, port, path, login, added_by) values ('${org}', '01JZZZZZZZZZZZZZZZZZZZZZZZ', 'zabbix', 'Zabbix in the lab', '10.20.1.6', 443, '/z', '01JZZZZZZZZZZZZZZZZZZZZZZY', '${acct}')`);
+    await A.reload();
+    if (!(await A.getByTestId('steward-device-reading').isVisible({ timeout: 4000 }).catch(() => false))) {
+      await A.getByRole('tab', { name: 'Steward' }).click();
+      await A.getByTestId('rail-device-reading').click();
+    }
+    await A.getByTestId('source-untrusted').waitFor({ timeout: 15000 }).catch(async (e) => { console.log('DBG', (await A.getByTestId('steward-device-reading').innerText().catch(() => 'no page')).slice(0, 1500), q("select id, name, removed_at, length(login), row_seal is null from device_read_sources")); throw e; });
+    check('5b. a row put in by hand is shown as one that cannot be trusted, with a way to remove it', (await A.getByTestId('source-row').getByRole('button', { name: 'Remove' }).count()) >= 1);
+    await A.getByTestId('device-reading-sources').scrollIntoViewIfNeeded();
+    const dir = process.env.FATHOM_UNTRUSTED_SHOTS + '/';
+    mkdirSync(dir, { recursive: true });
+    for (const [scheme, vp] of [['light', VIEWPORT], ['dark', VIEWPORT], ['phone', { width: 390, height: 844 }]]) {
+      await A.emulateMedia({ colorScheme: scheme === 'dark' ? 'dark' : 'light' });
+      await A.setViewportSize(vp);
+      await A.waitForTimeout(400);
+      await A.getByTestId('device-reading-sources').scrollIntoViewIfNeeded();
+      await A.screenshot({ path: `${dir}sources-untrusted-${scheme}.png`, fullPage: scheme === 'phone' });
+    }
+    await A.emulateMedia({ colorScheme: 'light' });
+    await A.setViewportSize(VIEWPORT);
+    q(`delete from device_read_sources where id = '01JZZZZZZZZZZZZZZZZZZZZZZZ'`);
+    await A.reload();
+  }
+
   // ---- 6. A design opens: the status is read with the login and the pin ---------------------------------------------------
   const b2 = seenByReader.length;
   await A.getByRole('tab', { name: 'Designs' }).click();
@@ -388,6 +418,7 @@ async function runProof(ctx) {
   check('7. the row was read (RLS bypassed as the owner)', dump.includes('prometheus'));
   check('7. the stored source row holds no password', !dump.includes(PROM_PASS));
   check('7. the row holds the pin and the counted job', dump.includes(CERT) && dump.includes('blackbox'));
+
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });
