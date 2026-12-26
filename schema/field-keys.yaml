@@ -787,3 +787,8 @@ fields:
   PowerSupply.missing_since: 916
   PassiveNode.missing_since: 917
   StockItem.missing_since: 918
+  # 0.56: warranty end (ADR-0110); 924 stays free
+  StockItem.warranty_end: 920
+  Chassis.warranty_end: 921
+  Card.warranty_end: 922
+  PowerSupply.warranty_end: 923

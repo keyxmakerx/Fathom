@@ -262,7 +262,8 @@ fn schema_version_is_the_trees() {
     // #295); MINOR. (Built at 0.47, renumbered 0.51 in combined PR 7.)
     // 0.54 -> 0.55: missing and written off (ADR-0110): nine optional fields (910-918), one enum
     // variant.
-    assert_eq!(SCHEMA_VERSION, "0.55");
+    // 0.55 -> 0.56: warranty end (920-923), optional dates; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.56");
 }
 
 #[test]
@@ -825,8 +826,9 @@ fn dispatch_names_every_registry_key() {
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
     // 647 -> 656: missing and written off (910-918), schema 0.55.
+    // 656 -> 660: warranty end (920-923), schema 0.56.
     // 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890), `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(FIELD_KEYS.len(), 656, "the registry grew or shrank");
+    assert_eq!(FIELD_KEYS.len(), 660, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

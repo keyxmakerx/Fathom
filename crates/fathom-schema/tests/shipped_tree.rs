@@ -109,6 +109,7 @@ fn shipped_tree_declaration_counts_hold() {
     // (790-799).
     // BIG-IP HA pairs (schema 0.54, #444): +2 edges (`FloatsIn`, `OfUnit`), +3 keys (900-902).
     // Missing and written off (schema 0.55, ADR-0110): +9 keys (910-918); no kind, edge or class.
+    // Warranty end (schema 0.56, ADR-0110): +4 keys (920-923); no kind, edge or class.
     assert_eq!(tree.kinds.len(), 106, "kind count");
     assert_eq!(tree.edges.len(), 164, "edge count (108 + 8 derived)");
     // Custom-field values (2026-10-02, schema 0.16): +1 kind (`FieldValue`), +1 edge
@@ -146,8 +147,9 @@ fn shipped_tree_declaration_counts_hold() {
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
     // 647 -> 656: missing and written off (910-918), schema 0.55.
+    // 656 -> 660: warranty end (920-923), schema 0.56.
     // 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890), `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(fk.entries.len(), 656, "field-key registry entries");
+    assert_eq!(fk.entries.len(), 660, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -263,9 +265,10 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.53 -> 0.54: BIG-IP HA pairs (#444): three optional fields and two reference edges; MINOR.
     // 0.54 -> 0.55: missing and written off (ADR-0110): nine optional fields and `missing` on
     // `StockItem.state`; MINOR.
+    // 0.55 -> 0.56: warranty end (920-923), four optional dates; MINOR.
     // 0.51 -> 0.52: a lesson step's `walk` (870), an optional bool; MINOR.
     // 0.50 -> 0.51: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
-    assert_eq!(tree.version.as_deref(), Some("0.55"));
+    assert_eq!(tree.version.as_deref(), Some("0.56"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

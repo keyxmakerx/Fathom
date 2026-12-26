@@ -212,3 +212,7 @@ The two are declared BEFORE `other` rather than appended after it, and that is d
 ## 0.55
 
 0.55 is missing and written off, step 1 of the inventory work (the approved card `inventory-stack-2026-12-22`, ADR-0110). Nine optional fields, field keys 910-918: StockItem.off_reason (910: broken, lost, stolen, sold, recycled, sent_back), StockItem.wiped (911: yes, no, nothing_on_it), StockItem.condition (912: new, refurbished, used), Chassis.condition (913, the same words), and missing_since, a Date, on Chassis (914), Card (915), PowerSupply (916), PassiveNode (917) and StockItem (918). StockItem.state gains `missing` at the end of its list; the stored value `retired` is unchanged and is shown as Written off. No default is invented: absent reads as not recorded. 62 §16.2: new optional fields and a new enum value are minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.54.
+
+## 0.56
+
+0.56 is the day a warranty ends (the inventory work's step 3, ADR-0110). Four optional fields of type Date, field keys 920-923: StockItem.warranty_end (920), Chassis.warranty_end (921), Card.warranty_end (922) and PowerSupply.warranty_end (923). 924 stays free. A fitted optic is a value on its port and not a node, so it carries no date. 62 §16.2: new optional fields are minor. Nothing removed, retyped or reordered. Whole change = MINOR. The reader still opens 0.10 to 0.55.

@@ -3,7 +3,7 @@
 
 /** `schema.yaml`'s declared `schema.version`, verbatim (62 §16.1). Mirrors
  * `fathom_ir::generated::SCHEMA_VERSION` — same source, both emitters. */
-export const SCHEMA_VERSION = "0.55";
+export const SCHEMA_VERSION = "0.56";
 
 /** Node kinds, declaration order (62 §2.3). */
 export type NodeKind =
@@ -563,7 +563,7 @@ export const DERIVED_EDGE_KINDS: readonly DerivedEdgeKind[] = [
 /** `schema.oldest_readable`. Mirrors `fathom_ir::generated::OLDEST_READABLE_SCHEMA_VERSION`. */
 export const OLDEST_READABLE_SCHEMA_VERSION = "0.10";
 /** The older headers a reader accepts. Mirrors `fathom_ir::generated::ACCEPTED_OLDER_SCHEMA_VERSIONS`. */
-export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54"];
+export const ACCEPTED_OLDER_SCHEMA_VERSIONS: readonly string[] = ["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55"];
 /** The minor that first declared a node kind (`since:`); absent when as old as the oldest readable. */
 export const NODE_KIND_SINCE: Readonly<Partial<Record<NodeKind, number>>> = {
   NatPool: 39,
@@ -765,7 +765,7 @@ export const VPN_MODE_VARIANTS: readonly VpnMode[] = ["route_based", "policy_bas
 export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   Site: ["name", "code", "address", "timezone", "criticality"],
   Device: ["hostname", "platform", "os_version", "role", "domain_name", "management_address", "cluster_id", "default_cross_zone_action", "default_inbound_action", "aggregate_device_count", "reth_count", "name_conformance", "firmware_hold", "firmware_target", "ha_group"],
-  Chassis: ["member_index", "model", "serial", "slots", "drawn_model", "drawn_version", "hostname", "condition", "missing_since"],
+  Chassis: ["member_index", "model", "serial", "slots", "drawn_model", "drawn_version", "hostname", "condition", "missing_since", "warranty_end"],
   RedundancyGroup: ["number", "node_priority", "preempt", "hold_down_interval", "gratuitous_arp_count", "name"],
   ExternalPeer: ["label", "address", "organisation", "contact", "platform_guess", "far_design", "far_element"],
   Interface: ["name", "form", "description", "admin_up", "mtu", "speed", "duplex", "flow_control", "vlan_tagging", "vlan_aware"],
@@ -815,7 +815,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   LayoutPin: ["x", "y"],
   Rack: ["label", "height_u", "unit_numbering", "row", "bay"],
   DhcpRelay: ["server", "group_name", "maximum_hop_count", "minimum_wait_time"],
-  PowerSupply: ["slot", "serial", "model", "missing_since"],
+  PowerSupply: ["slot", "serial", "model", "missing_since", "warranty_end"],
   Surface: ["label", "form", "width_mm", "height_mm"],
   Capture: ["text", "platform", "line_count", "shape"],
   Note: ["text", "how", "line_count"],
@@ -839,12 +839,12 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   OverlayNetwork: ["name", "provider", "range", "note"],
   Lesson: ["title", "summary", "author", "published_at", "source_design"],
   LessonStep: ["ordinal", "kind", "title", "body", "hint", "after", "explainer", "answer", "trace_from", "trace_to", "flow", "expect_trace", "expect_crosses", "expect_stop", "expect_first_match", "expect_rule", "expect_now", "walk"],
-  Card: ["slot", "name", "model", "serial", "missing_since"],
+  Card: ["slot", "name", "model", "serial", "missing_since", "warranty_end"],
   FloorPlan: ["floor", "name", "file_id", "sha256", "width_px", "height_px", "um_per_px"],
   Room: ["label", "floor"],
   RoomCorner: ["x_mm", "y_mm", "seq"],
   Store: ["name", "place", "note"],
-  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking", "version", "platform", "off_reason", "wiped", "condition", "missing_since"],
+  StockItem: ["part", "model", "name", "serial", "count", "state", "bin", "optic", "due", "rma", "lent_to", "came_from", "note", "assigned_to", "ticket", "carrier", "tracking", "version", "platform", "off_reason", "wiped", "condition", "missing_since", "warranty_end"],
   StockLevel: ["model", "at_least"],
   IpamVrf: ["name", "route_distinguisher", "enforce_unique", "import_targets", "export_targets", "note"],
   IpamRouteTarget: ["value", "note"],
@@ -1529,4 +1529,8 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "PowerSupply.missing_since": 916,
   "PassiveNode.missing_since": 917,
   "StockItem.missing_since": 918,
+  "StockItem.warranty_end": 920,
+  "Chassis.warranty_end": 921,
+  "Card.warranty_end": 922,
+  "PowerSupply.warranty_end": 923,
 };

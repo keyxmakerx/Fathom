@@ -216,6 +216,11 @@ mod body {
         pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(914))
         }
+        /// `Chassis.warranty_end` — `Date`, card `0..1`, emit `—`.
+        /// 0.56: the last day of its warranty. Absent: nobody said.
+        pub fn warranty_end<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(921))
+        }
     }
     /// Typed reads for `RedundancyGroup` fields.
     pub mod redundancy_group {
@@ -1784,6 +1789,11 @@ mod body {
         pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(916))
         }
+        /// `PowerSupply.warranty_end` — `Date`, card `0..1`, emit `—`.
+        /// 0.56: the last day of its warranty. Absent: nobody said.
+        pub fn warranty_end<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(923))
+        }
     }
     /// Typed reads for `Surface` fields.
     pub mod surface {
@@ -2509,6 +2519,11 @@ mod body {
         pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(915))
         }
+        /// `Card.warranty_end` — `Date`, card `0..1`, emit `—`.
+        /// 0.56: the last day of its warranty. Absent: nobody said.
+        pub fn warranty_end<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(922))
+        }
     }
     /// Typed reads for `FloorPlan` fields.
     pub mod floor_plan {
@@ -2713,6 +2728,11 @@ mod body {
         /// 0.55 — the day it was marked missing (state missing).
         pub fn missing_since<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(918))
+        }
+        /// `StockItem.warranty_end` — `Date`, card `0..1`, emit `—`.
+        /// 0.56: the last day of its warranty. It goes with the item when it is fitted, taken out or swapped. Absent: nobody said.
+        pub fn warranty_end<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Date, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(920))
         }
     }
     /// Typed reads for `StockLevel` fields.
@@ -4010,6 +4030,10 @@ mod body {
             916 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
             917 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
             918 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            920 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            921 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            922 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
+            923 => Some((core::any::TypeId::of::<crate::scalar::Date>(), "crate::scalar::Date")),
             _ => None,
         }
     }
@@ -4674,6 +4698,10 @@ mod body {
             916 => crate::canon::slot_to::<crate::scalar::Date>(916, "crate::scalar::Date", value),
             917 => crate::canon::slot_to::<crate::scalar::Date>(917, "crate::scalar::Date", value),
             918 => crate::canon::slot_to::<crate::scalar::Date>(918, "crate::scalar::Date", value),
+            920 => crate::canon::slot_to::<crate::scalar::Date>(920, "crate::scalar::Date", value),
+            921 => crate::canon::slot_to::<crate::scalar::Date>(921, "crate::scalar::Date", value),
+            922 => crate::canon::slot_to::<crate::scalar::Date>(922, "crate::scalar::Date", value),
+            923 => crate::canon::slot_to::<crate::scalar::Date>(923, "crate::scalar::Date", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5336,6 +5364,10 @@ mod body {
             916 => crate::canon::slot_from::<crate::scalar::Date>(j),
             917 => crate::canon::slot_from::<crate::scalar::Date>(j),
             918 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            920 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            921 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            922 => crate::canon::slot_from::<crate::scalar::Date>(j),
+            923 => crate::canon::slot_from::<crate::scalar::Date>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
