@@ -144,7 +144,7 @@ async fn serve() -> Result<ExitCode, ExitCode> {
     });
     // The log shipping worker opens an HTTPS token's vault login under the same key.
     let ship_fathom_key = fathom_key.clone();
-    let designs = fathom_server::design_api::DesignApiState {
+    let mut designs = fathom_server::design_api::DesignApiState {
         sessions: Arc::clone(&sessions),
         watch: Arc::clone(&watch),
         ring: Arc::clone(&ring),
@@ -160,6 +160,7 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         device_reader: device_reader.clone(),
         engines: Some(Arc::clone(&engine_ctx)),
         log_ship: Arc::new(config.log_ship.clone()),
+        in_app_ai: None,
     };
 
     // The operator plane. ADR-0055 decision 3: the quorum is `min(2, live
@@ -170,12 +171,17 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         Arc::clone(&ring),
         deployment.clone(),
     ));
+    designs.in_app_ai =
+        Some(Arc::clone(&operators) as Arc<dyn fathom_server::in_app_ai_ask::Runtime>);
     operators.set_ai_hosts(config.ai_hosts.clone());
     match fathom_server::vault_outside::https::Https::for_ai(
         config.ai_hosts.clone(),
         config.ai_ca.as_deref(),
     ) {
-        Ok(net) => operators.set_ai_call(Arc::new(net), config.ai_daily_calls),
+        Ok(net) => {
+            operators.set_ai_call(Arc::new(net), config.ai_daily_calls);
+            operators.set_ai_ask_caps(config.ai_person_daily_asks, config.ai_org_daily_asks);
+        }
         Err(e) => tracing::warn!(error = %e, "Fathom's own AI cannot reach a provider"),
     }
 

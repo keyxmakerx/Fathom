@@ -309,11 +309,15 @@ preflight could not be established from the build machine (it cannot reach the A
 answers it with a stand-in. If real browsers show "Not checked yet" for everything, that is the
 first thing to look at.
 
-### Fathom's own AI (ADR-0109, settings and a connection test so far)
+### Fathom's own AI (ADR-0109)
 
-Off by default; nothing is saved until an admin saves it on Admin › AI. **The only call Fathom makes to a
-model is the connection test** (Admin › AI › Test connection): one fixed line, no design text. Nothing else
-calls it yet.
+Off by default; nothing is saved until an admin saves it on Admin › AI. Fathom calls the model for two things:
+the connection test (Admin › AI › Test connection: one fixed line, no design text) and **a person's question about
+a design** (command palette: Ask AI about this design). A question sends the provider the design's *layout reading*
+(names, kinds and links; never addresses, notes, secrets, captured output or files) and the question, and nothing
+else. It needs the organisation's AI setting on with that person among those allowed, the person's own right to read
+the design, and the design not marked never-to-a-model or in a folder kept from AI. The model has no tools and its
+answer is shown as plain text.
 
 - **`FATHOM_AI_HOSTS`**: comma-separated host names (no scheme, port or path; port 443 is used) of
   OpenAI-compatible servers, a self-hosted one included, that an admin may pick. Unset offers none. A hosted
@@ -330,6 +334,10 @@ calls it yet.
 - **`FATHOM_AI_CA`**: a PEM file of certificates trusted beside Mozilla's roots, for a self-hosted server behind a
   private CA. There is no switch that skips verification. A call waits at most 120 seconds and reads at most 1 MiB of
   answer. TLS 1.3, and 1.2 with ECDHE and an AEAD suite only, are offered.
+- **`FATHOM_AI_PERSON_DAILY_ASKS`** (default 20) and **`FATHOM_AI_ORG_DAILY_ASKS`** (default 200): the most questions one
+  person, and one organisation, may put to Fathom's own AI in a day (UTC). Each question sent is on the organisation chain
+  twice (`in_app_ai_asked`: *attempted* before it is sent, then its outcome and the tokens counted), never with the
+  question, the answer or the key.
 - **`FATHOM_AI_DAILY_CALLS`**: the most calls to the provider in a day (UTC), for the whole server; 1 to 100000,
   unset is 100. A call past it is refused and says so. Every call, made or refused for the cap, is on the site
   chain with the provider, host, model, who asked and the tokens counted, and never the prompt, the answer or the key.

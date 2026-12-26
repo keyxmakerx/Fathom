@@ -152,6 +152,9 @@ pub struct DesignApiState {
     pub engines: Option<Arc<crate::engines::EngineContext>>,
     /// Sign-off d49: the operator's log servers and the bounds on what waits for them.
     pub log_ship: Arc<crate::log_ship::LogShipConfig>,
+    /// ADR-0109 step 4: what answers a person's question about a design (the saved AI setting, how
+    /// to reach the provider, the day's caps). `None` and the ask route says there is no AI.
+    pub in_app_ai: Option<Arc<dyn crate::in_app_ai_ask::Runtime>>,
 }
 
 /// Read every vendor directory under `<root>/corpus/catalogue/` into one flat
@@ -423,6 +426,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
         .merge(ai_block_routes::routes())
+        .merge(ai_ask_routes::routes())
         .merge(mail_routes::routes())
         .merge(shared_view_routes::routes())
         .merge(unsorted_routes::routes())
@@ -478,6 +482,7 @@ mod ai_routes;
 mod body;
 mod device_read_routes;
 // The engine version each design reads with (ADR-0044 Rule 4).
+mod ai_ask_routes;
 mod ai_block_routes;
 mod discovery_routes;
 mod drawn_model_routes;

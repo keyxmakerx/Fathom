@@ -954,6 +954,8 @@ pub struct OperatorStore {
     ai_net: std::sync::OnceLock<Arc<dyn crate::vault_outside::Net>>,
     /// `FATHOM_AI_DAILY_CALLS`.
     ai_daily_calls: std::sync::OnceLock<u32>,
+    /// `FATHOM_AI_PERSON_DAILY_ASKS` and `FATHOM_AI_ORG_DAILY_ASKS`.
+    ai_ask_caps: std::sync::OnceLock<(u32, u32)>,
 }
 
 /// The most tokens one call is counted as, whatever a provider claims: a hostile server must not
@@ -986,6 +988,7 @@ impl OperatorStore {
             ai_hosts: std::sync::OnceLock::new(),
             ai_net: std::sync::OnceLock::new(),
             ai_daily_calls: std::sync::OnceLock::new(),
+            ai_ask_caps: std::sync::OnceLock::new(),
         }
     }
 
@@ -1005,6 +1008,33 @@ impl OperatorStore {
     pub fn set_ai_call(&self, net: Arc<dyn crate::vault_outside::Net>, daily_calls: u32) {
         let _ = self.ai_net.set(net);
         let _ = self.ai_daily_calls.set(daily_calls);
+    }
+
+    /// The most questions about designs one person, and one organisation, may put to Fathom's own AI
+    /// in a day. Set once at startup.
+    pub fn set_ai_ask_caps(&self, person: u32, organisation: u32) {
+        let _ = self.ai_ask_caps.set((person, organisation));
+    }
+
+    /// What answering a question needs: how to reach the provider, and the two day caps.
+    pub fn ai_ask_runtime(&self) -> Option<(Arc<dyn crate::vault_outside::Net>, u32, u32)> {
+        let net = self.ai_net.get()?;
+        let (person, organisation) = self.ai_ask_caps.get().copied().unwrap_or((20, 200));
+        Some((Arc::clone(net), person, organisation))
+    }
+
+    /// The saved AI setting, checked, or `None` when nothing is saved or what is saved is no longer
+    /// allowed (a host dropped from `FATHOM_AI_HOSTS`). The key stays inside.
+    pub async fn in_app_ai_settings(
+        &self,
+    ) -> Result<Option<crate::in_app_ai::AiSettings>, OperatorError> {
+        let Some(value) = self
+            .effective_setting(crate::in_app_ai::SETTING_KEY)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(crate::in_app_ai::parse_value(&value, self.ai_hosts()).ok())
     }
 
     pub fn ai_hosts(&self) -> &[String] {

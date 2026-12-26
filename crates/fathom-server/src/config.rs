@@ -126,6 +126,11 @@ pub struct Config {
     /// ADR-0109. `FATHOM_AI_CA`: a PEM file of certificates to trust beside Mozilla's roots, for a
     /// self-hosted AI server behind a private CA. There is no switch that skips verification.
     pub ai_ca: Option<std::path::PathBuf>,
+    /// ADR-0109 step 4. `FATHOM_AI_PERSON_DAILY_ASKS` (default 20) and `FATHOM_AI_ORG_DAILY_ASKS`
+    /// (default 200): the most questions about designs one person, and one organisation, may put to
+    /// Fathom's own AI in a day (UTC). 1 to 100000.
+    pub ai_person_daily_asks: u32,
+    pub ai_org_daily_asks: u32,
     /// Sign-off d49. `FATHOM_LOG_SHIPPING_HOSTS`: comma-separated entries, `host` or
     /// `ORGANISATION_ID=host` (a name or IPv4 address, never an IPv6 literal), a Steward may
     /// ship the organisation's trail to; unset offers none.
@@ -622,6 +627,19 @@ impl Config {
             .map(|v| std::path::PathBuf::from(v.trim()));
         let outside_vault_hosts = host_list(&get, "FATHOM_OUTSIDE_VAULT_HOSTS")?;
         let ai_hosts = host_list(&get, "FATHOM_AI_HOSTS")?.unwrap_or_default();
+        let ask_cap = |variable: &'static str, default: u32| -> Result<u32, ConfigError> {
+            match get(variable).filter(|v| !v.trim().is_empty()) {
+                None => Ok(default),
+                Some(v) => v
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=100_000).contains(n))
+                    .ok_or(ConfigError::Unparseable { variable }),
+            }
+        };
+        let ai_person_daily_asks = ask_cap("FATHOM_AI_PERSON_DAILY_ASKS", 20)?;
+        let ai_org_daily_asks = ask_cap("FATHOM_AI_ORG_DAILY_ASKS", 200)?;
         let ai_ca = get("FATHOM_AI_CA")
             .filter(|v| !v.trim().is_empty())
             .map(|v| std::path::PathBuf::from(v.trim()));
@@ -929,6 +947,8 @@ impl Config {
             ai_hosts,
             ai_daily_calls,
             ai_ca,
+            ai_person_daily_asks,
+            ai_org_daily_asks,
             log_ship,
             passbolt_helper,
             audit_syslog,

@@ -18,6 +18,18 @@ shapes, TLS and SSRF, in `/mnt/project-files/briefs/in-app-ai/lookups-2026-12-25
 regional, pricing or terms behaviour is marked *not established* and must be looked up, with source and date, before
 this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
 
+## As built, step 4 (2026-12-26): a person's question about a design
+
+The model is sent one message: a fixed instruction, the design's layout reading (the connector's lowest tier, built by the
+same `ai_reading`), and the question. Who may ask is who may use a connected app (the organisation's AI setting and its
+list of people), and the reading stops where theirs does (the person's own Read right, folders kept from AI, designs marked
+never-to-a-model); every refusal reads the same as a design that is not there. A question that reads as a password or key
+is refused before anything is sent. Caps: per person and per organisation a day (migration `0334`). The call is filed
+*attempted* on the organisation chain in the transaction that reserves the count, then the outcome. A design larger than
+400 KiB of reading is refused, never cut short. The answer is plain text, never markup, never acted on; the model has no
+tools. Calls for review: the people allowed to use Fathom's own AI are the same list as those who may make connector keys;
+the question is checked with the redaction gate's text predicate, which can miss a secret a person disguises.
+
 ## As built, step 3 (2026-12-25): the first call, a connection test
 
 After the director's check (`reviews/in-app-ai/steps2-3-check.md`): the call is filed as *attempted* in the reservation

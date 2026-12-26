@@ -2818,6 +2818,66 @@ pub async fn open(
     })
 }
 
+/// The session for **Fathom's own AI** answering a signed-in person (ADR-0109 step 4): the same
+/// reading path as a connected app, with the person as the owner and no key of its own. It sees the
+/// layout tier only, can change nothing, and stops where a connected app stops: the server switch,
+/// the organisation's AI setting and its list of people who may use AI, folders kept from AI, and
+/// designs marked never to a model. The key here is a stand-in that exists nowhere but this
+/// transaction.
+pub async fn open_for_person(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    ctx: repo::TenantContext,
+    tenant_key: keys::DataKey,
+) -> Result<AiSession, AiError> {
+    // The caller's context was opened from their own session, which set the design capability from
+    // a verified membership; nothing here widens it.
+    let site = read_switch(tx, ring).await?;
+    if !site.allowed {
+        return Err(AiError::SiteOff);
+    }
+    let organisation = ctx.tenant().to_string();
+    let person = ctx.actor().to_string();
+    let policy = read_policy(tx, ring, &organisation, false).await?;
+    if !policy.allowed || !policy.makers.contains(&person) {
+        return Err(AiError::OrganisationOff);
+    }
+    let key = AiKey {
+        organisation,
+        id: "in-app".to_string(),
+        owner: person,
+        owner_name: String::new(),
+        kind: "in-app".to_string(),
+        public_key: None,
+        client_id: None,
+        label: "Fathom's own AI".to_string(),
+        scopes: Vec::new(),
+        sees: vec!["layout".to_string()],
+        may_recommend: false,
+        created_unix: 0,
+        created_seq: 0,
+        expires_unix: i64::MAX,
+        state: "live".to_string(),
+        changed_seq: 0,
+        disabled_unix: None,
+        disabled_by: None,
+        disabled_by_kind: None,
+        disabled_reason: None,
+        version: 0,
+        ai_account: None,
+        owner_email: String::new(),
+        may_change: false,
+        work: Vec::new(),
+    };
+    Ok(AiSession {
+        ctx,
+        tenant_key,
+        key,
+        policy,
+        levels: Levels([ai_work::Level::Off; 5]),
+    })
+}
+
 /// What a key may see and do now, every layer applied (card r54-ai-layers): its own tiers cut
 /// to the organisation's ceiling, and the strictest of the server's, the organisation's and its
 /// own levels. Nothing at all while the organisation has AI off or no longer names its owner.

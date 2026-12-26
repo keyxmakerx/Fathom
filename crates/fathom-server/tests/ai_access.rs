@@ -329,6 +329,16 @@ async fn app_with(
     ring: Arc<KeyRing>,
     connector: Option<Arc<fathom_server::oauth::Connector>>,
 ) -> axum::Router {
+    app_with_ai(pool, ring, connector, None).await
+}
+
+/// [`app_with`], with Fathom's own AI answering questions through `in_app_ai`.
+async fn app_with_ai(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    connector: Option<Arc<fathom_server::oauth::Connector>>,
+    in_app_ai: Option<Arc<dyn fathom_server::in_app_ai_ask::Runtime>>,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
     let api_state = fathom_server::api::ApiState {
@@ -371,6 +381,7 @@ async fn app_with(
         device_reader: None,
         engines: None,
         log_ship: Default::default(),
+        in_app_ai,
     };
     fathom_server::api::router(api_state)
         .merge(design_api::router(design_state))
@@ -8921,4 +8932,293 @@ async fn a_design_marked_never_to_a_model_is_not_listed_and_reads_as_not_found()
             "design_ai_blocked"
         ]
     );
+}
+
+/// A stand-in for what answers a question: a saved Anthropic setting, a provider that records what
+/// it was sent, and caps of two a person and ten an organisation.
+struct FakeAi {
+    seen: std::sync::Mutex<Vec<fathom_server::vault_outside::HttpRequest>>,
+}
+
+const FAKE_KEY: &str = "sk-ant-api03-ask-test-0123456789abcdef";
+
+struct FakeNet(Arc<FakeAi>);
+
+impl fathom_server::vault_outside::Net for FakeNet {
+    fn send(
+        &self,
+        req: fathom_server::vault_outside::HttpRequest,
+    ) -> fathom_server::vault_outside::NetFuture<'_> {
+        self.0.seen.lock().unwrap().push(req);
+        Box::pin(async {
+            Ok(fathom_server::vault_outside::HttpAnswer {
+                status: 200,
+                body: br#"{"content":[{"type":"text","text":"The uplink is on core-sw1."}],"stop_reason":"end_turn","usage":{"input_tokens":50,"output_tokens":7}}"#.to_vec(),
+            })
+        })
+    }
+}
+
+struct FakeRuntime(Arc<FakeAi>);
+
+impl fathom_server::in_app_ai_ask::Runtime for FakeRuntime {
+    fn settings(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Option<fathom_server::in_app_ai::AiSettings>>
+                + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async {
+            Some(fathom_server::in_app_ai::AiSettings {
+                provider: fathom_server::in_app_ai::Provider::Anthropic,
+                host: "api.anthropic.com".to_string(),
+                model: "claude-sonnet-5-6".to_string(),
+                key: fathom_server::secret::Secret::new(FAKE_KEY.to_string()),
+            })
+        })
+    }
+    fn reach(&self) -> Option<(Arc<dyn fathom_server::vault_outside::Net>, u32, u32)> {
+        Some((Arc::new(FakeNet(Arc::clone(&self.0))), 2, 10))
+    }
+}
+
+/// ADR-0109 step 4. A person asks about a design: only the layout reading and the question go to
+/// the provider; a marked design, one outside the person's grant, a secret-shaped question and a
+/// person not allowed to use AI are each refused in words with nothing sent; the person's cap holds;
+/// and every question that was sent is on the organisation chain twice, "attempted" then its outcome.
+#[tokio::test]
+async fn a_person_asks_about_a_design_and_only_the_layout_reading_and_the_question_are_sent() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let asker = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "asker",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let outsider = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "outsider",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake)));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 51).await;
+    saved(addr, &steward, estate.organisation, place.design_b, 52).await;
+    // The asker may use AI; the outsider may not.
+    let asker_id = asker.account.to_string();
+    let (status, body) = set_policy(
+        addr,
+        &steward,
+        estate.organisation,
+        true,
+        &[&asker_id],
+        &["layout"],
+        &[],
+        0,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let asker_session = sign_in(addr, &asker).await;
+    let outsider_session = sign_in(addr, &outsider).await;
+    let path = |d: DesignId| format!("/organisations/{}/designs/{d}/ai/ask", estate.organisation);
+
+    // The status says who it would be sent to, and what is left.
+    let (status, body) = browser(addr, &asker_session, "GET", &path(place.design_a), b"").await;
+    assert_eq!(status, "200");
+    let st = text(&body);
+    assert!(
+        st.contains(r#""ok":true"#)
+            && st.contains("Anthropic at api.anthropic.com")
+            && st.contains(r#""left":2"#),
+        "{st}"
+    );
+
+    // A question is answered; what was sent is the layout and the question, and nothing else.
+    let a = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_a,
+        "Which device is here?",
+    )
+    .await;
+    assert!(
+        a.contains(r#""ok":true"#) && a.contains("The uplink is on core-sw1."),
+        "{a}"
+    );
+    {
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let body = String::from_utf8_lossy(&seen[0].body).to_string();
+        assert!(
+            body.contains("core-sw1") && body.contains("Which device is here?"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("lab.example.org"),
+            "addresses are not sent: {body}"
+        );
+        assert!(
+            !body.contains("blanking plate"),
+            "notes are not sent: {body}"
+        );
+        assert!(!body.contains(FAKE_KEY));
+        assert_eq!(
+            seen[0].headers[0],
+            ("authorization", format!("Bearer {FAKE_KEY}"))
+        );
+    }
+
+    // Refused in words, and nothing more is sent: outside the grant, a secret-shaped question, a
+    // person not allowed to use AI.
+    let b = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_b,
+        "Which device is here?",
+    )
+    .await;
+    assert!(
+        b.contains(r#""ok":false"#) && b.contains("AI cannot read that design"),
+        "{b}"
+    );
+    let invented = DesignId(fathom_server::ids::new_ulid());
+    let n = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        invented,
+        "Which device is here?",
+    )
+    .await;
+    assert_eq!(b, n, "outside the grant reads as a design never made");
+    let secret = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_a,
+        "why does password: Tr0ub4dor&3xx not work",
+    )
+    .await;
+    assert!(
+        secret.contains("reads like it holds a password"),
+        "{secret}"
+    );
+    let not_allowed = ask_text(
+        addr,
+        &outsider_session,
+        estate.organisation,
+        place.design_a,
+        "Which device is here?",
+    )
+    .await;
+    assert!(
+        not_allowed.contains("not among the people allowed"),
+        "{not_allowed}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+
+    // Marked never to a model: the same words as a design never made.
+    let mark = format!(
+        "/organisations/{}/designs/{}/ai-block",
+        estate.organisation, place.design_a
+    );
+    let (status, _) = browser(
+        addr,
+        &steward,
+        "POST",
+        &mark,
+        &canon(vec![("blocked", Json::Bool(true))]),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let marked = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_a,
+        "Which device is here?",
+    )
+    .await;
+    assert!(marked.contains("AI cannot read that design"), "{marked}");
+    let (status, _) = browser(
+        addr,
+        &steward,
+        "POST",
+        &mark,
+        &canon(vec![("blocked", Json::Bool(false))]),
+    )
+    .await;
+    assert_eq!(status, "200");
+
+    // The person's cap of two: the second is answered, the third is refused and sends nothing.
+    let second = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_a,
+        "And another?",
+    )
+    .await;
+    assert!(
+        second.contains(r#""ok":true"#) && second.contains(r#""left":0"#),
+        "{second}"
+    );
+    let third = ask_text(
+        addr,
+        &asker_session,
+        estate.organisation,
+        place.design_a,
+        "And another?",
+    )
+    .await;
+    assert!(
+        third.contains("used your questions for AI today"),
+        "{third}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+
+    // Two questions were sent, so four entries: attempted, then the outcome, each time.
+    let su = support::superuser_client_on_test_database().await;
+    let kinds: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_id = $1 AND entry_type = 'in_app_ai_asked'",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(kinds, 4);
+}
+
+async fn ask_text(
+    addr: SocketAddr,
+    who: &LiveSession,
+    organisation: OrganisationId,
+    design: DesignId,
+    question: &str,
+) -> String {
+    let path = format!("/organisations/{organisation}/designs/{design}/ai/ask");
+    let body = canon(vec![("question", Json::Str(question.to_string()))]);
+    text(&browser(addr, who, "POST", &path, &body).await.1)
 }

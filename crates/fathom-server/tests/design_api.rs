@@ -603,6 +603,7 @@ async fn app_with_all(
         device_reader,
         engines,
         log_ship: Default::default(),
+        in_app_ai: None,
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }

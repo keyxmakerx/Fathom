@@ -74,6 +74,7 @@ import { PaletteRegistryContext, createPaletteRegistry } from '../shell/paletteR
 import { AboutSheet } from '../about/AboutSheet';
 import { ReadingEnginesSheet } from '../engines/ReadingEnginesSheet';
 import { AiBlockSheet } from '../engines/AiBlockSheet';
+import { AiAskSheet } from '../engines/AiAskSheet';
 import { ShortcutsSheet } from '../shell/ShortcutsSheet';
 import { EDITS_OFF } from '../shell/hintWords';
 import { isTypingTarget, matches, shortcutText } from '../shell/shortcuts';
@@ -295,6 +296,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [enginesOpen, setEnginesOpen] = useState(false);
   const [aiBlockOpen, setAiBlockOpen] = useState(false);
+  const [aiAskOpen, setAiAskOpen] = useState(false);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (!matches(event, 'shortcuts') || isTypingTarget(event.target)) return;
@@ -1003,7 +1005,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       ...(doc != null && pickedSave == null ? [{ id: 'docs', label: 'Open Docs', keywords: ['documentation', 'notes'], run: () => docs.setView({ kind: 'list' }) }] : []),
       { id: 'shortcuts', label: 'Show keyboard shortcuts', hint: shortcutText('shortcuts'), keywords: ['keys', 'help'], run: () => setShortcutsOpen(true) },
       ...(doc != null
-        ? [{ id: 'ai-block', label: 'Keep this design from AI', keywords: ['ai', 'model', 'private', 'never', 'connector', 'claude'], run: () => setAiBlockOpen(true) }, { id: 'reading-engines', label: 'Reading engines', keywords: ['engine', 'dictionary', 'version', 'paste', 'pin', 'upgrade', 'redaction'], run: () => setEnginesOpen(true) }]
+        ? [{ id: 'ai-ask', label: 'Ask AI about this design', keywords: ['ai', 'question', 'ask', 'assistant', 'model', 'explain'], run: () => setAiAskOpen(true) }, { id: 'ai-block', label: 'Keep this design from AI', keywords: ['ai', 'model', 'private', 'never', 'connector', 'claude'], run: () => setAiBlockOpen(true) }, { id: 'reading-engines', label: 'Reading engines', keywords: ['engine', 'dictionary', 'version', 'paste', 'pin', 'upgrade', 'redaction'], run: () => setEnginesOpen(true) }]
         : []),
       { id: 'about', label: 'About this Fathom', keywords: ['about', 'version', 'build', 'connections', 'self-test', 'check'], run: () => setAboutOpen(true) },
       {
@@ -1528,6 +1530,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       {printMode === 'preview' && printJob && <PrintPreview job={printJob} onClose={closePrint} />}
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
       {aboutOpen && <AboutSheet onClose={() => setAboutOpen(false)} />}
+      {aiAskOpen && <AiAskSheet organisationId={organisationId} designId={designId} onClose={() => setAiAskOpen(false)} />}
       {aiBlockOpen && <AiBlockSheet organisationId={organisationId} designId={designId} onClose={() => setAiBlockOpen(false)} />}
       {enginesOpen && <ReadingEnginesSheet organisationId={organisationId} designId={designId} onClose={() => setEnginesOpen(false)} onChanged={designEngine.reboot} />}
       {phone && printMode === 'closed' && (

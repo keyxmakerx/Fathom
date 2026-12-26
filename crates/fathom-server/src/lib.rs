@@ -112,6 +112,7 @@ pub mod healthcheck;
 pub mod ids;
 pub mod image_clean;
 pub mod in_app_ai;
+pub mod in_app_ai_ask;
 pub mod in_app_ai_call;
 pub mod invitations;
 pub mod ipam;

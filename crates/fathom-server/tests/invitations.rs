@@ -458,6 +458,7 @@ async fn app_with(
         device_reader,
         engines: None,
         log_ship: Arc::new(log_ship),
+        in_app_ai: None,
     };
     fathom_server::api::router(api_state).merge(design_api::router(design_state))
 }
