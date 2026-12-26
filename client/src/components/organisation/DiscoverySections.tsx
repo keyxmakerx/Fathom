@@ -73,13 +73,21 @@ export function SourcesView({ sources, tokens, ranges, busy, error, onAdd, onRem
             {sources.map((s) => (
               <tr key={s.id} data-testid="source-row">
                 <td>{s.name}</td>
-                <td className="org-mono">
-                  https://{s.tlsName ?? s.address}
-                  {s.port !== 443 ? `:${s.port}` : ''}
-                  {s.path}
-                </td>
-                <td>{tokens.find((t) => t.id === s.login)?.name ?? 'a vault login'}</td>
-                <td>{dateTimeLabel(Math.floor(s.addedAt / 1000))}</td>
+                {s.untrusted ? (
+                  <td colSpan={3} className="org-field__hint" data-testid="source-untrusted">
+                    This source can’t be trusted: its row was changed outside Fathom, so nothing is sent to it. Remove it, then add it again.
+                  </td>
+                ) : (
+                  <>
+                    <td className="org-mono">
+                      https://{s.tlsName ?? s.address}
+                      {s.port !== 443 ? `:${s.port}` : ''}
+                      {s.path}
+                    </td>
+                    <td>{tokens.find((t) => t.id === s.login)?.name ?? 'a vault login'}</td>
+                    <td>{dateTimeLabel(Math.floor(s.addedAt / 1000))}</td>
+                  </>
+                )}
                 <td className="org-table__actions">
                   <button type="button" className="home__btn btn-small" disabled={busy} onClick={() => onRemove(s.id)}>
                     Remove

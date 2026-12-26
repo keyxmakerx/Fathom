@@ -14105,34 +14105,79 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     // A login nobody holds is refused: a Steward lists only a login they can open themselves (#579).
     let (status, body) = post(addr, steward, &sources, inside.as_bytes()).await;
     assert_eq!(status, "404", "{}", String::from_utf8_lossy(&body));
-    // A source that existed before the seal (marked legacy by migration 0312) is sealed once as
-    // the server starts, and read from then on.
-    let source_id = fathom_server::ids::new_ulid().to_string();
-    {
-        let su = support::superuser_client_on_test_database().await;
-        su.execute(
-            "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
-                 login, added_by, legacy) \
-             VALUES ($1, $2, 'zabbix', 'Zabbix', '10.20.1.5', 443, '/zabbix/api_jsonrpc.php', $3, $4, true)",
-            &[
-                &org.to_string(),
-                &source_id,
-                &login,
-                &steward.account.to_string(),
-            ],
-        )
-        .await
-        .unwrap();
-    }
-    let (status, _) = call(addr, steward, "GET", &sources, b"").await;
-    assert_ne!(status, "200", "an unsealed source is not trusted");
-    assert_eq!(
-        fathom_server::discovery::seal_legacy_sources(&pool, &ring)
-            .await
-            .unwrap(),
-        1
+    // A row put in the table by hand is not trusted: it is shown by name to be removed, never read,
+    // and it can be removed. A row with the organisation's seal is trusted (what Fathom itself
+    // writes is exactly that).
+    let su = support::superuser_client_on_test_database().await;
+    let hand = fathom_server::ids::new_ulid().to_string();
+    su.execute(
+        "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+             login, added_by) \
+         VALUES ($1, $2, 'zabbix', 'By hand', '10.20.1.6', 443, '/z', $3, $4)",
+        &[
+            &org.to_string(),
+            &hand,
+            &login,
+            &steward.account.to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let (status, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        text.contains("By hand")
+            && text.contains("\"untrusted\":true")
+            && !text.contains("10.20.1.6"),
+        "{text}"
     );
-    let added = format!(r#""path":"/zabbix/api_jsonrpc.php","id":"{source_id}""#);
+    let (status, _) = post(addr, steward, &format!("{sources}/{hand}/remove"), b"{}").await;
+    assert_eq!(status, "200", "an untrusted row can be removed");
+    let source_id = fathom_server::ids::new_ulid().to_string();
+    let listed = fathom_server::discovery::Source::from_json(
+        &fathom_canon::Json::Obj(
+            [
+                ("name", "Zabbix"),
+                ("address", "10.20.1.5"),
+                ("login", login.as_str()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), fathom_canon::Json::Str(v.to_string())))
+            .collect(),
+        ),
+        &fathom_server::device_read::Settings {
+            on: true,
+            ranges: vec![
+                fathom_server::device_read::Range::parse("10.20.0.0/16", None, None).unwrap(),
+            ],
+            set_by: None,
+            set_at_ms: None,
+        },
+    )
+    .unwrap();
+    let listed = fathom_server::discovery::Source {
+        id: source_id.clone(),
+        version: 1,
+        ..listed
+    };
+    let seal = fathom_server::discovery::seal_of(&ring, &org.to_string(), &listed, false);
+    su.execute(
+        "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+             login, added_by, row_version, chain_seq, row_seal) \
+         VALUES ($1, $2, 'zabbix', 'Zabbix', '10.20.1.5', 443, $3, $4, $5, 1, 0, $6)",
+        &[
+            &org.to_string(),
+            &source_id,
+            &listed.path,
+            &login,
+            &steward.account.to_string(),
+            &seal.to_vec(),
+        ],
+    )
+    .await
+    .unwrap();
+    let added = String::new();
     let (status, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
@@ -14240,7 +14285,7 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     assert_eq!(status, "200");
     let (_, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(body, b"{\"sources\":[]}\n");
-    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1); // removed; the legacy row was never filed as added
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2); // the untrusted row's removal and this one's
 }
 
 /// A reader that answers ping and a NetBird first contact: one certificate and one issuing key.

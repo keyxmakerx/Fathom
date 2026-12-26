@@ -3005,16 +3005,18 @@ async fn a_zabbix_source_is_read_only_for_a_holder_and_a_changed_row_fails_close
         "zabbix-api-token-0123456789"
     );
 
-    // The row: edited, un-removed, or added by hand, it fails closed.
+    // The row: edited, or added by hand, it is not trusted: it is listed apart (to be removed),
+    // never read, and one bad row does not hide the others.
     let list = || async {
         with_auth(&pool, &ring, org, alice.account, |tx, auth| {
             Box::pin(async move {
-                discovery::sources(tx, auth.ring, &auth.ctx.tenant().to_string()).await
+                discovery::listing(tx, auth.ring, &auth.ctx.tenant().to_string()).await
             })
         })
         .await
     };
-    assert_eq!(list().await.expect("sealed").len(), 1);
+    let counts = |l: &discovery::Listing| (l.trusted.len(), l.untrusted.len());
+    assert_eq!(counts(&list().await.expect("sealed")), (1, 0));
     let su = support::superuser_client_on_test_database().await;
     let (o, id) = (org.to_string(), source.id.clone());
     for (change, undo) in [
@@ -3026,7 +3028,16 @@ async fn a_zabbix_source_is_read_only_for_a_holder_and_a_changed_row_fails_close
         ("name = 'Renamed'", "name = 'Zabbix'"),
         ("row_version = 7", "row_version = 1"),
         ("chain_seq = 99", &format!("chain_seq = {}", source.seq)),
+        ("row_seal = NULL", "name = name"),
     ] {
+        let seal: Vec<u8> = su
+            .query_one(
+                "SELECT row_seal FROM device_read_sources WHERE organisation_id = $1 AND id = $2",
+                &[&o, &id],
+            )
+            .await
+            .unwrap()
+            .get(0);
         su.execute(
             &format!(
                 "UPDATE device_read_sources SET {change} WHERE organisation_id = $1 AND id = $2"
@@ -3035,57 +3046,65 @@ async fn a_zabbix_source_is_read_only_for_a_holder_and_a_changed_row_fails_close
         )
         .await
         .unwrap();
-        assert!(
-            matches!(list().await, Err(VaultError::Corrupt(_))),
+        assert_eq!(
+            counts(&list().await.expect("listed")),
+            (0, 1),
             "{change} was believed"
         );
         su.execute(
-            &format!(
-                "UPDATE device_read_sources SET {undo} WHERE organisation_id = $1 AND id = $2"
-            ),
-            &[&o, &id],
+            &format!("UPDATE device_read_sources SET {undo}, row_seal = $3 WHERE organisation_id = $1 AND id = $2"),
+            &[&o, &id, &seal],
         )
         .await
         .unwrap();
-        assert_eq!(list().await.expect("restored").len(), 1, "{change}");
+        assert_eq!(counts(&list().await.expect("restored")), (1, 0), "{change}");
     }
-    // A row put there by hand, unsealed and not marked legacy, is never read.
+    // A row put there by hand has no valid seal: listed apart, and the good one is still read.
+    let hand = fathom_server::ids::new_ulid().to_string();
     su.execute(
         "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
              login, added_by) VALUES ($1, $2, 'zabbix', 'Hand', '10.20.1.6', 443, '/z', $3, $4)",
-        &[
-            &o,
-            &fathom_server::ids::new_ulid().to_string(),
-            &shared.id,
-            &alice.account.to_string(),
-        ],
+        &[&o, &hand, &shared.id, &alice.account.to_string()],
     )
     .await
     .unwrap();
-    assert!(matches!(list().await, Err(VaultError::Corrupt(_))));
-    su.execute(
-        "DELETE FROM device_read_sources WHERE organisation_id = $1 AND name = 'Hand'",
-        &[&o],
-    )
+    assert_eq!(counts(&list().await.expect("listed")), (1, 1));
+    // ...and a Steward can remove it, though it cannot be trusted.
+    let h = hand.clone();
+    with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+        Box::pin(async move { discovery::remove_source(tx, auth, &h).await })
+    })
     .await
-    .unwrap();
-    // Removed through Fathom it is gone; un-removed in the database it does not come back.
+    .expect("an untrusted row is removed");
+    assert_eq!(counts(&list().await.expect("listed")), (1, 0));
+    // Removed through Fathom it is gone, and it stays gone: the old row, put back as it was, is
+    // refused by the database.
+    let before: (i32, i64, Vec<u8>) = {
+        let r = su
+            .query_one(
+                "SELECT row_version, chain_seq, row_seal FROM device_read_sources \
+                  WHERE organisation_id = $1 AND id = $2",
+                &[&o, &id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
     let rid = source.id.clone();
     with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
         Box::pin(async move { discovery::remove_source(tx, auth, &rid).await })
     })
     .await
     .expect("removed");
-    assert!(list().await.expect("none").is_empty());
-    su.execute(
-        "UPDATE device_read_sources SET removed_at = NULL, removed_by = NULL \
-          WHERE organisation_id = $1 AND id = $2",
-        &[&o, &id],
-    )
-    .await
-    .unwrap();
-    assert!(
-        matches!(list().await, Err(VaultError::Corrupt(_))),
-        "un-removed"
-    );
+    assert_eq!(counts(&list().await.expect("none")), (0, 0));
+    let back = su
+        .execute(
+            "UPDATE device_read_sources SET removed_at = NULL, removed_by = NULL, \
+                    row_version = $3, chain_seq = $4, row_seal = $5 \
+              WHERE organisation_id = $1 AND id = $2",
+            &[&o, &id, &before.0, &before.1, &before.2],
+        )
+        .await;
+    assert!(back.is_err(), "a removed source was put back in use");
+    assert_eq!(counts(&list().await.expect("still none")), (0, 0));
 }
