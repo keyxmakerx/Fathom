@@ -8,6 +8,7 @@ import {
   addPolicy,
   addResource,
   addService,
+  cleanDomain,
   cleanPorts,
   cleanResourceAddress,
   readNetBird,
@@ -109,5 +110,20 @@ describe('NetBird records', () => {
     expect([v.sso, v.password, v.pin]).toEqual([false, true, false]);
     const fields = s.doc.nodes.find((n) => n.id === s.id)!.fields;
     expect(Object.keys(fields).sort()).toEqual(['OverlayService.domain', 'OverlayService.mode', 'OverlayService.name', 'OverlayService.password_on', 'OverlayService.pin_on']);
+  });
+
+  it('never repeats a refused value back, because it may be a key someone pasted in the wrong box', () => {
+    const key = '2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=';
+    for (const f of [() => cleanPorts(key), () => cleanDomain(key), () => cleanResourceAddress(key), () => cleanResourceAddress(`${key}/24`)]) {
+      let message = '';
+      try {
+        f();
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).not.toBe('');
+      expect(message).not.toContain('2WF');
+    }
+    expect(() => cleanPorts(key)).toThrow('That is not a port. Write a number from 1 to 65535, or a range like 8000-8100.');
   });
 });

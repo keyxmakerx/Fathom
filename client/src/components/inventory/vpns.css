@@ -298,3 +298,8 @@
   font-size: var(--t-small);
   font-weight: 700;
 }
+
+/* Room under the last row, so a form can be scrolled clear of the undo toast that sits at the foot. */
+.nb {
+  padding-bottom: 96px;
+}

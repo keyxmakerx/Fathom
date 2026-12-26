@@ -97,15 +97,15 @@ try {
     await page.screenshot({ path: SHOTS + 'netbird-' + name + '.png' });
     console.log('    wrote ' + SHOTS + 'netbird-' + name + '.png');
   };
-  async function open({ w = 1400, h = 900, dark = false } = {}) {
-    const context = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: dark ? 'dark' : 'light' });
+  async function open({ w = 1400, h = 900, dark = false, phone = false } = {}) {
+    const context = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: dark ? 'dark' : 'light', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
     // A real paste (Ctrl+V of what the page's own clipboard holds) needs these.
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
-    await page.goto(`${BASE}/${HARNESS.page}?scene=canvas`);
-    await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
+    await page.goto(`${BASE}/${HARNESS.page}?scene=canvas${phone ? '#inventory?k=networks' : ''}`);
+    await page.waitForSelector(phone ? '.inventory-place' : '.react-flow__pane', { timeout: 30_000 });
     await page.waitForTimeout(1200);
     return { context, page, pageErrors };
   }
@@ -123,6 +123,7 @@ try {
 
   const vpns = (page) => page.locator('section.vpns');
   async function toInventory(page) {
+    if ((await page.locator('section.vpns').count()) > 0) return;
     await page.locator('.shell-bar__tab', { hasText: 'Inventory' }).click();
     await page.waitForSelector('.inventory-place__kind', { timeout: 15_000 });
     await page.locator('.inventory-place__kind', { hasText: 'Networks' }).click();
@@ -155,9 +156,9 @@ try {
     await settle(page, 350);
   };
 
-  for (const dark of [false, true]) {
-    const tag = dark ? 'dark' : 'light';
-    const { context, page, pageErrors } = await open({ dark });
+  for (const tag of ['light', 'dark', 'phone']) {
+    const dark = tag === 'dark';
+    const { context, page, pageErrors } = await open(tag === 'phone' ? { w: 390, h: 844, phone: true } : { dark });
     await toInventory(page);
     await addVpn(page, 'netbird-home', 'netbird', '100.80.0.0/16');
     await addMember(page, /^fw-01$/, '100.80.1.1');
@@ -188,7 +189,9 @@ try {
     await nb(page).locator('[data-policy-id]').first().getByLabel('staff-ssh ports').fill('2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=');
     await nb(page).locator('[data-policy-id]').first().getByRole('button', { name: 'Save' }).click();
     await settle(page, 300);
-    check(`[${tag}] a key typed as a port is refused`, /is not a port/.test(await nb(page).locator('[data-policy-id]').first().locator('.vpns__error').innerText().catch(() => '')));
+    const portError = await nb(page).locator('[data-policy-id]').first().locator('.vpns__error').innerText().catch(() => '');
+    check(`[${tag}] a key typed as a port is refused`, /is not a port/.test(portError));
+    check(`[${tag}] and the refusal does not repeat the key`, !/2WF/.test(portError) && /^That is not a port\. Write a number from 1 to 65535, or a range like 8000-8100\.$/.test(portError.trim()), portError);
     await nb(page).locator('[data-policy-id]').first().getByLabel('staff-ssh ports').fill('22');
 
     await addOne(page, 'Add a service', 'wiki', 'wiki.example.com');
@@ -196,9 +199,29 @@ try {
     check(`[${tag}] a new service says it is public`, /No sign-in: public/.test(await svc.innerText()));
     await pick(svc.getByLabel('Point wiki at'), /^core-sw-01$/);
     await settle(page, 350);
+    // The sidebar counts the VPN under Networks, and the undo toast stays clear of the Resources form.
+    if (tag !== 'phone') {
+      const nets = await page.locator('.inventory-place__kind', { hasText: 'Networks' }).innerText();
+      check(`[${tag}] the sidebar counts the VPN under Networks`, /\b[1-9]\d*\s*$/.test(nets.trim()), nets);
+      // The panel leaves room below its last row, so a form can always be scrolled clear of the toast.
+      await nb(page).getByRole('form', { name: 'Add a resource' }).evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'start' }));
+      await settle(page, 200);
+      const toast = await page.locator('.change-toast').boundingBox();
+      const form = await nb(page).getByRole('form', { name: 'Add a resource' }).boundingBox();
+      const over = toast && form && toast.x < form.x + form.width && toast.x + toast.width > form.x && toast.y < form.y + form.height && toast.y + toast.height > form.y;
+      check(`[${tag}] the undo toast does not cover the Resources form`, !!toast && !!form && !over, JSON.stringify({ toast, form }));
+    }
+    if (tag === 'phone') {
+      const wide = await page.evaluate(() => {
+        for (let e = document.querySelector('section.nb'); e; e = e.parentElement) e.scrollLeft = 0;
+        const w = window.innerWidth;
+        return [...document.querySelectorAll('section.nb *, section.nb')].filter((e) => e.getBoundingClientRect().right > w + 1 || e.getBoundingClientRect().left < -1).slice(0, 6).map((e) => `${e.tagName}.${e.className}:${Math.round(e.getBoundingClientRect().right)}`);
+      });
+      check('[phone] no NetBird control runs off the right edge', wide.length === 0, wide.join(' | '));
+    }
     await shot(page, `01-access-${tag}`);
 
-    if (!dark) {
+    if (tag === 'light') {
       await page.locator('.shell-bar__tab', { hasText: 'Canvas' }).click();
       await page.waitForSelector('.react-flow__pane', { timeout: 15_000 });
       await page.click('button[aria-label="Fit to view"]').then(() => settle(page, 700));

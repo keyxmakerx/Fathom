@@ -199,7 +199,7 @@ export function cleanPorts(raw: string): string {
     const m = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(p);
     const lo = m ? Number(m[1]) : NaN;
     const hi = m && m[2] !== undefined ? Number(m[2]) : lo;
-    if (!m || lo < 1 || hi > 65535 || lo > hi) throw new NetBirdRefusal(`"${p}" is not a port. Write a number from 1 to 65535, or a range like 8000-8100.`);
+    if (!m || lo < 1 || hi > 65535 || lo > hi) throw new NetBirdRefusal(`That is not a port. Write a number from 1 to 65535, or a range like 8000-8100.`);
     out.push(hi === lo ? String(lo) : `${lo}-${hi}`);
   }
   return out.join('\n');
@@ -208,7 +208,7 @@ export function cleanPorts(raw: string): string {
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 export function cleanDomain(raw: string): string {
   const v = raw.trim().toLowerCase();
-  if (!DOMAIN.test(v)) throw new NetBirdRefusal(`"${raw.trim()}" is not a domain name. Write it like wiki.example.com.`);
+  if (!DOMAIN.test(v)) throw new NetBirdRefusal(`That is not a domain name. Write it like wiki.example.com.`);
   return v;
 }
 
@@ -220,14 +220,14 @@ export function cleanResourceAddress(raw: string): string {
     try {
       return ipPrefix(v) as string;
     } catch {
-      throw new NetBirdRefusal(`"${v}" is not a range. Write it as an address and a length, like 10.20.0.0/24.`);
+      throw new NetBirdRefusal(`That is not a range. Write it as an address and a length, like 10.20.0.0/24.`);
     }
   }
   if (/^[\d.]+$/.test(v)) {
     try {
       return ipAddr(v) as string;
     } catch {
-      throw new NetBirdRefusal(`"${v}" is not an IPv4 address.`);
+      throw new NetBirdRefusal(`That is not an IPv4 address.`);
     }
   }
   return cleanDomain(v);
