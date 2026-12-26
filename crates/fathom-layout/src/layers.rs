@@ -443,6 +443,12 @@ pub const fn projection_of(kind: NodeKind) -> Projection {
         | NodeKind::CableTie
         //     Mesh VPNs (0.26): drawn by the client's VPNs layer, never as a box.
         | NodeKind::OverlayNetwork
+        //     NetBird (0.57): a network's groups, policies, resources and services are lists in the
+        //     VPN panel, never laid out.
+        | NodeKind::OverlayGroup
+        | NodeKind::OverlayPolicy
+        | NodeKind::OverlayResource
+        | NodeKind::OverlayService
         //     Available inventory (0.30): stores, stock and levels are lists in
         //     Inventory, never laid out.
         | NodeKind::Store

@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.54"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.57"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -57,6 +57,7 @@ schema:
                     # 0.50  drawn equipment faces (ADR-0101)
                     # 0.51  a trunk's native VLAN; a chassis in a known rack at an unknown unit (#86, #295)
                     # 0.54  BIG-IP HA pairs: traffic groups, floating and per-unit addresses (#444)
+                    # 0.57  NetBird: groups, access policies, resources, routing peers, proxy services (ADR-0113)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -299,6 +300,11 @@ classes:
       - CableTie
       # Mesh VPNs (0.26): joins Placeable as Tag does; drawn by the VPNs layer, never laid out.
       - OverlayNetwork
+      # NetBird (0.57): a network's groups, policies, resources and proxy services; drawn by the VPN panel.
+      - OverlayGroup
+      - OverlayPolicy
+      - OverlayResource
+      - OverlayService
       # The lesson builder (0.27): a lesson and its steps are drawn by the lesson panel.
       - Lesson
       - LessonStep
@@ -2669,6 +2675,67 @@ kinds:
       - { name: text,   type: Text, card: "0..1", emit: "—", doc: "A label's words, or a bay's slot name (\"PSU 1\", \"Bay 3\") that FittedIn or HasCard names." }
     identity: []    # layout only: a drawn mark has no physical coordinate of its own
 
+  # NetBird (ADR-0113, schema 0.57). Appended at the tail (62 §13). Entered by hand: nothing reads
+  # NetBird yet. No setup key, token, user, sign-in value or header has a field here, and none may gain one.
+  - kind: OverlayGroup
+    since: "0.57"
+    layer: physical
+    emits: false
+    doc: |
+      A NetBird group: a name that peers and resources belong to, and that policies name.
+      Hung off its OverlayNetwork through HasOverlayGroup; its devices and resources are
+      InOverlayGroup edges.
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The group's name, as NetBird shows it." }
+    identity: []
+
+  - kind: OverlayPolicy
+    since: "0.57"
+    layer: physical
+    emits: false
+    doc: |
+      A NetBird access policy: traffic from the groups it reads from (PolicyFrom) to the groups it
+      reads to (PolicyTo), for one protocol and some ports. NetBird policies only allow: nothing is
+      reachable until one does. Hung off its OverlayNetwork through HasOverlayPolicy.
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The policy's name." }
+      - { name: protocol, type: "enum { all, tcp, udp, icmp }", card: "1", emit: "—", doc: "The protocol it allows." }
+      - { name: ports, type: Text, card: "0..1", emit: "—", doc: "Ports or ranges it allows, one per line (e.g. 443 or 8000-8100). Absent: every port of the protocol." }
+      - { name: bidirectional, type: bool, card: "0..1", emit: "—", doc: "True when traffic is also allowed from the destination back out to the source groups, new connections included." }
+    identity: []
+
+  - kind: OverlayResource
+    since: "0.57"
+    layer: physical
+    emits: false
+    doc: |
+      A NetBird network resource: an address, a subnet or a domain that routing peers (RoutedBy)
+      make reachable. It is reached only when a policy allows a group it belongs to
+      (InOverlayGroup). Hung off its OverlayNetwork through HasOverlayResource. Fathom never
+      resolves a name, so a trace to a domain resource needs an address.
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The resource's name." }
+      - { name: address, type: Text, card: "1", emit: "—", doc: "What it stands for: an address, a prefix (10.20.0.0/24) or a domain name." }
+    identity: []
+
+  - kind: OverlayService
+    since: "0.57"
+    layer: physical
+    emits: false
+    doc: |
+      A service NetBird's reverse proxy publishes: a domain, the mode it speaks, and whether each
+      kind of sign-in is on. Only the on-or-off is kept, never a value (a password, a PIN, a
+      header). Its target is a device or resource (ServiceTarget). A service with no sign-in on
+      is public. Hung off its OverlayNetwork through HasOverlayService.
+    fields:
+      - { name: name, type: Text, card: "1", emit: "—", doc: "The service's name." }
+      - { name: domain, type: Text, card: "1", emit: "—", doc: "The name it answers to." }
+      - { name: mode, type: "enum { http, tcp, udp, tls }", card: "1", emit: "—", doc: "http ends TLS at the proxy; tcp, udp and tls pass through." }
+      - { name: sso, type: bool, card: "0..1", emit: "—", doc: "Single sign-on is on." }
+      - { name: password, type: bool, card: "0..1", emit: "—", doc: "A shared password is on. The password itself is never kept." }
+      - { name: pin, type: bool, card: "0..1", emit: "—", doc: "A PIN is on. The PIN itself is never kept." }
+    identity: []
+
 edges:
   # reverse_index is true throughout: 12's DepKey::Adjacency and 19 §8.3's increment scope
   # require reverse adjacency, and ADR-0007's reverse index already guarantees it (11 §14.3).
@@ -4832,6 +4899,119 @@ edges:
     doc: ADR-0101. The box a drawn mark is on. HasPort's shape for a face's other things.
 
   # ADR-0093 (0.43): load balancers.
+
+  # NetBird (ADR-0113, schema 0.57).
+  - edge: HasOverlayGroup
+    since: "0.57"
+    class: containment
+    from: [OverlayNetwork]
+    to: [OverlayGroup]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A NetBird network's groups.
+  - edge: HasOverlayPolicy
+    since: "0.57"
+    class: containment
+    from: [OverlayNetwork]
+    to: [OverlayPolicy]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A NetBird network's access policies.
+  - edge: HasOverlayResource
+    since: "0.57"
+    class: containment
+    from: [OverlayNetwork]
+    to: [OverlayResource]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A NetBird network's resources.
+  - edge: HasOverlayService
+    since: "0.57"
+    class: containment
+    from: [OverlayNetwork]
+    to: [OverlayService]
+    out: "0..n"
+    in: "1"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: A NetBird network's reverse-proxy services.
+  - edge: InOverlayGroup
+    since: "0.57"
+    class: reference
+    from: [OverlayGroup]
+    to: [Device, OverlayResource]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The devices and resources in a group. Removing one drops it from the group.
+  - edge: PolicyFrom
+    since: "0.57"
+    class: reference
+    from: [OverlayPolicy]
+    to: [OverlayGroup]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The groups a policy allows traffic from.
+  - edge: PolicyTo
+    since: "0.57"
+    class: reference
+    from: [OverlayPolicy]
+    to: [OverlayGroup]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields: []
+    emit_dict: null
+    doc: The groups a policy allows traffic to.
+  - edge: RoutedBy
+    since: "0.57"
+    class: reference
+    from: [OverlayResource]
+    to: [Device]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: metric, type: u16, card: "0..1", emit: "—", doc: "NetBird's routing-peer metric: the lower is preferred. Absent: not entered." }
+      - { name: masquerade, type: bool, card: "0..1", emit: "—", doc: "True when the routing peer rewrites the source to its own LAN address (NetBird's default). False: the target's network needs a return route for the VPN range. Absent: not entered." }
+    emit_dict: null
+    doc: A device that routes the VPN to a resource (a NetBird routing peer).
+  - edge: ServiceTarget
+    since: "0.57"
+    class: reference
+    from: [OverlayService]
+    to: [Device, OverlayResource]
+    out: "0..n"
+    in: "0..n"
+    reverse_index: true
+    symmetric: false
+    fields:
+      - { name: port, type: u16, card: "0..1", emit: "—", doc: "The port the proxy sends to." }
+    emit_dict: null
+    doc: What a reverse-proxy service forwards to.
 
 derived_edges:
   # Contract: separate arena, never serialised, never merged, never edited; rebuilt on load

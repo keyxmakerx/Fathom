@@ -6,6 +6,7 @@
 // server refuses one typed into the name, the note or the routes. All pure, one undoable batch each.
 
 import { begin, finish, addNode, addEdge, tombstone, type Build } from './freeform';
+import { netBirdRemoval } from './netbird';
 import {
   archiveField,
   assertHand,
@@ -313,6 +314,8 @@ export function removeMember(doc: Document, overlayId: string, deviceId: string,
 export function removeOverlay(doc: Document, id: string, opts?: Actor): Document {
   const o = requireOverlay(doc, id);
   const b = begin(doc, opts);
-  tombstone(b, new Set([o.id]), new Set(edgesOut(doc, o.id, 'OverlayMember').map((e) => e.id)));
+  // Its NetBird records (groups, policies, resources, services) go with it.
+  const nb = netBirdRemoval(doc, o.id);
+  tombstone(b, new Set([o.id, ...nb.nodeIds]), new Set([...edgesOut(doc, o.id, 'OverlayMember').map((e) => e.id), ...nb.edgeIds]));
   return finish(b, 'remove VPN');
 }

@@ -42,6 +42,7 @@ use crate::element::{display_name, parse_display_id};
 
 mod lb;
 mod nat;
+mod netbird;
 
 pub use lb::{MemberWalk, NOT_RECORDED};
 
@@ -240,6 +241,13 @@ struct VpnWay {
     len: u8,
     /// The subnet the member offers, or None when the destination is the member's VPN address.
     offered: Option<IpPrefix>,
+    /// NetBird (ADR-0113): the resource this way was found through, and what was entered on the
+    /// routing peer's edge. `others` counts routing peers of the same resource that were set aside
+    /// for a higher metric.
+    resource: Option<NodeId>,
+    metric: Option<u16>,
+    masquerade: Option<bool>,
+    others: usize,
 }
 
 struct Chosen {
@@ -386,7 +394,16 @@ impl Walk<'_> {
                         v.vpn_name
                     ));
                 }
-                let (hop, vpn_hop) = self.vpn_hops(dev, ingress, &v);
+                let extra = match self.netbird_lines(dev, &v) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        let mut h = self.arrival(dev, ingress);
+                        h.detail.extend(nat_lines.iter().cloned());
+                        self.t.hops.push(h);
+                        return Err(e);
+                    }
+                };
+                let (hop, vpn_hop) = self.vpn_hops(dev, ingress, &v, extra);
                 self.t.hops.push(hop);
                 self.t.hops.push(vpn_hop);
                 dev = v.member;
@@ -1146,6 +1163,7 @@ impl Walk<'_> {
                 .and_then(|n| overlay_network::provider(n).ok())
                 .cloned();
             let members = self.vpn_members(vpn);
+            let reach = netbird::reaches(self.g, vpn);
             let from_addr = members.iter().find(|m| m.0 == dev).and_then(|m| m.1);
             let before = found.len();
             for (m, addr, _, routes) in &members {
@@ -1162,6 +1180,10 @@ impl Walk<'_> {
                         to_addr: *addr,
                         len: if dest.is_ipv4() { 32 } else { 128 },
                         offered: None,
+                        resource: None,
+                        metric: None,
+                        masquerade: None,
+                        others: 0,
                     });
                 }
                 for p in routes {
@@ -1175,7 +1197,31 @@ impl Walk<'_> {
                             to_addr: *addr,
                             len: p.len,
                             offered: Some(*p),
+                            resource: None,
+                            metric: None,
+                            masquerade: None,
+                            others: 0,
                         });
+                    }
+                }
+                for r in &reach {
+                    for peer in r.peers.iter().filter(|x| x.device == *m) {
+                        if prefix_has(r.prefix.addr, r.prefix.len, dest) {
+                            found.push(VpnWay {
+                                vpn,
+                                vpn_name: vpn_name.clone(),
+                                provider: provider.clone(),
+                                member: *m,
+                                from_addr,
+                                to_addr: *addr,
+                                len: r.prefix.len,
+                                offered: Some(r.prefix),
+                                resource: Some(r.resource),
+                                metric: peer.metric,
+                                masquerade: peer.masquerade,
+                                others: 0,
+                            });
+                        }
                     }
                 }
             }
@@ -1197,6 +1243,23 @@ impl Walk<'_> {
         };
         found.retain(|w| w.len == longest);
         found.dedup_by(|a, b| a.member == b.member && a.vpn == b.vpn);
+        // Routing peers of one resource: the lowest metric carries the flow (NetBird, read
+        // 2026-12-25); peers tied on it stay ambiguous and are said so below.
+        if found.len() > 1
+            && found[0].resource.is_some()
+            && found.iter().all(|w| w.resource == found[0].resource)
+        {
+            let n = found.len();
+            let best = found
+                .iter()
+                .map(|w| w.metric.unwrap_or(u16::MAX))
+                .min()
+                .unwrap_or(u16::MAX);
+            found.retain(|w| w.metric.unwrap_or(u16::MAX) == best);
+            if found.len() == 1 {
+                found[0].others = n - 1;
+            }
+        }
         match found.len() {
             1 => Ok(found.pop()),
             _ => Err(format!(
@@ -1210,8 +1273,47 @@ impl Walk<'_> {
         }
     }
 
+    /// NetBird (ADR-0113): the policy that lets the flow in, the routing peer and what masquerade
+    /// does, when the network holds them. Err is the sentence the trace stops on.
+    fn netbird_lines(&self, dev: NodeId, v: &VpnWay) -> Result<Vec<String>, String> {
+        if !matches!(v.provider, Some(OverlayNetworkProvider::Netbird)) {
+            return Ok(Vec::new());
+        }
+        let mut lines = Vec::new();
+        if netbird::judged(self.g, v.vpn) {
+            let far = match v.resource {
+                Some(r) => netbird::Far::Resource(r),
+                None => netbird::Far::Device(v.member),
+            };
+            lines = netbird::judge(self.g, v.vpn, dev, far, self.flow)?;
+        }
+        if v.resource.is_some() {
+            let range = self
+                .g
+                .node(v.vpn)
+                .and_then(|n| overlay_network::range(n).ok())
+                .copied();
+            lines.extend(netbird::masquerade_lines(
+                self.g,
+                v.member,
+                v.masquerade,
+                v.metric,
+                v.from_addr,
+                range,
+                v.others,
+            ));
+        }
+        Ok(lines)
+    }
+
     /// The device hop that sends the flow into a VPN, and the VPN hop to the member.
-    fn vpn_hops(&self, dev: NodeId, ingress: Option<NodeId>, v: &VpnWay) -> (Hop, Hop) {
+    fn vpn_hops(
+        &self,
+        dev: NodeId,
+        ingress: Option<NodeId>,
+        v: &VpnWay,
+        extra: Vec<String>,
+    ) -> (Hop, Hop) {
         let name = dev_name(self.g, dev);
         let member = display_name(self.g, v.member);
         let what = match &v.offered {
@@ -1263,6 +1365,7 @@ impl Walk<'_> {
                 "Tailscale says a Linux device uses offered subnets only with --accept-routes (Android, iOS, macOS, tvOS and Windows pick them up); whether {name} does is not in the design"
             ));
         }
+        detail.extend(extra);
         detail.push("whether the VPN is connected is not read".to_owned());
         let vpn = Hop {
             kind: "tunnel",

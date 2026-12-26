@@ -1330,6 +1330,64 @@ fn a_secret_in_a_vpn_is_found() {
     assert_eq!(fathom_workspace::find_credential(&g), None);
 }
 
+/// NetBird (0.57): a key typed into a group, policy, resource or service is found, and honest
+/// values are not refused. Setup keys, tokens and sign-in values have no field at all.
+#[test]
+fn a_secret_in_a_netbird_record_is_found() {
+    use fathom_ir::generated::ir_types::{
+        OverlayGroupField, OverlayResourceField, OverlayServiceField,
+    };
+    // Random bytes, not anyone's key (wg(8): 44 base64 characters ending in `=`).
+    let bare_wg = "2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=";
+    let cases: [(NodeKind, fathom_ir::bag::FieldKey, &str); 3] = [
+        (
+            NodeKind::OverlayGroup,
+            OverlayGroupField::Name.key(),
+            "OverlayGroup",
+        ),
+        (
+            NodeKind::OverlayResource,
+            OverlayResourceField::Address.key(),
+            "OverlayResource",
+        ),
+        (
+            NodeKind::OverlayService,
+            OverlayServiceField::Domain.key(),
+            "OverlayService",
+        ),
+    ];
+    for (i, (kind, key, label)) in cases.into_iter().enumerate() {
+        let i = i as u128;
+        let mut g = base();
+        g.begin_batch(batch_id(80 + i), "netbird").unwrap();
+        let n = g.insert_node(kind, ulid(1100 + i), prov(1100 + i)).unwrap();
+        g.set_field(
+            n.into(),
+            key,
+            Text(format!("10.0.0.0/24\n{bare_wg}")),
+            prov(1110 + i),
+        )
+        .unwrap();
+        g.end_batch().unwrap();
+        let hit = fathom_workspace::find_credential(&g);
+        assert!(hit.is_some_and(|(k, _)| k == label), "{label}: {hit:?}");
+    }
+    let mut g = base();
+    g.begin_batch(batch_id(90), "netbird").unwrap();
+    let n = g
+        .insert_node(NodeKind::OverlayService, ulid(1120), prov(1120))
+        .unwrap();
+    g.set_field(
+        n.into(),
+        OverlayServiceField::Domain.key(),
+        Text("wiki.example.test".into()),
+        prov(1121),
+    )
+    .unwrap();
+    g.end_batch().unwrap();
+    assert_eq!(fathom_workspace::find_credential(&g), None);
+}
+
 /// Only a `Capture` has been through the ingest gate, so only a capture reads the gate's markers as
 /// filled values (2026-12-12). A typed field, read bare or as prose, reads a marker as text: a
 /// marker there is something a person typed.

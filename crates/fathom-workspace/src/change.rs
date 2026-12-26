@@ -673,6 +673,54 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
     for f in [OverlayNetworkField::Name, OverlayNetworkField::Note] {
         v.push((NodeKind::OverlayNetwork, f.key(), "OverlayNetwork", prose));
     }
+    // NetBird (0.57, ADR-0113): names are typed prose. A policy's ports, a resource's address and
+    // a service's domain are read bare, as pasted device output is: a key typed into one is
+    // refused. A sign-in kind has only an on-or-off, so no password or PIN has a field at all.
+    use fathom_ir::generated::ir_types::{
+        OverlayGroupField, OverlayPolicyField, OverlayResourceField, OverlayServiceField,
+    };
+    v.push((
+        NodeKind::OverlayGroup,
+        OverlayGroupField::Name.key(),
+        "OverlayGroup",
+        prose,
+    ));
+    v.push((
+        NodeKind::OverlayPolicy,
+        OverlayPolicyField::Name.key(),
+        "OverlayPolicy",
+        prose,
+    ));
+    v.push((
+        NodeKind::OverlayPolicy,
+        OverlayPolicyField::Ports.key(),
+        "OverlayPolicy",
+        Read::Lines(true),
+    ));
+    v.push((
+        NodeKind::OverlayResource,
+        OverlayResourceField::Name.key(),
+        "OverlayResource",
+        prose,
+    ));
+    v.push((
+        NodeKind::OverlayResource,
+        OverlayResourceField::Address.key(),
+        "OverlayResource",
+        Read::Lines(true),
+    ));
+    v.push((
+        NodeKind::OverlayService,
+        OverlayServiceField::Name.key(),
+        "OverlayService",
+        prose,
+    ));
+    v.push((
+        NodeKind::OverlayService,
+        OverlayServiceField::Domain.key(),
+        "OverlayService",
+        Read::Lines(true),
+    ));
     // A lesson and its steps (0.27): typed prose, same check as an issue; the fields naming
     // what a step points at hold design ids only, one per line.
     use LessonField as L;

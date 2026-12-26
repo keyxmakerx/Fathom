@@ -21,6 +21,7 @@ import {
   type OverlayView,
 } from '../../document/overlays';
 import { getSession } from '../../state/sessionState';
+import { NetBirdSection } from './NetBirdSection';
 import './vpns.css';
 
 function actorOpts(): { actor: string } | undefined {
@@ -196,6 +197,7 @@ function VpnDetail({ doc, overlay, applyDocChange, canDraw, onRemoved }: { doc: 
           <MemberRow key={`${m.edgeId}|${m.address ?? ''}|${m.routes.join(',')}`} doc={doc} overlay={overlay} member={m} applyDocChange={applyDocChange} canDraw={canDraw} />
         ))}
       </ul>
+      {overlay.provider === 'netbird' ? <NetBirdSection doc={doc} overlayId={overlay.id} applyDocChange={applyDocChange} canDraw={canDraw} /> : null}
       {canDraw && devices.length > 0 && (
         <form
           className="vpns__add-member"

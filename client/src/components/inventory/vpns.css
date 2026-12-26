@@ -209,3 +209,92 @@
   grid-template-columns: minmax(160px, 2fr) 1fr 1.5fr 1fr auto;
   align-items: center;
 }
+
+/* NetBird access (schema 0.57): groups, policies, resources and services inside a NetBird VPN. */
+.nb {
+  margin-top: var(--s3);
+}
+
+.nb__h {
+  margin: var(--s3) 0 var(--s1);
+  font-size: var(--t-small);
+  font-weight: 700;
+}
+
+.nb__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) 0;
+  border-bottom: var(--rule-hair) solid var(--hairline);
+}
+
+.nb__row--block {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.nb__line,
+.nb__peers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.nb__peers {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.nb__picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--t-small);
+}
+
+.nb__picks legend,
+.nb__legend {
+  padding: 0;
+  margin-right: var(--s1);
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.nb__chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  flex: 1 1 200px;
+}
+
+.nb__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--control-line);
+  font-size: var(--t-small);
+}
+
+.nb__chip button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.nb__metric {
+  width: 72px;
+}
+
+.nb__public {
+  color: var(--danger);
+  font-size: var(--t-small);
+  font-weight: 700;
+}
