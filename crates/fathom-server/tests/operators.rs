@@ -8682,6 +8682,86 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
     );
 }
 
+/// A mail setting saved in the console is the one the mailer reads back. The first version
+/// applies inside the request, so its sealed entry also carries the request's addresses, and
+/// the resolver must still know it for the row's own entry.
+#[tokio::test]
+async fn a_mail_setting_saved_through_the_console_reads_back() {
+    const TAG: &str = "ops_setting_origin";
+    let (pool, operators_store, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators_store, &sessions_store).await;
+    let deployment = operators_store.deployment().to_string();
+    let state = AdminState {
+        sessions: Arc::new(sessions(&pool, Arc::clone(&ring)).await),
+        operators: Arc::new(OperatorStore::with_delay(
+            pool.clone(),
+            Arc::clone(&ring),
+            deployment.clone(),
+            Duration::from_secs(1),
+        )),
+        ring: Arc::clone(&ring),
+        client_address: ClientAddress::peer(),
+    };
+    let router = admin::router(state).layer(axum::middleware::from_fn_with_state(
+        ClientAddress::header("X-Forwarded-For"),
+        fathom_server::access_log::log,
+    ));
+    let addr = serve(router).await;
+
+    let value = |host: &str| {
+        let mut v = Vec::new();
+        for field in [host, "587", "starttls", "", "", "fathom@example.test"] {
+            lp(&mut v, field.as_bytes());
+        }
+        v
+    };
+    let save = |value: Vec<u8>| {
+        let assertion = operator.key.sign(&operators::setting_request_bytes(
+            &deployment,
+            &operator.id,
+            "smtp",
+            &value,
+        ));
+        let mut body = Vec::new();
+        for field in [&b"smtp"[..], &value, &assertion] {
+            lp(&mut body, field);
+        }
+        let (operator, sessions_store) = (&operator, &sessions_store);
+        async move {
+            let forwarded = [("X-Forwarded-For", "203.0.113.9".to_string())];
+            let (status, answer) = post_signed_with(
+                addr,
+                "/admin/settings",
+                &body,
+                operator,
+                sessions_store,
+                &forwarded,
+            )
+            .await;
+            assert_eq!(status, "200", "{}", String::from_utf8_lossy(&answer));
+        }
+    };
+
+    let first = value("first.example.test");
+    save(first.clone()).await;
+    let read = operators_store.effective_setting("smtp").await;
+    assert_eq!(read.expect("the saved setting resolves"), Some(first));
+
+    // A later version applies after its delay, here while serving a request.
+    let second = value("second.example.test");
+    save(second.clone()).await;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let origin = fathom_server::access_log::Origin {
+        client: "203.0.113.9".into(),
+        via: "127.0.0.1".into(),
+    };
+    let read = origin
+        .scope(operators_store.effective_setting("smtp"))
+        .await;
+    assert_eq!(read.expect("the later version resolves"), Some(second));
+}
+
 /// **An operator's act is sealed with the address it came from, and Admin ›
 /// Activity shows it** (sign-offs r52, 2026-10-27).
 ///
