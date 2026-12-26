@@ -445,3 +445,10 @@
   margin: 4px 0;
   padding-left: 20px;
 }
+
+/* What the monitor says about the device, above the questions (ADR-0115). */
+.trouble-monitor {
+  border-left: 3px solid var(--ink);
+  padding: var(--s2) var(--s3);
+  margin-bottom: var(--s3);
+}

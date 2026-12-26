@@ -559,6 +559,41 @@ pub async fn isolated_deployment(tag: &str) -> Pool {
     fathom_server::db::pool(&app_config).expect("pool")
 }
 
+/// A database of its own, created and left EMPTY: the owner's connection to it and the
+/// superuser's, for a test that migrates it by hand to an older version. `tag` as for
+/// [`isolated_deployment`].
+#[allow(dead_code)]
+pub async fn isolated_unmigrated(tag: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
+    assert!(
+        tag.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+        "an isolated database's tag becomes its name: {tag:?}"
+    );
+    let database = isolated_database_name(tag);
+    let su = superuser_client().await;
+    let owner: tokio_postgres::Config = migrate_test_database_url()
+        .parse()
+        .expect("the migration URL must parse");
+    let owner_role = owner.get_user().expect("a migration role").to_string();
+    su.batch_execute(&format!(
+        "DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)"
+    ))
+    .await
+    .expect("drop any database left by a previous run");
+    su.batch_execute(&format!(
+        "CREATE DATABASE \"{database}\" OWNER \"{owner_role}\""
+    ))
+    .await
+    .expect("create this test's own database");
+    let url = url_for_database(&migrate_test_database_url(), &database);
+    let (as_owner, connection) = tokio_postgres::connect(&url, NoTls)
+        .await
+        .expect("connect as the owner");
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    (as_owner, superuser_on_isolated(tag).await)
+}
+
 /// Hold `migrate::MIGRATION_LOCK_KEY` in the shared test database, for the
 /// length of a statement that changes something the whole cluster shares.
 async fn migration_lock_on_the_shared_database() -> tokio_postgres::Client {

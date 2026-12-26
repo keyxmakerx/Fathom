@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.54";
+    pub const SCHEMA_VERSION: &str = "0.58";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55", "0.56", "0.57"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -615,12 +615,30 @@ mod body {
         /// Millimetres from the face's top-left corner, as you face that face. Contained by
         /// Chassis through HasMark. Origin::Hand only: nothing parses a drawing.
         FaceMark,
+        /// A NetBird group: a name that peers and resources belong to, and that policies name.
+        /// Hung off its OverlayNetwork through HasOverlayGroup; its devices and resources are
+        /// InOverlayGroup edges.
+        OverlayGroup,
+        /// A NetBird access policy: traffic from the groups it reads from (PolicyFrom) to the groups it
+        /// reads to (PolicyTo), for one protocol and some ports. NetBird policies only allow: nothing is
+        /// reachable until one does. Hung off its OverlayNetwork through HasOverlayPolicy.
+        OverlayPolicy,
+        /// A NetBird network resource: an address, a subnet or a domain that routing peers (RoutedBy)
+        /// make reachable. It is reached only when a policy allows a group it belongs to
+        /// (InOverlayGroup). Hung off its OverlayNetwork through HasOverlayResource. Fathom never
+        /// resolves a name, so a trace to a domain resource needs an address.
+        OverlayResource,
+        /// A service NetBird's reverse proxy publishes: a domain, the mode it speaks, and whether each
+        /// kind of sign-in is on. Only the on-or-off is kept, never a value (a password, a PIN, a
+        /// header). Its target is a device or resource (ServiceTarget). A service with no sign-in on
+        /// is public. Hung off its OverlayNetwork through HasOverlayService.
+        OverlayService,
     }
 
     impl NodeKind {
-        pub const COUNT: usize = 106;
+        pub const COUNT: usize = 110;
         /// Every kind, declaration order.
-        pub const ALL: [NodeKind; 106] = [
+        pub const ALL: [NodeKind; 110] = [
             NodeKind::Site,
             NodeKind::Device,
             NodeKind::Chassis,
@@ -727,6 +745,10 @@ mod body {
             NodeKind::Guest,
             NodeKind::GuestNic,
             NodeKind::FaceMark,
+            NodeKind::OverlayGroup,
+            NodeKind::OverlayPolicy,
+            NodeKind::OverlayResource,
+            NodeKind::OverlayService,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -839,6 +861,10 @@ mod body {
                 NodeKind::Guest => "Guest",
                 NodeKind::GuestNic => "GuestNic",
                 NodeKind::FaceMark => "FaceMark",
+                NodeKind::OverlayGroup => "OverlayGroup",
+                NodeKind::OverlayPolicy => "OverlayPolicy",
+                NodeKind::OverlayResource => "OverlayResource",
+                NodeKind::OverlayService => "OverlayService",
             }
         }
         pub fn from_name(name: &str) -> Option<NodeKind> {
@@ -949,6 +975,10 @@ mod body {
                 "Guest" => Some(NodeKind::Guest),
                 "GuestNic" => Some(NodeKind::GuestNic),
                 "FaceMark" => Some(NodeKind::FaceMark),
+                "OverlayGroup" => Some(NodeKind::OverlayGroup),
+                "OverlayPolicy" => Some(NodeKind::OverlayPolicy),
+                "OverlayResource" => Some(NodeKind::OverlayResource),
+                "OverlayService" => Some(NodeKind::OverlayService),
                 _ => None,
             }
         }
@@ -1065,6 +1095,10 @@ mod body {
                 NodeKind::Guest => &[&["owner(Device)", "vmid"]],
                 NodeKind::GuestNic => &[&["owner(Guest)", "name"]],
                 NodeKind::FaceMark => &[],
+                NodeKind::OverlayGroup => &[],
+                NodeKind::OverlayPolicy => &[],
+                NodeKind::OverlayResource => &[],
+                NodeKind::OverlayService => &[],
             }
         }
         /// The kind's layer (62 §4.2).
@@ -1176,6 +1210,10 @@ mod body {
                 NodeKind::Guest => Layer::Config,
                 NodeKind::GuestNic => Layer::Config,
                 NodeKind::FaceMark => Layer::Physical,
+                NodeKind::OverlayGroup => Layer::Physical,
+                NodeKind::OverlayPolicy => Layer::Physical,
+                NodeKind::OverlayResource => Layer::Physical,
+                NodeKind::OverlayService => Layer::Physical,
             }
         }
         /// Whether the kind participates in emit at all (62 §4.2); `false`
@@ -1288,6 +1326,10 @@ mod body {
                 NodeKind::Guest => false,
                 NodeKind::GuestNic => false,
                 NodeKind::FaceMark => false,
+                NodeKind::OverlayGroup => false,
+                NodeKind::OverlayPolicy => false,
+                NodeKind::OverlayResource => false,
+                NodeKind::OverlayService => false,
             }
         }
         /// The schema minor that first declared the kind (`since:`); `None`
@@ -1401,6 +1443,10 @@ mod body {
                 NodeKind::Guest => Some(49),
                 NodeKind::GuestNic => Some(49),
                 NodeKind::FaceMark => Some(50),
+                NodeKind::OverlayGroup => Some(57),
+                NodeKind::OverlayPolicy => Some(57),
+                NodeKind::OverlayResource => Some(57),
+                NodeKind::OverlayService => Some(57),
             }
         }
         /// The kind's declared field keys, declaration order (62 §4.3). A key
@@ -1514,6 +1560,10 @@ mod body {
                 NodeKind::Guest => &[crate::bag::FieldKey(711), crate::bag::FieldKey(712), crate::bag::FieldKey(713), crate::bag::FieldKey(714), crate::bag::FieldKey(715)],
                 NodeKind::GuestNic => &[crate::bag::FieldKey(716), crate::bag::FieldKey(717), crate::bag::FieldKey(718), crate::bag::FieldKey(719)],
                 NodeKind::FaceMark => &[crate::bag::FieldKey(792), crate::bag::FieldKey(793), crate::bag::FieldKey(794), crate::bag::FieldKey(795), crate::bag::FieldKey(796), crate::bag::FieldKey(797), crate::bag::FieldKey(798), crate::bag::FieldKey(799)],
+                NodeKind::OverlayGroup => &[crate::bag::FieldKey(930)],
+                NodeKind::OverlayPolicy => &[crate::bag::FieldKey(931), crate::bag::FieldKey(932), crate::bag::FieldKey(933), crate::bag::FieldKey(934)],
+                NodeKind::OverlayResource => &[crate::bag::FieldKey(935), crate::bag::FieldKey(936)],
+                NodeKind::OverlayService => &[crate::bag::FieldKey(937), crate::bag::FieldKey(938), crate::bag::FieldKey(939), crate::bag::FieldKey(940), crate::bag::FieldKey(941), crate::bag::FieldKey(942), crate::bag::FieldKey(947), crate::bag::FieldKey(948), crate::bag::FieldKey(949)],
             }
         }
     }
@@ -1991,12 +2041,30 @@ mod body {
         BridgePort,
         /// ADR-0101. The box a drawn mark is on. HasPort's shape for a face's other things.
         HasMark,
+        /// A NetBird network's groups.
+        HasOverlayGroup,
+        /// A NetBird network's access policies.
+        HasOverlayPolicy,
+        /// A NetBird network's resources.
+        HasOverlayResource,
+        /// A NetBird network's reverse-proxy services.
+        HasOverlayService,
+        /// The devices and resources in a group. Removing one drops it from the group.
+        InOverlayGroup,
+        /// The groups a policy allows traffic from.
+        PolicyFrom,
+        /// The groups a policy allows traffic to.
+        PolicyTo,
+        /// A device that routes the VPN to a resource (a NetBird routing peer).
+        RoutedBy,
+        /// What a reverse-proxy service forwards to.
+        ServiceTarget,
     }
 
     impl EdgeKind {
-        pub const COUNT: usize = 156;
+        pub const COUNT: usize = 165;
         /// Every kind, declaration order.
-        pub const ALL: [EdgeKind; 156] = [
+        pub const ALL: [EdgeKind; 165] = [
             EdgeKind::HasDevice,
             EdgeKind::HasChassis,
             EdgeKind::HasRedundancyGroup,
@@ -2153,6 +2221,15 @@ mod body {
             EdgeKind::VNicOn,
             EdgeKind::BridgePort,
             EdgeKind::HasMark,
+            EdgeKind::HasOverlayGroup,
+            EdgeKind::HasOverlayPolicy,
+            EdgeKind::HasOverlayResource,
+            EdgeKind::HasOverlayService,
+            EdgeKind::InOverlayGroup,
+            EdgeKind::PolicyFrom,
+            EdgeKind::PolicyTo,
+            EdgeKind::RoutedBy,
+            EdgeKind::ServiceTarget,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -2315,6 +2392,15 @@ mod body {
                 EdgeKind::VNicOn => "VNicOn",
                 EdgeKind::BridgePort => "BridgePort",
                 EdgeKind::HasMark => "HasMark",
+                EdgeKind::HasOverlayGroup => "HasOverlayGroup",
+                EdgeKind::HasOverlayPolicy => "HasOverlayPolicy",
+                EdgeKind::HasOverlayResource => "HasOverlayResource",
+                EdgeKind::HasOverlayService => "HasOverlayService",
+                EdgeKind::InOverlayGroup => "InOverlayGroup",
+                EdgeKind::PolicyFrom => "PolicyFrom",
+                EdgeKind::PolicyTo => "PolicyTo",
+                EdgeKind::RoutedBy => "RoutedBy",
+                EdgeKind::ServiceTarget => "ServiceTarget",
             }
         }
         pub fn from_name(name: &str) -> Option<EdgeKind> {
@@ -2475,6 +2561,15 @@ mod body {
                 "VNicOn" => Some(EdgeKind::VNicOn),
                 "BridgePort" => Some(EdgeKind::BridgePort),
                 "HasMark" => Some(EdgeKind::HasMark),
+                "HasOverlayGroup" => Some(EdgeKind::HasOverlayGroup),
+                "HasOverlayPolicy" => Some(EdgeKind::HasOverlayPolicy),
+                "HasOverlayResource" => Some(EdgeKind::HasOverlayResource),
+                "HasOverlayService" => Some(EdgeKind::HasOverlayService),
+                "InOverlayGroup" => Some(EdgeKind::InOverlayGroup),
+                "PolicyFrom" => Some(EdgeKind::PolicyFrom),
+                "PolicyTo" => Some(EdgeKind::PolicyTo),
+                "RoutedBy" => Some(EdgeKind::RoutedBy),
+                "ServiceTarget" => Some(EdgeKind::ServiceTarget),
                 _ => None,
             }
         }
@@ -2637,6 +2732,15 @@ mod body {
                 EdgeKind::VNicOn => EdgeClass::Reference,
                 EdgeKind::BridgePort => EdgeClass::Reference,
                 EdgeKind::HasMark => EdgeClass::Containment,
+                EdgeKind::HasOverlayGroup => EdgeClass::Containment,
+                EdgeKind::HasOverlayPolicy => EdgeClass::Containment,
+                EdgeKind::HasOverlayResource => EdgeClass::Containment,
+                EdgeKind::HasOverlayService => EdgeClass::Containment,
+                EdgeKind::InOverlayGroup => EdgeClass::Reference,
+                EdgeKind::PolicyFrom => EdgeClass::Reference,
+                EdgeKind::PolicyTo => EdgeClass::Reference,
+                EdgeKind::RoutedBy => EdgeClass::Reference,
+                EdgeKind::ServiceTarget => EdgeClass::Reference,
             }
         }
     }
@@ -2815,7 +2919,7 @@ mod body {
                 EdgeKind::EntersAt => &[NodeKind::PathSegment],
                 EdgeKind::ExitsAt => &[NodeKind::PathSegment],
                 EdgeKind::MustTraverse => &[NodeKind::PathSegment],
-                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::VirtualServer, NodeKind::LbPool, NodeKind::LbPoolMember, NodeKind::WifiNetwork, NodeKind::Hostname, NodeKind::DnsServer, NodeKind::DnsZone, NodeKind::Guest, NodeKind::GuestNic, NodeKind::FaceMark],
+                EdgeKind::HasLayoutPin => &[NodeKind::Site, NodeKind::Device, NodeKind::Chassis, NodeKind::RedundancyGroup, NodeKind::ExternalPeer, NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface, NodeKind::LogicalUnit, NodeKind::Address, NodeKind::Vlan, NodeKind::RoutingInstance, NodeKind::StaticRoute, NodeKind::LearnedRoute, NodeKind::RoutingProtocol, NodeKind::ProtocolAdjacency, NodeKind::Zone, NodeKind::PolicySet, NodeKind::SecurityPolicy, NodeKind::AddressObject, NodeKind::AddressSet, NodeKind::Application, NodeKind::ApplicationSet, NodeKind::NatRuleSet, NodeKind::NatRule, NodeKind::NatPool, NodeKind::IkeProposal, NodeKind::IkePolicy, NodeKind::IkeGateway, NodeKind::IpsecProposal, NodeKind::IpsecPolicy, NodeKind::IpsecVpn, NodeKind::TrafficSelector, NodeKind::Tunnel, NodeKind::SecurityFlowSettings, NodeKind::SystemSettings, NodeKind::NtpServer, NodeKind::SyslogTarget, NodeKind::PhysicalPort, NodeKind::Cable, NodeKind::PassiveNode, NodeKind::Premises, NodeKind::Tenant, NodeKind::Service, NodeKind::ServiceType, NodeKind::ServiceEndpoint, NodeKind::ServicePath, NodeKind::PathSegment, NodeKind::Rack, NodeKind::DhcpRelay, NodeKind::PowerSupply, NodeKind::Surface, NodeKind::Capture, NodeKind::Note, NodeKind::ContainerNetwork, NodeKind::Container, NodeKind::PublishedPort, NodeKind::Tag, NodeKind::Label, NodeKind::Line, NodeKind::Doc, NodeKind::DocLink, NodeKind::DocFile, NodeKind::MaintenancePlan, NodeKind::PlanStep, NodeKind::Issue, NodeKind::IssueStep, NodeKind::FirmwareTarget, NodeKind::CableRun, NodeKind::CableTie, NodeKind::OverlayNetwork, NodeKind::OverlayGroup, NodeKind::OverlayPolicy, NodeKind::OverlayResource, NodeKind::OverlayService, NodeKind::Lesson, NodeKind::LessonStep, NodeKind::Card, NodeKind::FloorPlan, NodeKind::Room, NodeKind::RoomCorner, NodeKind::Store, NodeKind::StockItem, NodeKind::StockLevel, NodeKind::FieldValue, NodeKind::DhcpServer, NodeKind::VirtualServer, NodeKind::LbPool, NodeKind::LbPoolMember, NodeKind::WifiNetwork, NodeKind::Hostname, NodeKind::DnsServer, NodeKind::DnsZone, NodeKind::Guest, NodeKind::GuestNic, NodeKind::FaceMark],
                 EdgeKind::HasRack => &[NodeKind::Premises],
                 EdgeKind::MountedIn => &[NodeKind::Chassis, NodeKind::PassiveNode],
                 EdgeKind::HasDhcpRelay => &[NodeKind::Device],
@@ -2889,6 +2993,15 @@ mod body {
                 EdgeKind::VNicOn => &[NodeKind::GuestNic],
                 EdgeKind::BridgePort => &[NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface],
                 EdgeKind::HasMark => &[NodeKind::Chassis],
+                EdgeKind::HasOverlayGroup => &[NodeKind::OverlayNetwork],
+                EdgeKind::HasOverlayPolicy => &[NodeKind::OverlayNetwork],
+                EdgeKind::HasOverlayResource => &[NodeKind::OverlayNetwork],
+                EdgeKind::HasOverlayService => &[NodeKind::OverlayNetwork],
+                EdgeKind::InOverlayGroup => &[NodeKind::OverlayGroup],
+                EdgeKind::PolicyFrom => &[NodeKind::OverlayPolicy],
+                EdgeKind::PolicyTo => &[NodeKind::OverlayPolicy],
+                EdgeKind::RoutedBy => &[NodeKind::OverlayResource],
+                EdgeKind::ServiceTarget => &[NodeKind::OverlayService],
             }
         }
         /// The declared `to:` kind set, class names expanded (62 §6.2).
@@ -3050,6 +3163,15 @@ mod body {
                 EdgeKind::VNicOn => &[NodeKind::Interface, NodeKind::AggregateInterface, NodeKind::RethInterface, NodeKind::TunnelInterface],
                 EdgeKind::BridgePort => &[NodeKind::Interface],
                 EdgeKind::HasMark => &[NodeKind::FaceMark],
+                EdgeKind::HasOverlayGroup => &[NodeKind::OverlayGroup],
+                EdgeKind::HasOverlayPolicy => &[NodeKind::OverlayPolicy],
+                EdgeKind::HasOverlayResource => &[NodeKind::OverlayResource],
+                EdgeKind::HasOverlayService => &[NodeKind::OverlayService],
+                EdgeKind::InOverlayGroup => &[NodeKind::Device, NodeKind::OverlayResource],
+                EdgeKind::PolicyFrom => &[NodeKind::OverlayGroup],
+                EdgeKind::PolicyTo => &[NodeKind::OverlayGroup],
+                EdgeKind::RoutedBy => &[NodeKind::Device],
+                EdgeKind::ServiceTarget => &[NodeKind::Device, NodeKind::OverlayResource],
             }
         }
         /// The `out:` bound at L0 — edges leaving a `from` node (11 §7.1).
@@ -3211,6 +3333,15 @@ mod body {
                 EdgeKind::VNicOn => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::BridgePort => EdgeCardBound { min: 0, max: Some(1) },
                 EdgeKind::HasMark => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasOverlayGroup => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasOverlayPolicy => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasOverlayResource => EdgeCardBound { min: 0, max: None },
+                EdgeKind::HasOverlayService => EdgeCardBound { min: 0, max: None },
+                EdgeKind::InOverlayGroup => EdgeCardBound { min: 0, max: None },
+                EdgeKind::PolicyFrom => EdgeCardBound { min: 0, max: None },
+                EdgeKind::PolicyTo => EdgeCardBound { min: 0, max: None },
+                EdgeKind::RoutedBy => EdgeCardBound { min: 0, max: None },
+                EdgeKind::ServiceTarget => EdgeCardBound { min: 0, max: None },
             }
         }
         /// The `in:` bound at L0 — edges arriving at a `to` node (11 §7.1).
@@ -3372,6 +3503,15 @@ mod body {
                 EdgeKind::VNicOn => EdgeCardBound { min: 0, max: None },
                 EdgeKind::BridgePort => EdgeCardBound { min: 0, max: None },
                 EdgeKind::HasMark => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasOverlayGroup => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasOverlayPolicy => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasOverlayResource => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::HasOverlayService => EdgeCardBound { min: 1, max: Some(1) },
+                EdgeKind::InOverlayGroup => EdgeCardBound { min: 0, max: None },
+                EdgeKind::PolicyFrom => EdgeCardBound { min: 0, max: None },
+                EdgeKind::PolicyTo => EdgeCardBound { min: 0, max: None },
+                EdgeKind::RoutedBy => EdgeCardBound { min: 0, max: None },
+                EdgeKind::ServiceTarget => EdgeCardBound { min: 0, max: None },
             }
         }
         /// As `NodeKind::since_minor`.
@@ -3533,6 +3673,15 @@ mod body {
                 EdgeKind::VNicOn => Some(49),
                 EdgeKind::BridgePort => Some(49),
                 EdgeKind::HasMark => Some(50),
+                EdgeKind::HasOverlayGroup => Some(57),
+                EdgeKind::HasOverlayPolicy => Some(57),
+                EdgeKind::HasOverlayResource => Some(57),
+                EdgeKind::HasOverlayService => Some(57),
+                EdgeKind::InOverlayGroup => Some(57),
+                EdgeKind::PolicyFrom => Some(57),
+                EdgeKind::PolicyTo => Some(57),
+                EdgeKind::RoutedBy => Some(57),
+                EdgeKind::ServiceTarget => Some(57),
             }
         }
         /// `retired: true`: still read wherever history names it, but no new
@@ -3695,6 +3844,15 @@ mod body {
                 EdgeKind::VNicOn => false,
                 EdgeKind::BridgePort => false,
                 EdgeKind::HasMark => false,
+                EdgeKind::HasOverlayGroup => false,
+                EdgeKind::HasOverlayPolicy => false,
+                EdgeKind::HasOverlayResource => false,
+                EdgeKind::HasOverlayService => false,
+                EdgeKind::InOverlayGroup => false,
+                EdgeKind::PolicyFrom => false,
+                EdgeKind::PolicyTo => false,
+                EdgeKind::RoutedBy => false,
+                EdgeKind::ServiceTarget => false,
             }
         }
         /// `true` means `(a,b)` and `(b,a)` are the same edge: one stored
@@ -3857,6 +4015,15 @@ mod body {
                 EdgeKind::VNicOn => false,
                 EdgeKind::BridgePort => false,
                 EdgeKind::HasMark => false,
+                EdgeKind::HasOverlayGroup => false,
+                EdgeKind::HasOverlayPolicy => false,
+                EdgeKind::HasOverlayResource => false,
+                EdgeKind::HasOverlayService => false,
+                EdgeKind::InOverlayGroup => false,
+                EdgeKind::PolicyFrom => false,
+                EdgeKind::PolicyTo => false,
+                EdgeKind::RoutedBy => false,
+                EdgeKind::ServiceTarget => false,
             }
         }
         /// `from: [root]` — containment by the workspace root (11 §7.2).
@@ -4018,6 +4185,15 @@ mod body {
                 EdgeKind::VNicOn => false,
                 EdgeKind::BridgePort => false,
                 EdgeKind::HasMark => false,
+                EdgeKind::HasOverlayGroup => false,
+                EdgeKind::HasOverlayPolicy => false,
+                EdgeKind::HasOverlayResource => false,
+                EdgeKind::HasOverlayService => false,
+                EdgeKind::InOverlayGroup => false,
+                EdgeKind::PolicyFrom => false,
+                EdgeKind::PolicyTo => false,
+                EdgeKind::RoutedBy => false,
+                EdgeKind::ServiceTarget => false,
             }
         }
         /// The edge's declared field keys, declaration order (62 §6.2).
@@ -4141,7 +4317,7 @@ mod body {
                 EdgeKind::HasCableTie => &[],
                 EdgeKind::Ties => &[],
                 EdgeKind::HasOverlay => &[],
-                EdgeKind::OverlayMember => &[crate::bag::FieldKey(483), crate::bag::FieldKey(484), crate::bag::FieldKey(485)],
+                EdgeKind::OverlayMember => &[crate::bag::FieldKey(483), crate::bag::FieldKey(484), crate::bag::FieldKey(946), crate::bag::FieldKey(485)],
                 EdgeKind::HasLesson => &[],
                 EdgeKind::HasLessonStep => &[],
                 EdgeKind::HasCard => &[],
@@ -4179,6 +4355,15 @@ mod body {
                 EdgeKind::VNicOn => &[],
                 EdgeKind::BridgePort => &[],
                 EdgeKind::HasMark => &[],
+                EdgeKind::HasOverlayGroup => &[],
+                EdgeKind::HasOverlayPolicy => &[],
+                EdgeKind::HasOverlayResource => &[],
+                EdgeKind::HasOverlayService => &[],
+                EdgeKind::InOverlayGroup => &[],
+                EdgeKind::PolicyFrom => &[],
+                EdgeKind::PolicyTo => &[],
+                EdgeKind::RoutedBy => &[crate::bag::FieldKey(943), crate::bag::FieldKey(944)],
+                EdgeKind::ServiceTarget => &[crate::bag::FieldKey(945)],
             }
         }
     }
@@ -7922,6 +8107,92 @@ mod body {
         }
     }
 
+    /// Inline enum on `OverlayPolicy.protocol` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayPolicyProtocol {
+        All,
+        Tcp,
+        Udp,
+        Icmp,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl OverlayPolicyProtocol {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 4] = [
+            "all",
+            "tcp",
+            "udp",
+            "icmp",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> OverlayPolicyProtocol {
+            match token {
+                "all" => OverlayPolicyProtocol::All,
+                "tcp" => OverlayPolicyProtocol::Tcp,
+                "udp" => OverlayPolicyProtocol::Udp,
+                "icmp" => OverlayPolicyProtocol::Icmp,
+                other => OverlayPolicyProtocol::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                OverlayPolicyProtocol::All => "all",
+                OverlayPolicyProtocol::Tcp => "tcp",
+                OverlayPolicyProtocol::Udp => "udp",
+                OverlayPolicyProtocol::Icmp => "icmp",
+                OverlayPolicyProtocol::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `OverlayService.mode` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayServiceMode {
+        Http,
+        Tcp,
+        Udp,
+        Tls,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl OverlayServiceMode {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 4] = [
+            "http",
+            "tcp",
+            "udp",
+            "tls",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> OverlayServiceMode {
+            match token {
+                "http" => OverlayServiceMode::Http,
+                "tcp" => OverlayServiceMode::Tcp,
+                "udp" => OverlayServiceMode::Udp,
+                "tls" => OverlayServiceMode::Tls,
+                other => OverlayServiceMode::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                OverlayServiceMode::Http => "http",
+                OverlayServiceMode::Tcp => "tcp",
+                OverlayServiceMode::Udp => "udp",
+                OverlayServiceMode::Tls => "tls",
+                OverlayServiceMode::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `TunnelEndpoint.side` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum TunnelEndpointSide {
@@ -9151,6 +9422,30 @@ mod body {
         fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
             match j {
                 fathom_canon::Json::Str(t) => Ok(FaceMarkShape::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for OverlayPolicyProtocol {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(OverlayPolicyProtocol::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for OverlayServiceMode {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(OverlayServiceMode::from_token(t)),
                 _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
             }
         }
@@ -14220,6 +14515,166 @@ mod body {
         }
     }
 
+    /// Fields of kind `OverlayGroup`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayGroupField {
+        Name,
+    }
+
+    impl OverlayGroupField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [OverlayGroupField; 1] = [
+            OverlayGroupField::Name,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                OverlayGroupField::Name => "name",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                OverlayGroupField::Name => crate::bag::FieldKey(930),
+            }
+        }
+    }
+
+    /// Fields of kind `OverlayPolicy`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayPolicyField {
+        Name,
+        Protocol,
+        Ports,
+        Bidirectional,
+    }
+
+    impl OverlayPolicyField {
+        pub const COUNT: usize = 4;
+        /// Every field, declaration order.
+        pub const ALL: [OverlayPolicyField; 4] = [
+            OverlayPolicyField::Name,
+            OverlayPolicyField::Protocol,
+            OverlayPolicyField::Ports,
+            OverlayPolicyField::Bidirectional,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                OverlayPolicyField::Name => "name",
+                OverlayPolicyField::Protocol => "protocol",
+                OverlayPolicyField::Ports => "ports",
+                OverlayPolicyField::Bidirectional => "bidirectional",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                OverlayPolicyField::Name => crate::bag::FieldKey(931),
+                OverlayPolicyField::Protocol => crate::bag::FieldKey(932),
+                OverlayPolicyField::Ports => crate::bag::FieldKey(933),
+                OverlayPolicyField::Bidirectional => crate::bag::FieldKey(934),
+            }
+        }
+    }
+
+    /// Fields of kind `OverlayResource`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayResourceField {
+        Name,
+        Address,
+    }
+
+    impl OverlayResourceField {
+        pub const COUNT: usize = 2;
+        /// Every field, declaration order.
+        pub const ALL: [OverlayResourceField; 2] = [
+            OverlayResourceField::Name,
+            OverlayResourceField::Address,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                OverlayResourceField::Name => "name",
+                OverlayResourceField::Address => "address",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                OverlayResourceField::Name => crate::bag::FieldKey(935),
+                OverlayResourceField::Address => crate::bag::FieldKey(936),
+            }
+        }
+    }
+
+    /// Fields of kind `OverlayService`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum OverlayServiceField {
+        Name,
+        Domain,
+        Mode,
+        SsoOn,
+        PasswordOn,
+        PinOn,
+        HeaderOn,
+        LinkOn,
+        RestrictedOn,
+    }
+
+    impl OverlayServiceField {
+        pub const COUNT: usize = 9;
+        /// Every field, declaration order.
+        pub const ALL: [OverlayServiceField; 9] = [
+            OverlayServiceField::Name,
+            OverlayServiceField::Domain,
+            OverlayServiceField::Mode,
+            OverlayServiceField::SsoOn,
+            OverlayServiceField::PasswordOn,
+            OverlayServiceField::PinOn,
+            OverlayServiceField::HeaderOn,
+            OverlayServiceField::LinkOn,
+            OverlayServiceField::RestrictedOn,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                OverlayServiceField::Name => "name",
+                OverlayServiceField::Domain => "domain",
+                OverlayServiceField::Mode => "mode",
+                OverlayServiceField::SsoOn => "sso_on",
+                OverlayServiceField::PasswordOn => "password_on",
+                OverlayServiceField::PinOn => "pin_on",
+                OverlayServiceField::HeaderOn => "header_on",
+                OverlayServiceField::LinkOn => "link_on",
+                OverlayServiceField::RestrictedOn => "restricted_on",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                OverlayServiceField::Name => crate::bag::FieldKey(937),
+                OverlayServiceField::Domain => crate::bag::FieldKey(938),
+                OverlayServiceField::Mode => crate::bag::FieldKey(939),
+                OverlayServiceField::SsoOn => crate::bag::FieldKey(940),
+                OverlayServiceField::PasswordOn => crate::bag::FieldKey(941),
+                OverlayServiceField::PinOn => crate::bag::FieldKey(942),
+                OverlayServiceField::HeaderOn => crate::bag::FieldKey(947),
+                OverlayServiceField::LinkOn => crate::bag::FieldKey(948),
+                OverlayServiceField::RestrictedOn => crate::bag::FieldKey(949),
+            }
+        }
+    }
+
     /// Fields of edge `UsesProposal`, declaration order, keyed by the wire registry.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum UsesProposalField {
@@ -14693,15 +15148,17 @@ mod body {
     pub enum OverlayMemberField {
         Address,
         ExitNode,
+        PeerId,
         Routes,
     }
 
     impl OverlayMemberField {
-        pub const COUNT: usize = 3;
+        pub const COUNT: usize = 4;
         /// Every field, declaration order.
-        pub const ALL: [OverlayMemberField; 3] = [
+        pub const ALL: [OverlayMemberField; 4] = [
             OverlayMemberField::Address,
             OverlayMemberField::ExitNode,
+            OverlayMemberField::PeerId,
             OverlayMemberField::Routes,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
@@ -14711,6 +15168,7 @@ mod body {
             match self {
                 OverlayMemberField::Address => "address",
                 OverlayMemberField::ExitNode => "exit_node",
+                OverlayMemberField::PeerId => "peer_id",
                 OverlayMemberField::Routes => "routes",
             }
         }
@@ -14719,6 +15177,7 @@ mod body {
             match self {
                 OverlayMemberField::Address => crate::bag::FieldKey(483),
                 OverlayMemberField::ExitNode => crate::bag::FieldKey(484),
+                OverlayMemberField::PeerId => crate::bag::FieldKey(946),
                 OverlayMemberField::Routes => crate::bag::FieldKey(485),
             }
         }
@@ -14776,6 +15235,66 @@ mod body {
         pub const fn key(self) -> crate::bag::FieldKey {
             match self {
                 ForwardsField::Domain => crate::bag::FieldKey(696),
+            }
+        }
+    }
+
+    /// Fields of edge `RoutedBy`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum RoutedByField {
+        Metric,
+        Masquerade,
+    }
+
+    impl RoutedByField {
+        pub const COUNT: usize = 2;
+        /// Every field, declaration order.
+        pub const ALL: [RoutedByField; 2] = [
+            RoutedByField::Metric,
+            RoutedByField::Masquerade,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                RoutedByField::Metric => "metric",
+                RoutedByField::Masquerade => "masquerade",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                RoutedByField::Metric => crate::bag::FieldKey(943),
+                RoutedByField::Masquerade => crate::bag::FieldKey(944),
+            }
+        }
+    }
+
+    /// Fields of edge `ServiceTarget`, declaration order, keyed by the wire registry.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ServiceTargetField {
+        Port,
+    }
+
+    impl ServiceTargetField {
+        pub const COUNT: usize = 1;
+        /// Every field, declaration order.
+        pub const ALL: [ServiceTargetField; 1] = [
+            ServiceTargetField::Port,
+        ];
+        /// Dense index, declaration order — the `EnumMap` key.
+        pub const fn index(self) -> usize { self as usize }
+        /// The declared field name.
+        pub const fn name(self) -> &'static str {
+            match self {
+                ServiceTargetField::Port => "port",
+            }
+        }
+        /// The stable wire key (`schema/field-keys.yaml`).
+        pub const fn key(self) -> crate::bag::FieldKey {
+            match self {
+                ServiceTargetField::Port => crate::bag::FieldKey(945),
             }
         }
     }
@@ -14843,7 +15362,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 647] = [
+    pub const FIELD_KEYS: [(&str, u32); 667] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -15491,12 +16010,32 @@ mod body {
         ("RedundancyGroup.name", 900),
         ("Chassis.hostname", 901),
         ("Device.ha_group", 902),
+        ("OverlayGroup.name", 930),
+        ("OverlayPolicy.name", 931),
+        ("OverlayPolicy.protocol", 932),
+        ("OverlayPolicy.ports", 933),
+        ("OverlayPolicy.bidirectional", 934),
+        ("OverlayResource.name", 935),
+        ("OverlayResource.address", 936),
+        ("OverlayService.name", 937),
+        ("OverlayService.domain", 938),
+        ("OverlayService.mode", 939),
+        ("OverlayService.sso_on", 940),
+        ("OverlayService.password_on", 941),
+        ("OverlayService.pin_on", 942),
+        ("RoutedBy.metric", 943),
+        ("RoutedBy.masquerade", 944),
+        ("ServiceTarget.port", 945),
+        ("OverlayMember.peer_id", 946),
+        ("OverlayService.header_on", 947),
+        ("OverlayService.link_on", 948),
+        ("OverlayService.restricted_on", 949),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 113] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 119] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x11, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
@@ -15504,7 +16043,7 @@ mod body {
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
         0x01, 0x86, 0x81, 0x03, 0x00, 0x41, 0x4c, 0x00, 0x80, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00,
+        0x00, 0x00, 0x00, 0x00, 0x9c, 0x0f, 0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

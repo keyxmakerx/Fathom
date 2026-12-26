@@ -3303,6 +3303,98 @@ mod body {
             crate::bag::typed(bag, crate::bag::FieldKey(799))
         }
     }
+    /// Typed reads for `OverlayGroup` fields.
+    pub mod overlay_group {
+        /// `OverlayGroup.name` — `Text`, card `1`, emit `—`.
+        /// The group's name, as NetBird shows it.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(930))
+        }
+    }
+    /// Typed reads for `OverlayPolicy` fields.
+    pub mod overlay_policy {
+        /// `OverlayPolicy.name` — `Text`, card `1`, emit `—`.
+        /// The policy's name.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(931))
+        }
+        /// `OverlayPolicy.protocol` — `enum { all, tcp, udp, icmp }`, card `1`, emit `—`.
+        /// The protocol it allows.
+        pub fn protocol<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::OverlayPolicyProtocol, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(932))
+        }
+        /// `OverlayPolicy.ports` — `Text`, card `0..1`, emit `—`.
+        /// Ports or ranges it allows, one per line (e.g. 443 or 8000-8100). Absent: every port of the protocol.
+        pub fn ports<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(933))
+        }
+        /// `OverlayPolicy.bidirectional` — `bool`, card `0..1`, emit `—`.
+        /// True when traffic is also allowed from the destination back out to the source groups, new connections included.
+        pub fn bidirectional<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(934))
+        }
+    }
+    /// Typed reads for `OverlayResource` fields.
+    pub mod overlay_resource {
+        /// `OverlayResource.name` — `Text`, card `1`, emit `—`.
+        /// The resource's name.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(935))
+        }
+        /// `OverlayResource.address` — `Text`, card `1`, emit `—`.
+        /// What it stands for: an address, a prefix (10.20.0.0/24) or a domain name.
+        pub fn address<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(936))
+        }
+    }
+    /// Typed reads for `OverlayService` fields.
+    pub mod overlay_service {
+        /// `OverlayService.name` — `Text`, card `1`, emit `—`.
+        /// The service's name.
+        pub fn name<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(937))
+        }
+        /// `OverlayService.domain` — `Text`, card `1`, emit `—`.
+        /// The name it answers to.
+        pub fn domain<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::scalar::Text, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(938))
+        }
+        /// `OverlayService.mode` — `enum { http, tcp, udp, tls }`, card `1`, emit `—`.
+        /// http ends TLS at the proxy; tcp, udp and tls pass through.
+        pub fn mode<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::OverlayServiceMode, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(939))
+        }
+        /// `OverlayService.sso_on` — `bool`, card `0..1`, emit `—`.
+        /// Single sign-on is on.
+        pub fn sso_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(940))
+        }
+        /// `OverlayService.password_on` — `bool`, card `0..1`, emit `—`.
+        /// A shared password is on. The password itself is never kept.
+        pub fn password_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(941))
+        }
+        /// `OverlayService.pin_on` — `bool`, card `0..1`, emit `—`.
+        /// A PIN is on. The PIN itself is never kept.
+        pub fn pin_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(942))
+        }
+        /// `OverlayService.header_on` — `bool`, card `0..1`, emit `—`.
+        /// A static header check is on. The header's value is never kept.
+        pub fn header_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(947))
+        }
+        /// `OverlayService.link_on` — `bool`, card `0..1`, emit `—`.
+        /// A one-time link sign-in is on.
+        pub fn link_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(948))
+        }
+        /// `OverlayService.restricted_on` — `bool`, card `0..1`, emit `—`.
+        /// Access is restricted by address or country, or the service is NetBird-only. The lists themselves are never kept.
+        pub fn restricted_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(949))
+        }
+    }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
     /// node and edge fields alike. `None` for a key this schema version does
@@ -3956,6 +4048,26 @@ mod body {
             900 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             901 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
             902 => Some((core::any::TypeId::of::<crate::scalar::Identifier>(), "crate::scalar::Identifier")),
+            930 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            931 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            932 => Some((core::any::TypeId::of::<crate::generated::ir_types::OverlayPolicyProtocol>(), "crate::generated::ir_types::OverlayPolicyProtocol")),
+            933 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            934 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            935 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            936 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            937 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            938 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            939 => Some((core::any::TypeId::of::<crate::generated::ir_types::OverlayServiceMode>(), "crate::generated::ir_types::OverlayServiceMode")),
+            940 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            941 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            942 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            943 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            944 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            945 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            946 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            947 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            948 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            949 => Some((core::any::TypeId::of::<bool>(), "bool")),
             _ => None,
         }
     }
@@ -4611,6 +4723,26 @@ mod body {
             900 => crate::canon::slot_to::<crate::scalar::Identifier>(900, "crate::scalar::Identifier", value),
             901 => crate::canon::slot_to::<crate::scalar::Identifier>(901, "crate::scalar::Identifier", value),
             902 => crate::canon::slot_to::<crate::scalar::Identifier>(902, "crate::scalar::Identifier", value),
+            930 => crate::canon::slot_to::<crate::scalar::Text>(930, "crate::scalar::Text", value),
+            931 => crate::canon::slot_to::<crate::scalar::Text>(931, "crate::scalar::Text", value),
+            932 => crate::canon::slot_to::<crate::generated::ir_types::OverlayPolicyProtocol>(932, "crate::generated::ir_types::OverlayPolicyProtocol", value),
+            933 => crate::canon::slot_to::<crate::scalar::Text>(933, "crate::scalar::Text", value),
+            934 => crate::canon::slot_to::<bool>(934, "bool", value),
+            935 => crate::canon::slot_to::<crate::scalar::Text>(935, "crate::scalar::Text", value),
+            936 => crate::canon::slot_to::<crate::scalar::Text>(936, "crate::scalar::Text", value),
+            937 => crate::canon::slot_to::<crate::scalar::Text>(937, "crate::scalar::Text", value),
+            938 => crate::canon::slot_to::<crate::scalar::Text>(938, "crate::scalar::Text", value),
+            939 => crate::canon::slot_to::<crate::generated::ir_types::OverlayServiceMode>(939, "crate::generated::ir_types::OverlayServiceMode", value),
+            940 => crate::canon::slot_to::<bool>(940, "bool", value),
+            941 => crate::canon::slot_to::<bool>(941, "bool", value),
+            942 => crate::canon::slot_to::<bool>(942, "bool", value),
+            943 => crate::canon::slot_to::<u16>(943, "u16", value),
+            944 => crate::canon::slot_to::<bool>(944, "bool", value),
+            945 => crate::canon::slot_to::<u16>(945, "u16", value),
+            946 => crate::canon::slot_to::<crate::scalar::Text>(946, "crate::scalar::Text", value),
+            947 => crate::canon::slot_to::<bool>(947, "bool", value),
+            948 => crate::canon::slot_to::<bool>(948, "bool", value),
+            949 => crate::canon::slot_to::<bool>(949, "bool", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5264,6 +5396,26 @@ mod body {
             900 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             901 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
             902 => crate::canon::slot_from::<crate::scalar::Identifier>(j),
+            930 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            931 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            932 => crate::canon::slot_from::<crate::generated::ir_types::OverlayPolicyProtocol>(j),
+            933 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            934 => crate::canon::slot_from::<bool>(j),
+            935 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            936 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            937 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            938 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            939 => crate::canon::slot_from::<crate::generated::ir_types::OverlayServiceMode>(j),
+            940 => crate::canon::slot_from::<bool>(j),
+            941 => crate::canon::slot_from::<bool>(j),
+            942 => crate::canon::slot_from::<bool>(j),
+            943 => crate::canon::slot_from::<u16>(j),
+            944 => crate::canon::slot_from::<bool>(j),
+            945 => crate::canon::slot_from::<u16>(j),
+            946 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            947 => crate::canon::slot_from::<bool>(j),
+            948 => crate::canon::slot_from::<bool>(j),
+            949 => crate::canon::slot_from::<bool>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }

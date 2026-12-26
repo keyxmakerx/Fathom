@@ -121,6 +121,8 @@ pub mod log_ship;
 pub mod mail;
 pub mod mcp;
 pub mod migrate;
+pub mod monitor_read;
+pub mod netbird_read;
 pub mod oauth;
 pub mod operators;
 pub mod order_holds;

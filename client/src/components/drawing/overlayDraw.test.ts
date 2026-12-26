@@ -10,7 +10,7 @@ const vpn = (id: string, chassis: string[][]): OverlayView => ({
   provider: 'tailscale',
   range: null,
   note: null,
-  members: chassis.map((c, i) => ({ edgeId: `e${i}`, deviceId: `d${i}`, hostname: `h${i}`, chassisIds: c, address: null, exitNode: false, routes: [] })),
+  members: chassis.map((c, i) => ({ edgeId: `e${i}`, deviceId: `d${i}`, hostname: `h${i}`, chassisIds: c, address: null, exitNode: false, peerId: null, routes: [] })),
 });
 
 describe('overlayShapes', () => {

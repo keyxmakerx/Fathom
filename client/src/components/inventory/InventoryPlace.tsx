@@ -5,6 +5,7 @@ import { getSession } from '../../state/sessionState';
 import { viewOfAll, type ClosetView } from '../../document/view';
 import { guessModel } from '../../document/guessModel';
 import { previewSwapIn } from '../../document/swapModel';
+import { listOverlays } from '../../document/overlays';
 import { deriveNetworks, type NetworksDerived } from '../../document/networks-derive';
 import { deriveIpam, type IpamDerived } from '../../document/ipam';
 import { pastePrefixRows, pasteVlanRows } from '../../document/ipam-write';
@@ -338,7 +339,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
         const d = deriveNetworks(doc);
         const derived = deriveIpam(doc, d);
         setBackground({
-          networks: d.vlanRows.length + d.subnetRows.length + d.dockerNetworkRows.length,
+          networks: d.vlanRows.length + d.subnetRows.length + d.dockerNetworkRows.length + listOverlays(doc).length,
           addresses: addressRows(doc, d.subnetRows, (id) => id, d.vlanRows).length,
           prefixes: prefixRows(derived.prefixes),
           vlans: vlanKindRows(derived.vlans),
@@ -484,7 +485,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     cables: scoped.cables?.length ?? 0,
     ports: scoped.ports?.length ?? 0,
     parts: scoped.parts?.length ?? 0,
-    networks: kind === 'networks' ? networksDerived.vlanRows.length + networksDerived.subnetRows.length + networksDerived.dockerNetworkRows.length : (background?.networks ?? null),
+    networks: kind === 'networks' ? networksDerived.vlanRows.length + networksDerived.subnetRows.length + networksDerived.dockerNetworkRows.length + (doc ? listOverlays(doc).length : 0) : (background?.networks ?? null),
     prefixes: kind === 'prefixes' ? baseRows.length : scopedCount(background?.prefixes),
     vlans: kind === 'vlans' ? baseRows.length : scopedCount(background?.vlans),
     addresses: kind === 'addresses' ? baseRows.length : (background?.addresses ?? null),

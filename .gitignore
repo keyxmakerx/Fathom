@@ -22,3 +22,9 @@ design/rebuild/*.html
 
 # Local deployment inputs (`compose.yaml` reads `.env`); holds an address.
 .env
+
+# A drive's run-time harness files (scripts/drive-lib/run.mjs writes and removes them)
+client/drive-*.html
+client/src/drive-*.tsx
+client/src/drive-seed-*.ts
+client/public/drive-catalogue-*.json

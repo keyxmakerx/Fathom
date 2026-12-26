@@ -89,11 +89,20 @@ async fn sources_handler(
     let list = in_org!(state, signed, organisation, |tx, auth, _keys| {
         // Addresses and token ids of organisation-wide sources: the organisation's Steward only.
         discovery::steward(&tx, &auth, discovery::SOURCES_NEED_A_STEWARD).await?;
-        discovery::sources(&tx, &auth.ctx.tenant().to_string()).await?
+        discovery::listing(&tx, auth.ring, &auth.ctx.tenant().to_string()).await?
     });
+    let mut shown: Vec<Json> = list.trusted.iter().map(Source::to_json).collect();
+    // A row that cannot be trusted is shown by id and name only, to be removed.
+    shown.extend(list.untrusted.iter().map(|(id, name)| {
+        Json::Obj(BTreeMap::from([
+            ("id".to_string(), Json::Str(id.clone())),
+            ("name".to_string(), Json::Str(name.clone())),
+            ("untrusted".to_string(), Json::Bool(true)),
+        ]))
+    }));
     Ok(json_response(Json::Obj(BTreeMap::from([(
         "sources".to_string(),
-        Json::Arr(list.iter().map(Source::to_json).collect()),
+        Json::Arr(shown),
     )]))))
 }
 
@@ -228,7 +237,7 @@ async fn choices_handler(
         discovery::steward(&tx, &auth, discovery::FOUND_NEEDS_A_STEWARD).await?;
         let organisation = auth.ctx.tenant().to_string();
         if let Some(Some(id)) = &source {
-            if !discovery::sources(&tx, &organisation)
+            if !discovery::sources(&tx, auth.ring, &organisation)
                 .await?
                 .iter()
                 .any(|s| &s.id == id)

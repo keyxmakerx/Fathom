@@ -255,12 +255,14 @@ fn schema_version_is_the_trees() {
     // two optional Chassis fields and `usb` on `PhysicalPort.connector`; field keys 790-799;
     // MINOR. (Built at 0.43, renumbered 0.50 in combined PR 7.)
     // 0.52 -> 0.53: IpamPrefix.name (890) and IpamRange.name (891), optional text; MINOR.
+    // 0.54 -> 0.57: NetBird (ADR-0113): four kinds, nine edges, keys 930-945; MINOR.
     // 0.53 -> 0.54: BIG-IP HA pairs (#444): RedundancyGroup.name (900), Chassis.hostname (901),
     // Device.ha_group (902), edges FloatsIn and OfUnit; MINOR.
     // 0.51 -> 0.52: LessonStep.walk (870), an optional bool (#446); MINOR.
     // 0.50 -> 0.51: VlanMember.native (860) and MountedIn.position_u relaxed to 0..1 (#86,
     // #295); MINOR. (Built at 0.47, renumbered 0.51 in combined PR 7.)
-    assert_eq!(SCHEMA_VERSION, "0.54");
+    // 0.57 -> 0.58: NetBird read (ADR-0114): four optional fields, keys 946-949; MINOR.
+    assert_eq!(SCHEMA_VERSION, "0.58");
 }
 
 #[test]
@@ -823,7 +825,8 @@ fn dispatch_names_every_registry_key() {
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
     // 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890), `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    assert_eq!(FIELD_KEYS.len(), 647, "the registry grew or shrank");
+    // 647 -> 663: NetBird (930-945), schema 0.57. 663 -> 667: its read (946-949), schema 0.58.
+    assert_eq!(FIELD_KEYS.len(), 667, "the registry grew or shrank");
     // `()` is no slot type, so every key must reach an arm and refuse on the
     // type — which proves the arm exists. A missing arm would answer
     // `UnknownKey` instead.

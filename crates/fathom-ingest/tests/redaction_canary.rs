@@ -901,3 +901,140 @@ fn a_tailscale_key_is_destroyed() {
         "the key-prefix detector is what caught it"
     );
 }
+
+// NetBird (the director's security check of #576, 2026-12-26). Real-length values, made up: a setup
+// key is an upper-case UUID, a personal access token `nbp_` and a proxy token `nbx_` with 36
+// characters after the prefix (netbirdio/netbird at 5aa4de77, read 2026-12-26). None of these has a
+// secret word beside it, so only the NetBird detectors can catch them.
+const NB_SETUP_KEY: &str = "B7F3A1C2-9D4E-4A68-8C1B-2E5F70A93D14";
+const NB_PAT: &str = "nbp_Xq7LmP2vT9rKc4Wz8NhB1sDfG6jY3aEu5RtV";
+const NB_PROXY: &str = "nbx_aK9mQ3xV7nB2pL5cR8tY1wZ4hD6gJ0sFeUoI";
+
+fn survives(line: &str, secret: &str) -> bool {
+    let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+    format!("{out:?}").contains(secret)
+}
+
+#[test]
+fn a_netbird_token_is_destroyed_wherever_it_stands() {
+    for secret in [NB_PAT, NB_PROXY] {
+        assert_eq!(secret.len(), 40, "real length");
+        assert!(
+            !survives(&format!("export TOKEN={secret}"), secret),
+            "{secret}"
+        );
+        assert!(
+            !survives(&format!("the proxy uses {secret} now"), secret),
+            "{secret}"
+        );
+    }
+}
+
+#[test]
+fn a_netbird_setup_key_is_destroyed_in_each_form_it_is_given_in() {
+    for line in [
+        format!("netbird up -k {NB_SETUP_KEY}"),
+        format!("sudo netbird up --setup-key {NB_SETUP_KEY}"),
+        format!("netbird up --setup-key={NB_SETUP_KEY} --hostname web1"),
+        format!("NETBIRD_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("NB_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("export NETBIRD_SETUP_KEY=\"{NB_SETUP_KEY}\""),
+        format!("NETBIRD_PAT={NB_PAT}"),
+        format!("\"key\": \"{NB_SETUP_KEY}\","),
+        format!("\"key\":\"{NB_SETUP_KEY}\""),
+    ] {
+        assert!(
+            !survives(&line, NB_SETUP_KEY) && !survives(&line, NB_PAT),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn netbird_text_with_no_secret_in_it_is_left_alone() {
+    for line in [
+        "netbird up --hostname web1",
+        "netbird status",
+        "tar -k -xf backup.tar",
+        "netbird up -k <REDACTED:unknown>",
+    ] {
+        let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+        assert!(
+            out.drops.entries.is_empty(),
+            "{line} was redacted: {:?}",
+            out.drops.entries
+        );
+    }
+}
+
+// Round 2 of the director's check of #576 (2026-12-26): the same secrets in the shapes round 1 missed.
+#[test]
+fn a_netbird_token_is_destroyed_with_punctuation_round_it_or_in_capitals() {
+    for secret in [NB_PAT, NB_PROXY, &NB_PAT.to_uppercase()] {
+        for line in [
+            format!("token \"{secret}\""),
+            format!("token '{secret}'"),
+            format!("token ({secret})"),
+            format!("token [{secret}]"),
+            format!("token `{secret}`"),
+            format!("token **{secret}**"),
+            format!("see https://nb.example.com/{secret}"),
+            format!("a:{secret},b"),
+        ] {
+            assert!(!survives(&line, secret), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_netbird_setup_key_is_destroyed_with_the_flag_run_into_it_or_in_backticks_or_continued() {
+    for line in [
+        format!("netbird up -k={NB_SETUP_KEY}"),
+        format!("netbird up -k{NB_SETUP_KEY}"),
+        format!("`netbird up -k {NB_SETUP_KEY}`"),
+        format!("run `sudo netbird up --setup-key {NB_SETUP_KEY}` now"),
+        format!("netbird up \\\n  -k {NB_SETUP_KEY}"),
+        format!("netbird up \\\n  --setup-key {NB_SETUP_KEY}"),
+        format!("{{\"id\":1,\"key\":\"{NB_SETUP_KEY}\",\"name\":\"x\"}}"),
+        format!("{{\"NB_SETUP_KEY\": \"{NB_SETUP_KEY}\"}}"),
+        format!("\"NB_SETUP_KEY\": \"{NB_SETUP_KEY}\""),
+    ] {
+        assert!(!survives(&line, NB_SETUP_KEY), "{line}");
+    }
+}
+
+#[test]
+fn k_outside_a_netbird_command_is_not_a_key() {
+    for line in [
+        "run netbird then tar -k file",
+        "tar -k -xf backup.tar",
+        "curl -k https://10.0.0.1/api",
+        "netbird status -k",
+    ] {
+        let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+        assert!(
+            out.drops.entries.is_empty(),
+            "{line}: {:?}",
+            out.drops.entries
+        );
+    }
+}
+
+/// A line of thousands of `-k` words costs time in proportion to its length (the director, 2026-12-26):
+/// a growth ratio across a 4x step, linear about 4, quadratic about 10 or more, bound 7.
+#[test]
+fn a_line_of_many_k_words_costs_linear_time() {
+    let time = |words: usize| {
+        let line = format!("{}\n", "-k x ".repeat(words));
+        let start = std::time::Instant::now();
+        let _ = ingest(line.as_bytes(), &dict()).expect("within the caps");
+        start.elapsed().as_secs_f64()
+    };
+    let _ = time(200);
+    let small = (0..3).map(|_| time(500)).fold(f64::MAX, f64::min);
+    let large = (0..3).map(|_| time(2000)).fold(f64::MAX, f64::min);
+    assert!(
+        large / small.max(1e-4) < 7.0,
+        "{large} s at 2,000 against {small} s at 500"
+    );
+}

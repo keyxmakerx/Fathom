@@ -777,3 +777,24 @@ fields:
   RedundancyGroup.name: 900
   Chassis.hostname: 901
   Device.ha_group: 902
+  # 0.57: NetBird groups, policies, resources, routing peers and proxy services (ADR-0113); keys 930-949 were set aside for this build
+  OverlayGroup.name: 930
+  OverlayPolicy.name: 931
+  OverlayPolicy.protocol: 932
+  OverlayPolicy.ports: 933
+  OverlayPolicy.bidirectional: 934
+  OverlayResource.name: 935
+  OverlayResource.address: 936
+  OverlayService.name: 937
+  OverlayService.domain: 938
+  OverlayService.mode: 939
+  OverlayService.sso_on: 940
+  OverlayService.password_on: 941
+  OverlayService.pin_on: 942
+  RoutedBy.metric: 943
+  RoutedBy.masquerade: 944
+  ServiceTarget.port: 945
+  OverlayMember.peer_id: 946
+  OverlayService.header_on: 947
+  OverlayService.link_on: 948
+  OverlayService.restricted_on: 949

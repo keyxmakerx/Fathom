@@ -1927,6 +1927,7 @@ impl B {
         self.set(o, "OverlayNetwork.name", scalar::Text(name.to_owned()));
         let p = match provider {
             "tailscale" => P::Tailscale,
+            "netbird" => P::Netbird,
             "wireguard" => P::Wireguard,
             _ => P::Other,
         };
@@ -1977,6 +1978,10 @@ struct Tailnet {
 }
 
 fn tailnet(provider: &str) -> Tailnet {
+    tailnet_routes(provider, "192.168.1.0/24")
+}
+
+fn tailnet_routes(provider: &str, pi_routes: &str) -> Tailnet {
     let mut b = B::new();
     let (laptop, _) = b.host("laptop", "10.0.0.5");
     b.route(laptop, (ip("0.0.0.0"), 0), via("10.0.0.1"));
@@ -1988,7 +1993,7 @@ fn tailnet(provider: &str) -> Tailnet {
     b.cable(p, nas_port);
     let vpn = b.overlay("home", provider, Some(("100.64.0.0", 10)));
     b.member(vpn, laptop, Some("100.64.0.2"), "");
-    b.member(vpn, pi, Some("100.64.0.1"), "192.168.1.0/24");
+    b.member(vpn, pi, Some("100.64.0.1"), pi_routes);
     Tailnet { b, vpn, laptop, pi }
 }
 
@@ -2985,4 +2990,281 @@ fn a_large_pool_walks_each_member_once() {
         arrived, 2,
         "web-1 and web-2 arrive; the rest are not in the design"
     );
+}
+
+// ---- NetBird: groups, policies, resources, routing peers and proxy services (ADR-0113) ----
+//
+// laptop (group staff) -> nas 192.168.1.20, a resource `lan` 192.168.1.0/24 (group servers)
+// reached through the routing peer pi. A policy staff -> servers allows TCP 22.
+
+struct Nb {
+    t: Tailnet,
+    staff: NodeId,
+    servers: NodeId,
+    lan: NodeId,
+}
+
+impl B {
+    fn nb_node(&mut self, kind: NodeKind, f: &[(&str, scalar::Text)]) -> NodeId {
+        let n = self.node(kind);
+        for (k, v) in f {
+            self.set(n, k, v.clone());
+        }
+        n
+    }
+
+    fn nb_link(&mut self, kind: EdgeKind, from: NodeId, to: NodeId) -> fathom_graph::EdgeId {
+        self.edge(kind, from, to)
+    }
+}
+
+fn txt(s: &str) -> scalar::Text {
+    scalar::Text(s.to_owned())
+}
+
+fn netbird() -> Nb {
+    netbird_with(true, true)
+}
+
+fn netbird_with(laptop_grouped: bool, masquerade: bool) -> Nb {
+    // A NetBird network offers the subnet as a resource, not by hand on the member.
+    let mut t = tailnet_routes("netbird", "");
+    let vpn = t.vpn;
+    let (laptop, pi) = (t.laptop, t.pi);
+    let b = &mut t.b;
+    let staff = b.nb_node(
+        NodeKind::OverlayGroup,
+        &[("OverlayGroup.name", txt("staff"))],
+    );
+    let servers = b.nb_node(
+        NodeKind::OverlayGroup,
+        &[("OverlayGroup.name", txt("servers"))],
+    );
+    let lan = b.nb_node(
+        NodeKind::OverlayResource,
+        &[
+            ("OverlayResource.name", txt("lan")),
+            ("OverlayResource.address", txt("192.168.1.0/24")),
+        ],
+    );
+    for g in [staff, servers] {
+        b.nb_link(EdgeKind::HasOverlayGroup, vpn, g);
+    }
+    b.nb_link(EdgeKind::HasOverlayResource, vpn, lan);
+    if laptop_grouped {
+        b.nb_link(EdgeKind::InOverlayGroup, staff, laptop);
+    }
+    b.nb_link(EdgeKind::InOverlayGroup, servers, lan);
+    let e = b.nb_link(EdgeKind::RoutedBy, lan, pi);
+    b.g.set_field(ElementId::Edge(e), fk("RoutedBy.metric"), 100u16, prov())
+        .unwrap();
+    b.g.set_field(
+        ElementId::Edge(e),
+        fk("RoutedBy.masquerade"),
+        masquerade,
+        prov2(),
+    )
+    .unwrap();
+    let pol = b.nb_node(
+        NodeKind::OverlayPolicy,
+        &[("OverlayPolicy.name", txt("staff-ssh"))],
+    );
+    b.set(
+        pol,
+        "OverlayPolicy.protocol",
+        fathom_ir::generated::ir_types::OverlayPolicyProtocol::Tcp,
+    );
+    b.set(pol, "OverlayPolicy.ports", txt("22\n8000-8100"));
+    b.nb_link(EdgeKind::HasOverlayPolicy, vpn, pol);
+    b.nb_link(EdgeKind::PolicyFrom, pol, staff);
+    b.nb_link(EdgeKind::PolicyTo, pol, servers);
+    Nb {
+        t,
+        staff,
+        servers,
+        lan,
+    }
+}
+
+fn prov2() -> ProvenanceRecord {
+    ProvenanceRecord {
+        id: ProvenanceId(Ulid::from_parts(TS0, 9003).unwrap()),
+        ..prov()
+    }
+}
+
+fn tcp(port: u16) -> Option<Flow> {
+    Some(Flow { protocol: 6, port })
+}
+
+#[test]
+fn a_netbird_policy_that_allows_the_flow_is_named_with_the_routing_peer_and_masquerade() {
+    let n = netbird();
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+    assert!(t.stopped.is_empty(), "{}", t.stopped);
+    let vpn = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+    let all = vpn.detail.join(" | ");
+    assert!(
+        all.contains("policy staff-ssh allows TCP 22, 8000-8100 from staff to servers"),
+        "{all}"
+    );
+    assert!(all.contains("routing peer pi, metric 100"), "{all}");
+    assert!(
+        all.contains("masquerade is on: the target sees pi's LAN address instead of 100.64.0.2"),
+        "{all}"
+    );
+    assert_eq!(t.hops.last().unwrap().title, "nas");
+}
+
+#[test]
+fn a_port_range_in_a_netbird_policy_matches() {
+    let n = netbird();
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(8050));
+    assert!(t.stopped.is_empty(), "{}", t.stopped);
+}
+
+#[test]
+fn a_flow_no_netbird_policy_allows_stops_and_says_one_may_be_missing() {
+    let n = netbird();
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(443));
+    assert!(
+        t.stopped.contains(
+            "no policy in the design allows staff to servers for this flow; NetBird allows nothing until a policy does, so either one is missing from the design or the flow is blocked"
+        ),
+        "{}",
+        t.stopped
+    );
+}
+
+#[test]
+fn a_source_in_no_group_is_not_guessed() {
+    let n = netbird_with(false, true);
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+    assert!(
+        t.stopped
+            .contains("laptop is in no group of home in the design"),
+        "{}",
+        t.stopped
+    );
+}
+
+#[test]
+fn masquerade_off_says_the_target_needs_a_return_route() {
+    let n = netbird_with(true, false);
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+    let vpn = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+    assert!(
+        vpn.detail.iter().any(|d| d.contains(
+            "masquerade is off: the target sees 100.64.0.2, so its network needs a return route for 100.64.0.0/10"
+        )),
+        "{:?}",
+        vpn.detail
+    );
+}
+
+#[test]
+fn the_lower_metric_routing_peer_carries_the_flow() {
+    let mut n = netbird();
+    let pi2 = n.t.b.device("pi-2");
+    let vpn = n.t.vpn;
+    n.t.b.member(vpn, pi2, Some("100.64.0.3"), "");
+    let e = n.t.b.edge(EdgeKind::RoutedBy, n.lan, pi2);
+    n.t.b
+        .g
+        .set_field(ElementId::Edge(e), fk("RoutedBy.metric"), 50u16, prov())
+        .unwrap();
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+    // pi-2 has the lower metric but no route to the nas, so the trace stops there, not at pi.
+    let vpn_hop = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+    assert!(
+        vpn_hop
+            .detail
+            .iter()
+            .any(|d| d.contains("routing peer pi-2, metric 50 (lowest of 2)")),
+        "{:?}",
+        vpn_hop.detail
+    );
+}
+
+#[test]
+fn a_service_with_no_sign_in_is_said_to_be_public() {
+    let mut n = netbird();
+    let vpn = n.t.vpn;
+    let svc = n.t.b.nb_node(
+        NodeKind::OverlayService,
+        &[
+            ("OverlayService.name", txt("wiki")),
+            ("OverlayService.domain", txt("wiki.example.test")),
+        ],
+    );
+    n.t.b.set(
+        svc,
+        "OverlayService.mode",
+        fathom_ir::generated::ir_types::OverlayServiceMode::Http,
+    );
+    n.t.b.nb_link(EdgeKind::HasOverlayService, vpn, svc);
+    n.t.b.nb_link(EdgeKind::ServiceTarget, svc, n.lan);
+    let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+    let vpn_hop = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+    assert!(
+        vpn_hop.detail.iter().any(|d| d.contains(
+            "published by NetBird's reverse proxy as wiki.example.test (http: TLS ends at the proxy); no sign-in is on: the service is public"
+        )),
+        "{:?}",
+        vpn_hop.detail
+    );
+    let _ = (n.staff, n.servers);
+}
+
+#[test]
+fn a_link_a_header_or_a_restriction_keeps_a_service_from_being_called_public() {
+    // Schema 0.58 (ADR-0114): what a read of NetBird sets besides SSO, a password and a PIN.
+    for (flag, expect) in [
+        ("OverlayService.link_on", "sign-in on: a shared link"),
+        ("OverlayService.header_on", "sign-in on: a header value"),
+        (
+            "OverlayService.restricted_on",
+            "no sign-in is on, but access is restricted (to addresses or countries, or to NetBird only)",
+        ),
+    ] {
+        let mut n = netbird();
+        let vpn = n.t.vpn;
+        let svc = n.t.b.nb_node(
+            NodeKind::OverlayService,
+            &[
+                ("OverlayService.name", txt("wiki")),
+                ("OverlayService.domain", txt("wiki.example.test")),
+            ],
+        );
+        n.t.b.set(
+            svc,
+            "OverlayService.mode",
+            fathom_ir::generated::ir_types::OverlayServiceMode::Http,
+        );
+        n.t.b.set(svc, flag, true);
+        n.t.b.nb_link(EdgeKind::HasOverlayService, vpn, svc);
+        n.t.b.nb_link(EdgeKind::ServiceTarget, svc, n.lan);
+        let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+        let vpn_hop = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+        assert!(
+            vpn_hop.detail.iter().any(|d| d.contains(expect)),
+            "{flag}: {:?}",
+            vpn_hop.detail
+        );
+        assert!(
+            !vpn_hop.detail.iter().any(|d| d.contains("the service is public")),
+            "{flag}: {:?}",
+            vpn_hop.detail
+        );
+    }
+}
+
+#[test]
+fn a_netbird_network_with_no_policy_is_traced_as_before() {
+    let t0 = tailnet("netbird");
+    let t = trace(&t0.b.g, &t0.laptop.to_string(), "192.168.1.20", None);
+    assert!(t.stopped.is_empty(), "{}", t.stopped);
+    let vpn = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+    assert_eq!(vpn.title, "NetBird home");
+    assert!(!vpn.detail.iter().any(|d| d.contains("policy")));
 }

@@ -120,6 +120,7 @@
 /* The status line in the device panel: the dot and its words. */
 .status-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
   font-size: var(--t-small);
@@ -141,6 +142,17 @@
 .status-line__dot--grey {
   border-color: var(--muted);
   border-style: dashed;
+}
+.status-line__main {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex-basis: 100%;
+}
+.status-line__note {
+  flex-basis: 100%;
+  padding-left: calc(8px + var(--s2));
+  font-weight: 400;
 }
 .status-line--down {
   color: var(--ink);

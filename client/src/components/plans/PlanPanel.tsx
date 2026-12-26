@@ -26,6 +26,8 @@ import { SeenBox, SeenKept } from './SeenBox';
 import { EmergencyFlag, FreezeWarning, PlanApprovalSection, usePlanApproval, type PlanApprovalState } from './PlanApproval';
 import { sureClashes } from './planStopsModel';
 import { reachable } from '../termix/planDevices';
+import { downInPlan } from '../found/monitor';
+import { StatusDotsContext } from '../found/useFound';
 
 /** The devices a plan, or one of its steps, names, with their management addresses (ADR-0080 decision 2). */
 function devicesOf(controller: PlansController, plan: Plan, step?: PlanStep) {
@@ -323,6 +325,18 @@ function BackOut({ controller, plan }: { controller: PlansController; plan: Plan
   );
 }
 
+/** What the monitor says while the plan is under way: how many of its devices are down now (ADR-0115). Quiet when none is. */
+function DownNow({ controller, plan }: { controller: PlansController; plan: Plan }) {
+  const dots = useContext(StatusDotsContext);
+  const n = controller.doc ? downInPlan(controller.doc, plan.id, dots) : 0;
+  if (n === 0) return null;
+  return (
+    <p className="plans-note" data-testid="plan-down-now">
+      {n} of this plan&apos;s devices {n === 1 ? 'is' : 'are'} down now, as the monitor says.
+    </p>
+  );
+}
+
 function DoMode({ controller, plan }: { controller: PlansController; plan: Plan }) {
   const p = progress(plan);
   return (
@@ -331,6 +345,7 @@ function DoMode({ controller, plan }: { controller: PlansController; plan: Plan 
         Step {p.at} of {p.total}
       </h3>
       <WindowNote planId={plan.id} />
+      <DownNow controller={controller} plan={plan} />
       <PlanClashes controller={controller} />
       <ol className="plans-checklist">
         {plan.steps.map((s) => (

@@ -430,6 +430,8 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(ipam_routes::routes())
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
+        .merge(monitor_routes::routes())
+        .merge(netbird_routes::routes())
         .merge(orders_routes::routes())
         .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
@@ -491,6 +493,8 @@ mod device_read_routes;
 mod discovery_routes;
 mod drawn_model_routes;
 mod engine_pin_routes;
+mod monitor_routes;
+mod netbird_routes;
 // The estate index (ADR-0079): search and Inventory across every design.
 mod estate_routes;
 // The estate overview's folder facts (ADR-0095): a folder's spot and the hub serving a customer.

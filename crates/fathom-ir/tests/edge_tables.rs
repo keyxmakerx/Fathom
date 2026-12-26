@@ -148,7 +148,7 @@ fn slot_type_covers_every_registry_key() {
         // 620 -> 630: guests on a hypervisor (710-719), schema 0.49.
         // 630 -> 640: drawn equipment faces (790-799), schema 0.50.
         // 640 -> 641: `VlanMember.native` (860), schema 0.51.
-        647, // 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890) and `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43); 592 -> 596: shipments on spares (770, 771) and a spare's version and platform (772, 773), schema 0.45; 596 -> 597: `Doc.kind` (780), schema 0.46.
+        667, // 663 -> 667: NetBird read (946-949), schema 0.58. 647 -> 663: NetBird (930-945), schema 0.57. 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890) and `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 580 -> 583: plaintext management (646, 647) and DhcpServer (648), schema 0.41; 583 -> 592: load balancers (649-657, schema 0.43); 592 -> 596: shipments on spares (770, 771) and a spare's version and platform (772, 773), schema 0.45; 596 -> 597: `Doc.kind` (780), schema 0.46.
         "the registry the tables are cut from"
     );
     for (name, key) in FIELD_KEYS {

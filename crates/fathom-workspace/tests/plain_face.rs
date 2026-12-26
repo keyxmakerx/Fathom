@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 const PINNED: &str = concat!(
     "fathom-plain 1\n",
     "THIS FILE IS PLAINTEXT. EVERY PROTECTION THE WORKSPACE HAS ENDS HERE.\n",
-    "schema 0.54\n",
+    "schema 0.58\n",
     "\n",
     r#"{"batches":[{"id":"00000000000000000000000002","label":"seed","ops":[{"add_node":{"node":"device:00000000000000000000000001","prov":"00000000000000000000000003"}}]}],"edges":[],"history":[],"nodes":[{"existence":"00000000000000000000000003","fields":{},"id":"device:00000000000000000000000001"}],"provenance":[{"asserted_at":0,"asserted_by":{"user":"00000000000000000000000004"},"confidence":"asserted","id":"00000000000000000000000003","origin":"hand"}]}"#,
     "\n",
@@ -1310,6 +1310,24 @@ fn a_0_50_header_opens() {
     read_plain(older.as_bytes()).expect("a 0.50 payload opens");
 }
 
+/// NetBird read (0.58) only adds optional fields: a 0.57 design opens as it is.
+#[test]
+fn a_0_57_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.57", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.57 payload opens");
+}
+
+/// NetBird (0.57) only adds optional kinds and edges: a 0.54 design opens as it is.
+#[test]
+fn a_0_54_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.54", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.54 payload opens");
+}
+
 /// BIG-IP HA pairs (0.54) only add optional fields and reference edges: a 0.53 design opens as it is.
 #[test]
 fn a_0_53_header_opens() {
@@ -1450,6 +1468,15 @@ fn since_keys_match_the_old_hand_written_tables() {
         (48, &[N::ArrangementPin]),
         (49, &[N::Guest, N::GuestNic]),
         (50, &[N::FaceMark]),
+        (
+            57,
+            &[
+                N::OverlayGroup,
+                N::OverlayPolicy,
+                N::OverlayResource,
+                N::OverlayService,
+            ],
+        ),
     ];
     let edges: &[(u32, &[E])] = &[
         (
@@ -1515,6 +1542,20 @@ fn since_keys_match_the_old_hand_written_tables() {
         (49, &[E::HasGuest, E::HasGuestNic, E::VNicOn, E::BridgePort]),
         (50, &[E::HasMark]),
         (54, &[E::FloatsIn, E::OfUnit]),
+        (
+            57,
+            &[
+                E::HasOverlayGroup,
+                E::HasOverlayPolicy,
+                E::HasOverlayResource,
+                E::HasOverlayService,
+                E::InOverlayGroup,
+                E::PolicyFrom,
+                E::PolicyTo,
+                E::RoutedBy,
+                E::ServiceTarget,
+            ],
+        ),
     ];
     for k in N::ALL.iter().filter(|k| k.layer() != Layer::Plan) {
         let want = nodes.iter().find(|(_, ks)| ks.contains(k)).map(|(m, _)| *m);

@@ -533,6 +533,11 @@ enum Read {
     /// 0.34 `assigned_to`: one account id, a bare ULID, which the shape detectors would read as
     /// a token. Anything else in it is read as prose.
     Account,
+    /// A NetBird record's text (ADR-0113): the usual line check, and a setup key's shape (a UUID,
+    /// in either case) refused too, because NetBird setup keys are bare UUIDs that no other
+    /// detector can tell from an id. `true` counts bare adjacency. Only the fields of NetBird's own
+    /// kinds are read so; a UUID in a Note or a capture is still an ordinary id.
+    NetBird(bool),
     /// A doc's title and text (#59): prose, code and links to this design, each read its own
     /// way ([`crate::doc_text`]).
     Doc,
@@ -671,8 +676,61 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
     // Mesh VPNs (0.26): a VPN's name and note are typed prose. An auth key pasted into either is
     // the thing this check exists to refuse.
     for f in [OverlayNetworkField::Name, OverlayNetworkField::Note] {
-        v.push((NodeKind::OverlayNetwork, f.key(), "OverlayNetwork", prose));
+        v.push((
+            NodeKind::OverlayNetwork,
+            f.key(),
+            "OverlayNetwork",
+            Read::NetBird(false),
+        ));
     }
+    // NetBird (0.57, ADR-0113): names are typed prose. A policy's ports, a resource's address and
+    // a service's domain are read bare, as pasted device output is: a key typed into one is
+    // refused. A sign-in kind has only an on-or-off, so no password or PIN has a field at all.
+    use fathom_ir::generated::ir_types::{
+        OverlayGroupField, OverlayPolicyField, OverlayResourceField, OverlayServiceField,
+    };
+    v.push((
+        NodeKind::OverlayGroup,
+        OverlayGroupField::Name.key(),
+        "OverlayGroup",
+        Read::NetBird(false),
+    ));
+    v.push((
+        NodeKind::OverlayPolicy,
+        OverlayPolicyField::Name.key(),
+        "OverlayPolicy",
+        Read::NetBird(false),
+    ));
+    v.push((
+        NodeKind::OverlayPolicy,
+        OverlayPolicyField::Ports.key(),
+        "OverlayPolicy",
+        Read::NetBird(true),
+    ));
+    v.push((
+        NodeKind::OverlayResource,
+        OverlayResourceField::Name.key(),
+        "OverlayResource",
+        Read::NetBird(false),
+    ));
+    v.push((
+        NodeKind::OverlayResource,
+        OverlayResourceField::Address.key(),
+        "OverlayResource",
+        Read::NetBird(true),
+    ));
+    v.push((
+        NodeKind::OverlayService,
+        OverlayServiceField::Name.key(),
+        "OverlayService",
+        Read::NetBird(false),
+    ));
+    v.push((
+        NodeKind::OverlayService,
+        OverlayServiceField::Domain.key(),
+        "OverlayService",
+        Read::NetBird(true),
+    ));
     // A lesson and its steps (0.27): typed prose, same check as an issue; the fields naming
     // what a step points at hold design ids only, one per line.
     use LessonField as L;
@@ -705,14 +763,23 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
 }
 
 /// The text fields on edges the credential check reads. A member's subnet routes are prefixes,
-/// one per line, and nothing else: read bare, as pasted device output is.
+/// one per line, and nothing else: read bare, as pasted device output is. Its NetBird peer id is
+/// an opaque id: read as a NetBird field, a setup key's shape refused.
 fn gated_edge_fields() -> Vec<(EdgeKind, fathom_ir::bag::FieldKey, &'static str, Read)> {
-    vec![(
-        EdgeKind::OverlayMember,
-        OverlayMemberField::Routes.key(),
-        "OverlayMember",
-        Read::Lines(true),
-    )]
+    vec![
+        (
+            EdgeKind::OverlayMember,
+            OverlayMemberField::Routes.key(),
+            "OverlayMember",
+            Read::NetBird(true),
+        ),
+        (
+            EdgeKind::OverlayMember,
+            OverlayMemberField::PeerId.key(),
+            "OverlayMember",
+            Read::NetBird(false),
+        ),
+    ]
 }
 
 /// How one text is read for a hit: the 1-based line, given the text and how its field is read.
@@ -726,6 +793,7 @@ fn credential_in_edge_text(
 ) -> Option<(&'static str, usize)> {
     edge_text_hit(kind, key, text, &|t, read| match read {
         Read::Lines(bare) => credential_line(t, bare),
+        Read::NetBird(bare) => netbird_line(t, bare),
         Read::Capture | Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
     })
 }
@@ -802,15 +870,15 @@ fn find_hit(graph: &Graph, line_of: &LineOf) -> Option<(&'static str, usize)> {
 /// A batch's own free text, its label and its "Why?" comment, read as prose. Both are stored
 /// and streamed with the change.
 fn batch_credential(batch: &fathom_graph::Batch) -> Option<(&'static str, usize)> {
-    batch_text_hit(batch, &|t, _| credential_line(t, false))
+    batch_text_hit(batch, &|t, _| netbird_line(t, false))
 }
 
 fn batch_text_hit(batch: &fathom_graph::Batch, line_of: &LineOf) -> Option<(&'static str, usize)> {
-    line_of(&batch.label, Read::Lines(false))
+    line_of(&batch.label, Read::NetBird(false))
         .map(|l| ("Batch label", l))
         .or_else(|| {
             let comment = batch.comment.as_ref()?;
-            line_of(&comment.0, Read::Lines(false)).map(|l| ("Batch comment", l))
+            line_of(&comment.0, Read::NetBird(false)).map(|l| ("Batch comment", l))
         })
 }
 
@@ -860,6 +928,13 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
             fathom_ingest::redact::looks_like_credential(line)
         }
     })
+}
+
+/// [`credential_line`], and the first line holding a NetBird setup key's shape anywhere in it
+/// (`(UUID)`, `UUID.`, `staff-UUID`, one a zero-width space was put into).
+fn netbird_line(text: &str, bare: bool) -> Option<usize> {
+    credential_line(text, bare)
+        .or_else(|| first_line(text, fathom_ingest::redact::contains_uuid_shape))
 }
 
 /// The longest line the checks read, in bytes. A longer one is refused unread (fail closed):
@@ -912,6 +987,7 @@ pub fn capture_credential_line(text: &str) -> Option<usize> {
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {
     match read {
         Read::Lines(bare) => credential_line(text, bare),
+        Read::NetBird(bare) => netbird_line(text, bare),
         Read::Capture => capture_credential_line(text),
         Read::Doc => crate::doc_text::doc_credential_line(graph, text),
         Read::Targets => parts_credential_line(graph, text, '\n', None),

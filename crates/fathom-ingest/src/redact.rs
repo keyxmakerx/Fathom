@@ -1783,10 +1783,24 @@ fn gate_unshaped_texts(
         // units, `docker compose config` output and `/etc/shadow` — none of
         // which the leaf-name walk below can see, because on those the leaf
         // name is not a preceding *token*, it is the left half of one.
-        if let Some((lhs, _)) = text.split_once(['=', ':']) {
-            if sweep_key_names_a_secret(lhs.trim()) {
+        if let Some((lhs, rhs)) = text.split_once(['=', ':']) {
+            if sweep_key_names_a_secret(lhs.trim())
+                || (netbird_env_name(lhs) && filled_value(rhs))
+                || (nb_word(lhs) == "key" && uuid_shape(bare_value(rhs)))
+                || (lhs == "--setup-key" && filled_value(rhs))
+                || (lhs == "-k" && uuid_shape(bare_value(rhs)))
+            {
                 detectors |= DetectorSet::LEAF_NAME;
             }
+        }
+        // `-kUUID`, and a whole JSON object in one token (`{"id":1,"key":"UUID"}`).
+        if nb_word(text)
+            .strip_prefix("-k")
+            .is_some_and(|v| uuid_shape(bare_value(v)))
+            || json_setup_key(text)
+            || unquoted_json_key(text)
+        {
+            detectors |= DetectorSet::LEAF_NAME;
         }
         // `<name>value</name>`, the shape of a pfSense `config.xml` pasted somewhere that
         // is not the pfSense reader: a note, or a fragment with no `<pfsense>` root. The
@@ -2476,7 +2490,8 @@ fn hint(text: &str) -> bool {
             }
         }
     }
-    adjacent_secret_word(text)
+    netbird_line(text)
+        || adjacent_secret_word(text)
         || secret_word_then_password(text)
         || keyed_credential(text)
         || basic_credential(text)
@@ -2722,6 +2737,7 @@ fn raw_walk(texts: &[String], at: usize, statement: &Statement) -> bool {
         .take(2)
         .any(|t| dict::is_secret_word(t))
         || sa_key(texts, at)
+        || netbird_key(texts, at)
         // The statements [`Statement`] knows, within the same two words: an SNMP host's
         // community (`snmp-server host ADDR COMMUNITY`), SNMPv3 `auth`/`priv`, the VRRP, HSRP
         // and GLBP keys. The block-config readers and the server's check already read them; a
@@ -3933,6 +3949,217 @@ fn crypt_prefix(text: &str) -> bool {
 fn vendor_key_prefix(text: &str) -> bool {
     text.strip_prefix("tskey-")
         .is_some_and(|rest| !rest.is_empty())
+        || netbird_token(text)
+}
+
+/// A NetBird personal access token (`nbp_`) or reverse-proxy access token (`nbx_`): the prefix
+/// and a tail of letters and digits (36 after the prefix in NetBird's own code, 40 characters
+/// in all; any tail of 20 or more is refused, so a token cut short or re-wrapped still is).
+/// Source: netbirdio/netbird at 5aa4de77, `management/server/types/personal_access_token.go`
+/// and `proxy_access_token.go`, read 2026-12-26 by the director's security check of #576.
+/// Case-insensitive: a pasted token may have been upper-cased.
+pub(crate) fn netbird_token(text: &str) -> bool {
+    let b = text.as_bytes();
+    (0..b.len()).any(|i| {
+        let Some(head) = b.get(i..i + 4) else {
+            return false;
+        };
+        let prefix = head.first().is_some_and(|c| c.eq_ignore_ascii_case(&b'n'))
+            && head.get(1).is_some_and(|c| c.eq_ignore_ascii_case(&b'b'))
+            && head
+                .get(2)
+                .is_some_and(|c| matches!(c.to_ascii_lowercase(), b'p' | b'x'))
+            && head.get(3) == Some(&b'_');
+        // Anything that is not a letter, a digit or `_` bounds it: quotes, brackets, backticks,
+        // `**`, a URL's `/` (the director's round 2 of #576).
+        let bounded = i
+            .checked_sub(1)
+            .and_then(|p| b.get(p))
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'));
+        prefix
+            && bounded
+            && b.get(i + 4..)
+                .is_some_and(|t| t.iter().take_while(|c| c.is_ascii_alphanumeric()).count() >= 20)
+    })
+}
+
+/// Whether `text` holds an 8-4-4-4-12 UUID anywhere in it (`(UUID)`, `UUID.`, `staff-UUID`), once
+/// the characters that cannot be seen are taken out (a zero-width space split into it). For NetBird's
+/// own fields only: a setup key is a bare UUID there and nothing else tells it from an id.
+pub fn contains_uuid_shape(text: &str) -> bool {
+    let clean: String = text.chars().filter(|c| !is_unsafe_char(*c)).collect();
+    clean
+        .as_bytes()
+        .windows(36)
+        .any(|w| std::str::from_utf8(w).is_ok_and(uuid_shape))
+}
+
+/// An 8-4-4-4-12 hexadecimal UUID in either case: the shape of a NetBird setup key
+/// (`management/server/types/setupkey.go`, an upper-case UUID, read 2026-12-26).
+pub fn uuid_shape(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// A value with its quotes, trailing comma and brackets taken off.
+fn bare_value(v: &str) -> &str {
+    v.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | '`'))
+}
+
+/// Whether `v` is a filled value rather than a place a value comes from or went from: empty,
+/// an expansion (`$KEY`, `${KEY}`) or a gate marker (`<REDACTED:unknown>`).
+fn filled_value(v: &str) -> bool {
+    let v = bare_value(v);
+    !v.is_empty() && !v.starts_with('$') && !v.starts_with('<')
+}
+
+/// A word with the quotes, brackets, backticks and colons round it taken off.
+fn nb_word(t: &str) -> &str {
+    t.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
+/// The environment names NetBird reads a setup key or a token from (`client/internal/profilemanager`
+/// and `infrastructure_files/`, read 2026-12-26), upper-cased.
+fn netbird_env_name(lhs: &str) -> bool {
+    let n = nb_word(lhs.trim().trim_start_matches("export ")).to_ascii_uppercase();
+    matches!(
+        n.as_str(),
+        "NETBIRD_SETUP_KEY"
+            | "NB_SETUP_KEY"
+            | "NETBIRD_PAT"
+            | "NB_PAT"
+            | "NETBIRD_API_TOKEN"
+            | "NB_API_TOKEN"
+            | "NETBIRD_PERSONAL_ACCESS_TOKEN"
+            | "NETBIRD_PROXY_TOKEN"
+            | "NB_PROXY_TOKEN"
+    )
+}
+
+/// A line that hands NetBird a secret by name, whatever the value looks like: `netbird up -k KEY`
+/// (also `-k=KEY`, `-kKEY`, in backticks, or continued from the line before) and `--setup-key KEY`,
+/// `NETBIRD_SETUP_KEY=KEY` and the other names in [`netbird_env_name`] (also as JSON keys), and the
+/// API's `"key": "<UUID>"` (a setup key's one field). `-k` is read only inside a `netbird up` or
+/// `netbird login` command, or when what follows it is a UUID: `tar -k file` is not a key. A value
+/// that is empty, an expansion or a gate marker is not read as a secret.
+fn netbird_line(text: &str) -> bool {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut cmd = false;
+    for (at, token) in tokens.iter().enumerate() {
+        let word = nb_word(token);
+        let base = word.rsplit('/').next().unwrap_or(word);
+        if base.eq_ignore_ascii_case("netbird")
+            && tokens
+                .get(at + 1)
+                .is_some_and(|n| matches!(nb_word(n), "up" | "login"))
+        {
+            cmd = true;
+        }
+        if let Some((lhs, rhs)) = token.split_once(['=', ':']) {
+            if netbird_env_name(lhs) {
+                // `NAME=value`, `NAME: value` (the value may be the next word) and `"NAME":"value"`.
+                if filled_value(rhs) {
+                    return true;
+                }
+                let skip = usize::from(tokens.get(at + 1) == Some(&"="));
+                if bare_value(rhs).is_empty()
+                    && tokens.get(at + 1 + skip).is_some_and(|v| filled_value(v))
+                {
+                    return true;
+                }
+            }
+            if (lhs == "--setup-key" && filled_value(rhs))
+                || (lhs == "-k" && (cmd || uuid_shape(bare_value(rhs))) && filled_value(rhs))
+            {
+                return true;
+            }
+        } else if netbird_env_name(token)
+            && tokens.get(at + 1) == Some(&"=")
+            && tokens.get(at + 2).is_some_and(|v| filled_value(v))
+        {
+            return true;
+        }
+        // `-kUUID`: the flag run into its value.
+        if let Some(v) = word
+            .strip_prefix("-k")
+            .filter(|v| !v.is_empty() && !v.starts_with('-'))
+        {
+            if cmd && filled_value(v) || uuid_shape(bare_value(v)) {
+                return true;
+            }
+        }
+        if matches!(word, "-k" | "--setup-key") {
+            if let Some(v) = tokens.get(at + 1) {
+                let any_command = word == "--setup-key";
+                if filled_value(v) && (any_command || cmd || uuid_shape(bare_value(v))) {
+                    return true;
+                }
+            }
+        }
+    }
+    json_setup_key(text)
+}
+
+/// The lexer takes the quotes off, so a compact object reaches the gate as one word,
+/// `id:1,key:<UUID>,name:x}`: a `key:` that starts the word or follows a `,` or `{`.
+fn unquoted_json_key(text: &str) -> bool {
+    text.match_indices("key:").any(|(i, _)| {
+        let before = text[..i].chars().next_back();
+        before.is_none_or(|c| matches!(c, ',' | '{' | '"'))
+            && text.get(i + 4..i + 40).is_some_and(uuid_shape)
+    })
+}
+
+/// `"key": "<UUID>"`, spaced or not: how NetBird's API and a saved response write a setup key.
+fn json_setup_key(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(i) = rest.find("\"key\"") {
+        let after = rest[i + 5..].trim_start();
+        if let Some(v) = after.strip_prefix(':') {
+            let v = v.trim_start();
+            if let Some(v) = v.strip_prefix('"') {
+                if v.get(..36).is_some_and(uuid_shape) {
+                    return true;
+                }
+            }
+        }
+        rest = &rest[i + 5..];
+    }
+    false
+}
+
+/// A word that is a NetBird secret given its neighbours: the value after `-k` or `--setup-key`
+/// (`-k` inside a `netbird up` or `netbird login` line, or when the value is a UUID), and a setup
+/// key's UUID after a `"key":` (the gate's token walk).
+fn netbird_key(texts: &[String], at: usize) -> bool {
+    let Some(prev) = at.checked_sub(1).and_then(|p| texts.get(p)) else {
+        return false;
+    };
+    let value = texts.get(at).map_or("", String::as_str);
+    if !filled_value(value) {
+        return false;
+    }
+    let cmd = || {
+        // At most 64 words back: a command's flags are near it, and a line of thousands of `-k`
+        // words must not cost a scan back to the start for each (linear time per line).
+        let from = at.saturating_sub(64);
+        texts.iter().enumerate().take(at).skip(from).any(|(i, t)| {
+            nb_word(t)
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| b.eq_ignore_ascii_case("netbird"))
+                && texts
+                    .get(i + 1)
+                    .is_some_and(|n| matches!(nb_word(n), "up" | "login"))
+        })
+    };
+    (prev.as_str() == "--setup-key")
+        || (prev.as_str() == "-k" && (uuid_shape(bare_value(value)) || cmd()))
+        || (prev.ends_with("\"key\":") && uuid_shape(bare_value(value)))
 }
 
 /// Whether a keyed value is only a shell's expansion, which is where a value comes from, not the

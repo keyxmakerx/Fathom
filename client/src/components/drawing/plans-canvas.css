@@ -167,9 +167,13 @@
   pointer-events: none;
   z-index: 1;
 }
+/* Down: the tag sits inside the device's own row, at its right, so it never reads as a thing in the unit above
+   and still shows in a full rack. */
 .react-flow__node.status-dot--down::before {
   height: 12px;
-  top: -13px;
+  top: 2px;
+  left: auto;
+  right: 2px;
   line-height: 9px;
   padding: 0 4px;
   border-radius: 6px;
@@ -187,4 +191,6 @@
   min-width: 10px;
   height: 10px;
   top: -5px;
+  left: -5px;
+  right: auto;
 }

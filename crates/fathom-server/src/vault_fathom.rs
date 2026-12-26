@@ -438,6 +438,33 @@ async fn require_holder(
     Ok(())
 }
 
+/// Refused unless the signed-in person holds the login themselves, at its current epoch.
+pub async fn require_holds(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    credential: &str,
+) -> Result<(), VaultError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let epoch: i32 = tx
+        .query_opt(
+            "SELECT epoch FROM vault.entries \
+              WHERE organisation_id = $1 AND id = $2 AND deleted_at IS NULL",
+            &[&tenant, &credential],
+        )
+        .await?
+        .ok_or(VaultError::NotFound)?
+        .get(0);
+    require_holder(
+        tx,
+        &tenant,
+        &auth.ctx.actor().to_string(),
+        credential,
+        epoch,
+        "choose a login you hold yourself: Fathom sends a login to a host a Steward listed only for someone who can open it",
+    )
+    .await
+}
+
 fn seal_copy(
     fk: &FathomKey,
     tenant: &str,
@@ -980,6 +1007,9 @@ pub async fn use_token_for_source(
     design: &str,
     source: &str,
 ) -> Result<UsedLogin, VaultError> {
+    // Draw on the design is not enough to send a login somewhere: the person who starts the read
+    // must hold the login themselves (#579; the same rule as an organisation-wide login).
+    require_holds(tx, auth, credential).await?;
     let (login, _) = open_for(
         tx,
         auth,
@@ -1001,6 +1031,58 @@ pub async fn use_token_for_source(
                 return Err(VaultError::NotAllowed(
                     "a monitoring system is read with an API login (its token as the password), ticked read-only",
                 ));
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(login)
+}
+
+/// Opens the login a Prometheus or Alertmanager is read with (ADR-0115): an `api` login holding
+/// a bearer token (for a proxy in front), or a plain `login` whose user and password are sent as
+/// HTTP basic. Either must be ticked read-only. Filed as `vault_read` with element
+/// `source:monitor-<id>`.
+pub async fn use_login_for_monitor(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    fk: &FathomKey,
+    credential: &str,
+    design: Option<&str>,
+    source: &str,
+    basic: bool,
+) -> Result<UsedLogin, VaultError> {
+    let element = format!("source:monitor-{source}");
+    // A Steward listing a system's jobs has no design open: that read is filed for the whole
+    // organisation, and only a Steward who holds the login may make it.
+    let place = match design {
+        Some(design) => Place::Device {
+            design,
+            element: &element,
+            unmarked_ok: true,
+        },
+        None => Place::Organisation,
+    };
+    let (login, _) = open_for(
+        tx,
+        auth,
+        fk,
+        credential,
+        place,
+        "read",
+        &|meta: &Meta| {
+            if !meta.read_only {
+                return Err(VaultError::NotAllowed(
+                    "Fathom reads a monitoring system only with a login ticked as a read-only account",
+                ));
+            }
+            let want = if basic { "login" } else { "api" };
+            if meta.kind != want {
+                return Err(VaultError::NotAllowed(if basic {
+                    "basic sign-in uses a login of the kind Login (user and password), ticked read-only"
+                } else {
+                    "a bearer token is a login of the kind API (the token as its password), ticked read-only"
+                }));
             }
             Ok(())
         },

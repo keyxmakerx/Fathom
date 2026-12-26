@@ -362,7 +362,7 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
             </label>
             <p className="vault-small">
               {kind === 'api'
-                ? 'Tick it only if the token’s role reads and cannot change anything, such as a Proxmox token or a monitoring system user with a read-only role. Fathom can’t check that, so it reads a system only with a token that carries this tick.'
+                ? 'Tick it only if the token’s role reads and cannot change anything, such as a NetBird service user with the Auditor role, a Proxmox token or a monitoring system user with a read-only role. Fathom can’t check that, so it reads a system only with a token that carries this tick.'
                 : 'Tick it only if the device itself lets this account read and not change anything, such as an SNMPv3 user with no write view or a read-only role. Fathom can’t check that, so it reads a device only with a login that carries this tick.'}
             </p>
           </div>

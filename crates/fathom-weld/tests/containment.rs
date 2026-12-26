@@ -184,7 +184,10 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // pins); `Guest` joins `Notable`, +1 (`HasNote`). `VNicOn` and `BridgePort` are REFERENCE.
     // 190 -> 192 (drawn faces, schema 0.50): `HasMark` (Chassis, FaceMark), +1; `FaceMark` joins
     // `Placeable`, +1 (its pin).
-    assert_eq!(resolved, 192, "the containment pair set moved");
+    // 192 -> 200 (NetBird, schema 0.57, ADR-0113): `HasOverlayGroup`, `HasOverlayPolicy`,
+    // `HasOverlayResource`, `HasOverlayService` (OverlayNetwork -> each), +4; the four kinds join
+    // `Placeable`, +4 (their pins).
+    assert_eq!(resolved, 200, "the containment pair set moved");
 
     // The 43 containment kinds are all still containment kinds, and every
     // kind but `LearnedRoute` and `Site` is somebody's containment child.
@@ -235,7 +238,9 @@ fn every_kind_pair_has_at_most_one_containment_edge() {
     // 87 (guests on a hypervisor, schema 0.49): `HasGuest` (Device -> Guest), `HasGuestNic`
     // (Guest -> GuestNic). `VNicOn` and `BridgePort` are REFERENCE.
     // 88 (drawn faces, schema 0.50): `HasMark` (Chassis -> FaceMark).
-    assert_eq!(containment, 88);
+    // 92 (NetBird, schema 0.57): the four `HasOverlay*` edges (OverlayNetwork -> its groups, policies,
+    // resources and services).
+    assert_eq!(containment, 92);
     let orphans: Vec<&str> = NodeKind::ALL
         .into_iter()
         .filter(|child| {

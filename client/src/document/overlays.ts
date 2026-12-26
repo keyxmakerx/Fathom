@@ -6,6 +6,7 @@
 // server refuses one typed into the name, the note or the routes. All pure, one undoable batch each.
 
 import { begin, finish, addNode, addEdge, tombstone, type Build } from './freeform';
+import { netBirdRemoval } from './netbird';
 import {
   archiveField,
   assertHand,
@@ -81,6 +82,8 @@ export interface OverlayMemberView {
   chassisIds: string[];
   address: string | null;
   exitNode: boolean;
+  /** The id NetBird gave this peer (NetBird networks only), so a later read matches it without guessing. */
+  peerId: string | null;
   /** Canonical prefixes, in the order typed. */
   routes: string[];
 }
@@ -114,6 +117,7 @@ function readOverlay(doc: Document, n: GraphNode): OverlayView {
         .map((c) => c.to),
       address: asString(fieldValue(e.fields, 'OverlayMember.address')) ?? null,
       exitNode: fieldValue(e.fields, 'OverlayMember.exit_node') === true,
+      peerId: asString(fieldValue(e.fields, 'OverlayMember.peer_id')) ?? null,
       routes: routes == null || routes === '' ? [] : routes.split('\n'),
     });
   }
@@ -172,6 +176,13 @@ export function cleanAddress(raw: string): string {
 }
 
 /** Subnet routes, one per line or separated by commas; each must be a prefix, so nothing else is stored. */
+/** A NetBird peer id: letters, digits, `_` and `-`, at most 64. */
+export function cleanPeerId(raw: string): string {
+  const v = raw.trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(v)) throw new OverlayRefusal('A NetBird peer id is letters, digits, _ and -.');
+  return v;
+}
+
 export function cleanRoutes(raw: string): string[] {
   const parts = raw.split(/[\n,]/).map((p) => p.trim()).filter((p) => p !== '');
   if (parts.length > MAX_ROUTES) throw new OverlayRefusal(`At most ${MAX_ROUTES} routes.`);
@@ -232,6 +243,8 @@ export interface MemberPatch {
   /** `null` or '' clears it. */
   address?: string | null;
   exitNode?: boolean;
+  /** `null` or '' clears it. Letters, digits, `_` and `-`, as NetBird writes an id. */
+  peerId?: string | null;
   /** One prefix per line; '' clears them. */
   routes?: string;
 }
@@ -249,6 +262,7 @@ function writeOverlay(b: Build, id: string, patch: OverlayPatch): void {
 
 function writeMember(b: Build, edgeId: string, patch: MemberPatch): void {
   if (patch.address !== undefined) putField(b, edgeId, 'OverlayMember.address', patch.address == null || patch.address.trim() === '' ? undefined : cleanAddress(patch.address));
+  if (patch.peerId !== undefined) putField(b, edgeId, 'OverlayMember.peer_id', patch.peerId == null || patch.peerId === '' ? undefined : text(cleanPeerId(patch.peerId)));
   if (patch.exitNode !== undefined) putField(b, edgeId, 'OverlayMember.exit_node', patch.exitNode ? boolField(true) : undefined);
   if (patch.routes !== undefined) {
     const routes = cleanRoutes(patch.routes);
@@ -313,6 +327,8 @@ export function removeMember(doc: Document, overlayId: string, deviceId: string,
 export function removeOverlay(doc: Document, id: string, opts?: Actor): Document {
   const o = requireOverlay(doc, id);
   const b = begin(doc, opts);
-  tombstone(b, new Set([o.id]), new Set(edgesOut(doc, o.id, 'OverlayMember').map((e) => e.id)));
+  // Its NetBird records (groups, policies, resources, services) go with it.
+  const nb = netBirdRemoval(doc, o.id);
+  tombstone(b, new Set([o.id, ...nb.nodeIds]), new Set([...edgesOut(doc, o.id, 'OverlayMember').map((e) => e.id), ...nb.edgeIds]));
   return finish(b, 'remove VPN');
 }

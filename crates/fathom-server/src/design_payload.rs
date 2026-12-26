@@ -127,3 +127,308 @@ pub(crate) fn schema_version_as_u32(declared: &str) -> Option<u32> {
         .strip_prefix("0.")
         .and_then(|minor| minor.parse().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fathom_graph::{
+        Actor, BatchId, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp,
+        UserId,
+    };
+    use fathom_id::Ulid;
+    use fathom_ir::generated::ir_types::{
+        EdgeKind, NodeKind, OverlayNetworkProvider, OverlayPolicyProtocol, OverlayServiceMode,
+        FIELD_KEYS, SCHEMA_VERSION,
+    };
+    use fathom_ir::scalar::Text;
+
+    const AT: u64 = 1_700_000_000_000;
+
+    fn ulid(n: u128) -> Ulid {
+        Ulid::from_parts(AT, n).expect("48-bit timestamp")
+    }
+
+    fn prov(n: u128) -> ProvenanceRecord {
+        ProvenanceRecord {
+            id: ProvenanceId(ulid(1_000_000 + n)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(AT),
+            asserted_by: Actor::User(UserId(ulid(4))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        }
+    }
+
+    fn key(name: &str) -> fathom_ir::bag::FieldKey {
+        let (_, k) = FIELD_KEYS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("declared");
+        fathom_ir::bag::FieldKey(*k)
+    }
+
+    /// A design with a NetBird network of every new kind, sign-in flags on, passes the same check a
+    /// save does, unchanged (ADR-0113): the on-or-off fields look like nothing to the credential check.
+    #[test]
+    fn a_saved_design_with_a_netbird_service_passes_unchanged() {
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(ulid(2)), "netbird").unwrap();
+        let mut n = 10u128;
+        let mut node = |g: &mut Graph, kind| {
+            n += 1;
+            g.insert_node(kind, ulid(n), prov(n)).unwrap()
+        };
+        let net = node(&mut g, NodeKind::OverlayNetwork);
+        g.set_field(
+            net.into(),
+            key("OverlayNetwork.name"),
+            Text("office".into()),
+            prov(100),
+        )
+        .unwrap();
+        g.set_field(
+            net.into(),
+            key("OverlayNetwork.provider"),
+            OverlayNetworkProvider::Netbird,
+            prov(101),
+        )
+        .unwrap();
+        let group = node(&mut g, NodeKind::OverlayGroup);
+        g.set_field(
+            group.into(),
+            key("OverlayGroup.name"),
+            Text("staff".into()),
+            prov(102),
+        )
+        .unwrap();
+        let pol = node(&mut g, NodeKind::OverlayPolicy);
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.name"),
+            Text("staff-ssh".into()),
+            prov(103),
+        )
+        .unwrap();
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.protocol"),
+            OverlayPolicyProtocol::Tcp,
+            prov(104),
+        )
+        .unwrap();
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.ports"),
+            Text("22\n8000-8100".into()),
+            prov(105),
+        )
+        .unwrap();
+        let res = node(&mut g, NodeKind::OverlayResource);
+        g.set_field(
+            res.into(),
+            key("OverlayResource.name"),
+            Text("lan".into()),
+            prov(106),
+        )
+        .unwrap();
+        g.set_field(
+            res.into(),
+            key("OverlayResource.address"),
+            Text("10.20.0.0/24".into()),
+            prov(107),
+        )
+        .unwrap();
+        let svc = node(&mut g, NodeKind::OverlayService);
+        g.set_field(
+            svc.into(),
+            key("OverlayService.name"),
+            Text("wiki".into()),
+            prov(108),
+        )
+        .unwrap();
+        g.set_field(
+            svc.into(),
+            key("OverlayService.domain"),
+            Text("wiki.example.com".into()),
+            prov(109),
+        )
+        .unwrap();
+        g.set_field(
+            svc.into(),
+            key("OverlayService.mode"),
+            OverlayServiceMode::Http,
+            prov(110),
+        )
+        .unwrap();
+        for (i, f) in [
+            "OverlayService.sso_on",
+            "OverlayService.password_on",
+            "OverlayService.pin_on",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.set_field(svc.into(), key(f), true, prov(111 + i as u128))
+                .unwrap();
+        }
+        for (i, (k, a, b)) in [
+            (EdgeKind::HasOverlayGroup, net, group),
+            (EdgeKind::HasOverlayPolicy, net, pol),
+            (EdgeKind::HasOverlayResource, net, res),
+            (EdgeKind::HasOverlayService, net, svc),
+            (EdgeKind::PolicyFrom, pol, group),
+            (EdgeKind::PolicyTo, pol, group),
+            (EdgeKind::ServiceTarget, svc, res),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let i = i as u128;
+            g.insert_edge(k, ulid(200 + i), a, b, prov(200 + i))
+                .unwrap();
+        }
+        g.end_batch().unwrap();
+        let payload = fathom_workspace::write_plain(&g).expect("writes");
+        let minor: u32 = SCHEMA_VERSION.strip_prefix("0.").unwrap().parse().unwrap();
+        let mut body = minor.to_le_bytes().to_vec();
+        body.extend_from_slice(&payload);
+        let (v, p, _, _) = validate_payload(&body).unwrap_or_else(|_| panic!("refused"));
+        assert_eq!(v, minor);
+        assert_eq!(p, &payload[..]);
+    }
+
+    /// The director's check of #576 (2026-12-26): a NetBird token in a name, and a mode or protocol
+    /// that is not one of its words, are refused by the check every save and live change passes.
+    #[test]
+    fn a_netbird_token_and_an_unknown_mode_are_refused_on_save() {
+        let nb_pat = "nbp_Xq7LmP2vT9rKc4Wz8NhB1sDfG6jY3aEu5RtV";
+        let setup_key = "B7F3A1C2-9D4E-4A68-8C1B-2E5F70A93D14";
+        let wg_key = "2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=";
+        let body_of = |build: &dyn Fn(&mut Graph)| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(ulid(2)), "netbird").unwrap();
+            build(&mut g);
+            g.end_batch().unwrap();
+            let payload = fathom_workspace::write_plain(&g).expect("writes");
+            let minor: u32 = SCHEMA_VERSION.strip_prefix("0.").unwrap().parse().unwrap();
+            let mut body = minor.to_le_bytes().to_vec();
+            body.extend_from_slice(&payload);
+            body
+        };
+        let named = |kind: NodeKind, field: &'static str, text: &'static str| {
+            body_of(&|g: &mut Graph| {
+                let n = g.insert_node(kind, ulid(11), prov(11)).unwrap();
+                g.set_field(n.into(), key(field), Text(text.into()), prov(12))
+                    .unwrap();
+            })
+        };
+        for (kind, field, text) in [
+            (NodeKind::OverlayNetwork, "OverlayNetwork.name", nb_pat),
+            (NodeKind::OverlayGroup, "OverlayGroup.name", nb_pat),
+            (NodeKind::OverlayService, "OverlayService.domain", setup_key),
+            (NodeKind::OverlayResource, "OverlayResource.name", setup_key),
+        ] {
+            let body = named(kind, field, text);
+            assert!(validate_payload(&body).is_err(), "{text} stored in {field}");
+        }
+        for (kind, field, token) in [
+            (NodeKind::OverlayService, "OverlayService.mode", wg_key),
+            (NodeKind::OverlayPolicy, "OverlayPolicy.protocol", wg_key),
+        ] {
+            let body = body_of(&|g: &mut Graph| {
+                let n = g.insert_node(kind, ulid(11), prov(11)).unwrap();
+                let v = if kind == NodeKind::OverlayService {
+                    g.set_field(
+                        n.into(),
+                        key(field),
+                        OverlayServiceMode::Unknown(token.into()),
+                        prov(12),
+                    )
+                } else {
+                    g.set_field(
+                        n.into(),
+                        key(field),
+                        OverlayPolicyProtocol::Unknown(token.into()),
+                        prov(12),
+                    )
+                };
+                v.unwrap();
+            });
+            assert!(
+                validate_payload(&body).is_err(),
+                "{token} stored in {field}"
+            );
+        }
+    }
+
+    /// Round 2: a word that is not a mode, protocol or provider, set and then overwritten inside
+    /// one batch, is still in the design's history and is still refused. The provider is checked too.
+    #[test]
+    fn an_unknown_word_set_then_overwritten_in_one_batch_is_still_refused() {
+        let wg_key = "2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=";
+        let body_of = |build: &dyn Fn(&mut Graph)| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(ulid(2)), "netbird").unwrap();
+            build(&mut g);
+            g.end_batch().unwrap();
+            let payload = fathom_workspace::write_plain(&g).expect("writes");
+            let minor: u32 = SCHEMA_VERSION.strip_prefix("0.").unwrap().parse().unwrap();
+            let mut body = minor.to_le_bytes().to_vec();
+            body.extend_from_slice(&payload);
+            body
+        };
+        let overwritten_mode = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayService, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayService.mode"),
+                OverlayServiceMode::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayService.mode"),
+                OverlayServiceMode::Http,
+                prov(13),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&overwritten_mode).is_err(), "mode");
+        let overwritten_protocol = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayPolicy, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayPolicy.protocol"),
+                OverlayPolicyProtocol::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayPolicy.protocol"),
+                OverlayPolicyProtocol::Tcp,
+                prov(13),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&overwritten_protocol).is_err(), "protocol");
+        let provider = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayNetwork, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayNetwork.provider"),
+                OverlayNetworkProvider::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&provider).is_err(), "provider");
+    }
+}
