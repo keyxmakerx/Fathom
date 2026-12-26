@@ -166,3 +166,10 @@ table.pve-table b { font-weight: 700; color: var(--ink); }
 /* Monitoring sources (ADR-0115): the counted jobs a Steward ticks. */
 .monitor__jobs { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }
 .monitor__joblist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); max-height: 14rem; overflow-y: auto; }
+
+/* The sections under the sweep (sources, NetBird, monitoring) stand apart, each with room above its heading. */
+.device-reading__sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6, 2rem);
+}

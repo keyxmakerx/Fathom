@@ -190,7 +190,7 @@ export function SourceCard({ source, loginName, looked, lookFailed, found, found
                     <label>
                       <input type="checkbox" checked={chosen.includes(n)} disabled={busy || (!chosen.includes(n) && chosen.length >= MAX_COUNTED)} onChange={() => setChosen((x) => toggleJob(x, n))} />{' '}
                       <span className="org-mono">{n}</span>
-                      {c ? <span className="org-field__hint"> · {c.targets} targets, {c.down} down now</span> : null}
+                      {c ? <span className="org-field__hint"> · {c.targets} {c.targets === 1 ? 'target' : 'targets'}, {c.down} down now</span> : null}
                     </label>
                   </li>
                 );
