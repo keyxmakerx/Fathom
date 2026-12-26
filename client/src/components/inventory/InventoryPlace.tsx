@@ -115,6 +115,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { SkeletonRows } from '../ui/Skeleton';
 import { loadSheet, saveSheet } from './sheetPref';
 import { StockPanel, StoreBinPage } from './StockPanel';
+import { WarrantyCopyOffer } from '../warranty/WarrantyCopyOffer';
 import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
 import { TagsPanel } from './TagsPanel';
 import { listTags } from '../../document/tags';
@@ -1367,6 +1368,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             <div className="inv-list">
               {refusal}
               {kind === 'parts' ? <PartsSwitch onHand={onHand} onChange={setOnHand} /> : null}
+              {doc && (kind === 'devices' || kind === 'parts') ? <WarrantyCopyOffer doc={doc} defs={fieldDefs} canDraw={canDraw} apply={applyDocChange} actor={actorOpts} /> : null}
               <ListHead
                 title={currentView ? `${kindLabel} › ${currentView.name}` : kindLabel}
                 shown={rows.length}
