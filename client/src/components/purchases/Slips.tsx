@@ -19,6 +19,8 @@ import {
   type SlipUnit,
 } from '../../api/purchases';
 import { Confirm } from './Confirm';
+import { CorrectUnits, unitsKey } from './CorrectUnits';
+import { heldWords } from './correction';
 import type { PurchasesMemory } from './memory';
 import { dayWords, hasPo, isoDay, looksLikeMoney } from './model';
 import { MoneyNote, problemOf, recordedWords, refusalWords, Words, type Problem } from './problems';
@@ -40,6 +42,14 @@ export interface SlipActs {
 
 export const mayChangeSlip = (p: Pick<Purchase, 'state'>, slip: Slip, levels: readonly Level[], me: string): boolean =>
   slip.voidedAt === null && p.state !== 'voided' && (mayEdit(levels) || (mayReceive(levels) && slip.createdBy === me));
+
+/** Why the signed-in person cannot change what was on a slip, or `null`. */
+export function whyNoChange(p: Pick<Purchase, 'state'>, slip: Slip, levels: readonly Level[], me: string): string | null {
+  if (mayChangeSlip(p, slip, levels, me)) return null;
+  if (p.state === 'voided') return 'This purchase is void, so nothing on it can be changed.';
+  if (slip.voidedAt !== null) return 'This slip is void, so it cannot be changed.';
+  return 'Counts and serials can be changed by the person who recorded this slip, or someone with Edit.';
+}
 
 export const slipName = (s: Pick<Slip, 'number'>): string => (s.number === '' ? 'Slip with no number' : `Slip ${s.number}`);
 
@@ -66,6 +76,8 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
   const shown = acts?.show === slip.id;
   const [editing, setEditing] = useState(() => acts?.memory.drafts.has(key) ?? false);
   const [items, setItems] = useState(shown);
+  const unitsDraft = acts === undefined ? '' : unitsKey(p.id, slip.id);
+  const [units, setUnits] = useState(() => acts?.memory.drafts.has(unitsDraft) ?? false);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState<string | null>(null);
@@ -112,9 +124,16 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
         </div>
         {acts && (
           <div className="org-row__actions org-actions">
-            <button type="button" className="btn btn-small btn-quiet" aria-expanded={items} aria-label={`${items ? 'Hide' : 'Show'} items on ${slipName(slip)}`} onClick={() => setItems((v) => !v)}>
-              {items ? 'Hide items' : 'Items'}
-            </button>
+            {!units && (
+              <button type="button" className="btn btn-small btn-quiet" aria-expanded={items} aria-label={`${items ? 'Hide' : 'Show'} items on ${slipName(slip)}`} onClick={() => setItems((v) => !v)}>
+                {items ? 'Hide items' : 'Items'}
+              </button>
+            )}
+            {may && !units && (
+              <button type="button" className="btn btn-small" aria-label={`Counts and serials on ${slipName(slip)}`} onClick={() => setUnits(true)}>
+                Counts and serials
+              </button>
+            )}
             {may && !editing && (
               <button type="button" className="btn btn-small" aria-label={`Correct ${slipName(slip)}`} onClick={() => setEditing(true)}>
                 Correct
@@ -128,7 +147,8 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
           </div>
         )}
       </div>
-      {items && acts && <SlipItems purchase={p} slip={slip} organisation={acts.organisation} />}
+      {items && !units && acts && <SlipItems purchase={p} slip={slip} organisation={acts.organisation} why={whyNoChange(p, slip, levels, acts.me)} />}
+      {units && acts && <CorrectUnits purchase={p} slip={slip} acts={acts} why={whyNoChange(p, slip, levels, acts.me)} onDone={() => (setUnits(false), setItems(true))} />}
       {editing && acts && may && <SlipCorrection purchase={p} slip={slip} acts={acts} edit={mayEdit(levels)} draftKey={key} onDone={() => setEditing(false)} />}
       <Words text={words} />
       {asking && (
@@ -140,40 +160,55 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
   );
 }
 
-function SlipItems({ organisation, purchase: p, slip }: { organisation: string; purchase: Purchase; slip: Slip }) {
+function SlipItems({ organisation, purchase: p, slip, why }: { organisation: string; purchase: Purchase; slip: Slip; why: string | null }) {
   const [units, setUnits] = useState<SlipUnit[] | null>(null);
   const [words, setWords] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     fetchSlipUnits(organisation, p.id, slip.id).then(
-      (u) => !cancelled && setUnits(u),
+      (u) => !cancelled && (setUnits(u.units), setWords(null)),
       (e: unknown) => !cancelled && setWords(refusalWords(e)),
     );
     return () => {
       cancelled = true;
     };
-  }, [organisation, p.id, slip.id]);
+  }, [organisation, p.id, p.version, slip.id]);
   if (words !== null) return <Words text={words} />;
   if (units === null) return <p className="home__muted">Loading…</p>;
-  if (units.length === 0) return <p className="org-sub">No items on this slip.</p>;
+  const stopped = why ?? heldWords(units);
+  const note = stopped !== null && (
+    <p className="org-sub" data-testid="slip-items-why">
+      {stopped}
+    </p>
+  );
+  if (units.length === 0)
+    return (
+      <>
+        <p className="org-sub">No items on this slip.</p>
+        {note}
+      </>
+    );
   return (
-    <ul className="receive-slip__items" data-testid="slip-items">
-      {p.lines.flatMap((l) => {
-        const mine = units.filter((u) => u.line === l.id);
-        if (mine.length === 0) return [];
-        const serials = mine.map((u) => u.serial).filter(Boolean);
-        const without = mine.length - serials.length;
-        return [
-          <li key={l.id}>
-            <strong>
-              {mine.length} × {l.part || l.model || l.description}
-            </strong>
-            {serials.length > 0 && <span className="org-mono"> {serials.join(', ')}</span>}
-            {without > 0 && <span className="org-sub"> {without} with no serial</span>}
-          </li>,
-        ];
-      })}
-    </ul>
+    <>
+      <ul className="receive-slip__items" data-testid="slip-items">
+        {p.lines.flatMap((l) => {
+          const mine = units.filter((u) => u.line === l.id);
+          if (mine.length === 0) return [];
+          const serials = mine.map((u) => u.serial).filter(Boolean);
+          const without = mine.length - serials.length;
+          return [
+            <li key={l.id}>
+              <strong>
+                {mine.length} × {l.part || l.model || l.description}
+              </strong>
+              {serials.length > 0 && <span className="org-mono"> {serials.join(', ')}</span>}
+              {without > 0 && <span className="org-sub"> {without} with no serial</span>}
+            </li>,
+          ];
+        })}
+      </ul>
+      {note}
+    </>
   );
 }
 

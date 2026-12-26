@@ -36,7 +36,7 @@ export interface PurchasesMemory {
   view: View;
   chip: Chip;
   /** A form's draft by its key: `new`, `edit:<purchase>`, `line:<purchase>:<line|new>`,
-   * `receive:<purchase|new>` or `slip:<purchase>:<slip>`. */
+   * `receive:<purchase|new>`, `slip:<purchase>:<slip>` or `units:<purchase>:<slip>`. */
   drafts: Map<string, unknown>;
   /** Said once on a purchase's page, after something was done elsewhere. */
   said: { purchase: string; words: string } | null;

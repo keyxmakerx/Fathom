@@ -254,6 +254,10 @@
   align-items: center;
   gap: var(--s2) var(--s3);
 }
+.receive-slip__head .org-actions {
+  flex-shrink: 1;
+  min-width: 0;
+}
 .receive-slip__items {
   margin: 0;
   padding-left: var(--s4);
@@ -420,5 +424,56 @@
   .receive-paste .inv-paste__preview td {
     padding: var(--s1);
     font-size: var(--t-small);
+  }
+}
+
+/* What was on a slip, being corrected. */
+.receive-units {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.receive-units p {
+  margin: 0;
+}
+.receive-units__why {
+  color: var(--caution);
+}
+.receive-units__line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  border: none;
+  border-top: var(--rule-hair) solid var(--hairline);
+  margin: 0;
+  padding: var(--s3) 0 0;
+  min-width: 0;
+}
+.receive-units__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: var(--s3);
+}
+.receive-units__count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+.receive-units .receive__count {
+  width: 4.5rem;
+  text-align: right;
+}
+.receive-units__add .org-input,
+.receive-units .receive-serials .org-field .org-input {
+  width: 100%;
+}
+@media (max-width: 760px) {
+  .receive-units .org-input,
+  .receive-units .btn {
+    min-height: 44px;
   }
 }

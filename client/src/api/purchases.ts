@@ -595,19 +595,66 @@ export async function startFromSlip(organisation: string, sent: StartBody): Prom
   return parseReceived(await call('POST', `${org(organisation)}/purchase-slips`, sent));
 }
 
+export type UnitState = 'waiting' | 'unsorted' | 'placed' | 'gone';
+const UNIT_STATES: readonly UnitState[] = ['waiting', 'unsorted', 'placed', 'gone'];
+
 export interface SlipUnit {
   id: string;
   line: string;
   serial: string;
+  /** `waiting` has no home and no offer. */
+  state: UnitState;
+  /** Someone is putting it into a design now. */
+  claimed: boolean;
 }
 
-/** The items on one slip. */
-export async function fetchSlipUnits(organisation: string, purchase: string, slipId: string): Promise<SlipUnit[]> {
-  const r = jsonObject(await call('GET', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}`), 'slip');
-  return arrayOf(asRec(r.slip, 'slip'), 'units', 'slip').map((v) => {
-    const u = asRec(v, 'slip unit');
-    return { id: str(u, 'id', 'slip unit'), line: str(u, 'line', 'slip unit'), serial: str(u, 'serial', 'slip unit') };
-  });
+export interface Backorder {
+  line: string;
+  count: number;
+}
+
+export interface SlipContents {
+  units: SlipUnit[];
+  /** The slip's own back-order counts, as printed. */
+  backorders: Backorder[];
+}
+
+export function parseSlipContents(bytes: Uint8Array): SlipContents {
+  const slipRec = asRec(jsonObject(bytes, 'slip').slip, 'slip');
+  return {
+    units: arrayOf(slipRec, 'units', 'slip').map((v) => {
+      const u = asRec(v, 'slip unit');
+      return {
+        id: str(u, 'id', 'slip unit'),
+        line: str(u, 'line', 'slip unit'),
+        serial: str(u, 'serial', 'slip unit'),
+        state: oneOf(u, 'state', UNIT_STATES, 'slip unit'),
+        claimed: optInt(u, 'claimUntil', 'slip unit') !== null,
+      };
+    }),
+    backorders: arrayOf(slipRec, 'backorders', 'slip').map((v) => {
+      const b = asRec(v, 'back order');
+      return { line: str(b, 'line', 'back order'), count: int(b, 'count', 'back order') };
+    }),
+  };
+}
+
+/** The items on one slip, and where each is. */
+export async function fetchSlipUnits(organisation: string, purchase: string, slipId: string): Promise<SlipContents> {
+  return parseSlipContents(await call('GET', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}`));
+}
+
+/** The slip as it should be: a unit with no `id` is new, and one left out is corrected away.
+ * `ifVersion` is the purchase's, and `backorders` replaces every count the slip had. */
+export async function correctUnits(
+  organisation: string,
+  purchase: string,
+  slipId: string,
+  ifVersion: number,
+  units: { id?: string; line: string; serial: string }[],
+  backorders: Backorder[],
+): Promise<Answered<Purchase>> {
+  return parsePurchase(await call('POST', `${one(organisation, purchase)}/slips/${encodeURIComponent(slipId)}/units`, { ifVersion, units, backorders }));
 }
 
 /** `ifVersion` is the purchase's. All four words are sent: one left out is not one emptied. */
