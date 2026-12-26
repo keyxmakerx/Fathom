@@ -21,7 +21,15 @@ Read through the docs site on the dates shown (CLAUDE.md rule 1). The site is a 
 | Cloud limit 120 requests a minute; the Auditor role is read true, write false in source. | plan.md (read 2026-12-25 from `management/server/permissions/roles/auditor.go`); not re-read here |
 | Licence: calling the API copies none of the AGPL server code. | plan.md, repository LICENSE |
 
-**Could not establish:** the exact shape of `bearer_auth`, `link_auth` and the NetBird-only option in a service (the page lists names, not their members); the lifetime NetBird allows a personal or service token; which CA signs `api.netbird.io` today (outbound TLS to it is blocked in this container). The build reads NetBird's OpenAPI document before it writes a struct, and this record is amended with what it says before the PR leaves draft.
+**What NetBird's OpenAPI document settled** (`shared/management/http/api/openapi.yml` on `main` of netbirdio/netbird, read 2026-12-26; the commit was not recorded):
+
+- A service's `auth` is `password_auth`, `pin_auth`, `bearer_auth` (SSO), `link_auth` and `header_auths[]`, each with `enabled`. Secrets live in `password_auth.password`, `pin_auth.pin` and `header_auths[].value`; the reader indexes only `enabled`.
+- A service also has `access_restrictions` (CIDR and country lists, CrowdSec mode) and `private`: "NetBird-only", its target a proxy cluster, peers authenticating by tunnel identity. **Not public.** The reader sets `restricted_on` when either holds (§3).
+- A service target has `access_action`: `inherit`, `bypass` (skips the service's sign-in) or `block`. The model has no place for it; the reader counts bypass targets and says so, and does not copy it.
+- A policy rule has `action` (`accept` or `drop`), a protocol of `all`, `tcp`, `udp`, `icmp` or `netbird-ssh`, `ports` as strings, `port_ranges` as `{start, end}`, `sources` and `destinations` as groups, and optional `sourceResource` and `destinationResource`. The model holds an `accept` rule over the first four protocols from groups; every other rule is counted ("rules that are not accept", "for a protocol the design has no word for", "from a resource") and never guessed. A dropped rule is **not** modelled, so a trace never shows a flow as blocked by one.
+- Network ids are letters, digits, `_` and `-` (the reader refuses any other before it goes into a path).
+
+**Could not establish:** the lifetime NetBird allows a personal or service token; which CA signs `api.netbird.io` today (outbound TLS to it is blocked from this container). Route fields (`network`, `network_id`, `peer`, `metric`, `masquerade`, `enabled`, `access_control_groups`) are copied by name and an absent one is left out, because the Route schema in the document was not read to the end.
 
 ## 2. The fixed GET list
 
@@ -67,7 +75,7 @@ stop every read each time. Three modes per host, chosen by a Steward:
 - **Exact** (as ADR-0103): a self-hosted NetBird with a long-lived or private certificate. Type the last 16 hex of its SHA-256.
 - **Public CA (Cloud and ACME):** the chain must verify to a root in a list **shipped in Fathom** (Mozilla's, never the host's own store), the leaf must name the entered host exactly, dates must be valid. A Steward confirms **a set of up to four issuing keys**, the last 16 hex of each key's SHA-256. The first read shows every issuing key it saw and the issuer's name. A chain whose issuing key is **not in the set** stops every read, and the stop names the issuer and the key so it can be added. A renewal under any confirmed key passes.
   Why a set and not one key: Let's Encrypt has "four intermediates in active rotation" (YE1, YE2, YR1, YR2) and backups (YE3, YR3) that may start issuing "at any time, without warning", so one confirmed key would stop reads at random renewals (letsencrypt.org/certificates/, page last updated 11 Nov 2026, read 2026-12-26). The CA that signs `api.netbird.io` today: **not established** (recorded at build time if reachable).
-- **Private CA:** the same set rule over the CA's key, without the shipped roots.
+- **Private CA: not built.** A self-hosted NetBird on a private CA uses **Exact** (a long-lived certificate). The set rule needs a CA's certificate to check signatures against, and Fathom has nowhere to hold one yet; it can be added with its own record.
 
 Residual risk, said plainly: in Public CA mode a mis-issuing CA whose issuing key is in the set could be used by someone on the path
 to read the (read-only) token. The token can read, not write, and is the narrowest NetBird offers (§6). Each key added widens
