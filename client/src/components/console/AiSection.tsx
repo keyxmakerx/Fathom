@@ -171,7 +171,10 @@ export function AiSection({ organisations, actingOperatorId }: { organisations: 
               <tbody>
                 {ai.keys.map((k) => (
                   <tr key={k.id}>
-                    <td>{APP[k.app] ?? k.app}</td>
+                    <td>
+                      {APP[k.app] ?? k.app}
+                      {k.audience.includes('api') ? (k.audience.includes('ai') ? ' · AI and API' : ' · API only') : ''}
+                    </td>
                     <td>{k.state === 'on' ? <KeyAccess k={k} ceiling={ai.work} /> : '—'}</td>
                     <td>
                       {k.ownerName}

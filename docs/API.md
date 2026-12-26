@@ -23,7 +23,7 @@ Every request carries four headers: `Fathom-AI-Key` (the key id), `Fathom-AI-Tim
 where `LP(x)` is the length of `x` as 4 bytes little-endian, then `x`. The deployment id is from `GET /api/v1/server`. The signing code in `fathom-ai.mjs` is the worked example.
 
 ## Limits
-120 requests per 120 seconds per key, then a daily count per key (20,000 by default; a Steward may lower it) and for the organisation (100,000). Over a limit: `429` with `Retry-After`. A request that is refused is not counted.
+120 requests per 120 seconds per key, then a daily count per key and per person across all their keys (20,000 by default; a Steward may lower it) and for the organisation (100,000). Over a limit: `429`; for a daily one `Retry-After` is the seconds until midnight UTC. A failed request counts; a refused one does not. Order jobs are not in v1.
 
 ## Versions
 The version is in the path and in `X-Fathom-API-Version`. Within v1 things are only added: ignore fields you do not know. A breaking change is `/api/v2`; v1 stays at least 12 months with `Deprecation` and `Sunset` headers. See ADR-0116.

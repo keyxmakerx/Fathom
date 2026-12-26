@@ -145,6 +145,8 @@ pub enum AiError {
     /// One of the organisation's limits on AI ideas (per minute, per day) is used up; the
     /// sentence says which and when it frees.
     LimitReached(String),
+    /// A daily API ceiling is used up; it frees when the UTC day ends, which `Retry-After` says.
+    DayLimit(String),
     /// A rule refused the act; the sentence says which.
     NotAllowed(&'static str),
     Malformed(&'static str),
@@ -188,7 +190,7 @@ impl std::fmt::Display for AiError {
             Self::SiteOff => f.write_str("AI is off on this server"),
             Self::OrganisationOff => f.write_str("AI is off in this organisation"),
             Self::Limited => f.write_str("limited"),
-            Self::LimitReached(why) => f.write_str(why),
+            Self::LimitReached(why) | Self::DayLimit(why) => f.write_str(why),
             Self::NotAllowed(why) | Self::Malformed(why) => f.write_str(why),
             Self::NotFound => f.write_str("not found"),
             Self::Conflict { version } => write!(f, "changed (now {version})"),
@@ -266,6 +268,15 @@ impl AiError {
                 format!("{why}\n"),
             )
                 .into_response(),
+            Self::DayLimit(why) => {
+                let until_midnight = 86_400 - now_unix().rem_euclid(86_400);
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, until_midnight.to_string())],
+                    format!("{why}; they start again at midnight UTC\n"),
+                )
+                    .into_response()
+            }
             Self::NotAllowed(why) => text(StatusCode::FORBIDDEN, format!("{why}\n")),
             Self::Malformed(why) => text(StatusCode::BAD_REQUEST, format!("{why}\n")),
             Self::NotFound => text(StatusCode::NOT_FOUND, "not found\n".into()),
@@ -2766,6 +2777,9 @@ pub async fn verify_request(
     }
 
     spend(&tx, &key_id, &request.nonce, request.unix + WINDOW_SECS + 1).await?;
+    if door == Door::Api {
+        count_api_call(&tx, ring, &organisation, &key_id, &key.owner, address).await?;
+    }
     tx.execute("SELECT set_config('app.ai_custody', 'no', true)", &[])
         .await?;
     tx.commit().await?;
@@ -2777,6 +2791,75 @@ pub async fn verify_request(
         kind: "helper",
         door,
     })
+}
+
+/// Count one API request against the day's ceilings, in the transaction that spends the nonce, so a call
+/// that fails later is counted just as the per-minute window counts it. Held under a lock per organisation, so
+/// two calls never count against the same total. The counts are in the database: they survive a restart and
+/// hold across server processes. Three ceilings: one key's calls and all of one person's keys together (deleted
+/// keys included, so remaking a key does not reset it), each the lower of the server's and the Steward's
+/// `api_per_day`; and the organisation's. A refused call is not counted. Under `app.ai_custody`.
+async fn count_api_call(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    key_id: &str,
+    owner: &str,
+    address: &str,
+) -> Result<(), AiError> {
+    let policy = read_policy(tx, ring, organisation, false).await?;
+    let (key_cap, org_cap) = api_daily_caps();
+    let person_cap = key_cap.min(policy.api_per_day);
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('api_day:' || $1::text, 0))",
+        &[&organisation],
+    )
+    .await?;
+    let from: String = address.chars().take(64).collect();
+    let used = tx
+        .query_one(
+            "INSERT INTO ai_key_use (organisation_id, key_id, day, requests, api_requests, last_at, last_from) \
+             VALUES ($1, $2, current_date, 0, 1, now(), $3) \
+             ON CONFLICT (key_id, day) DO UPDATE \
+               SET api_requests = ai_key_use.api_requests + 1 \
+             RETURNING api_requests",
+            &[&organisation, &key_id, &from],
+        )
+        .await?
+        .get::<_, i32>(0);
+    if used > person_cap {
+        return Err(AiError::DayLimit(
+            "this key has used its API calls for today".into(),
+        ));
+    }
+    let person_used: i64 = tx
+        .query_one(
+            "SELECT coalesce(sum(u.api_requests), 0)::bigint FROM ai_key_use u \
+               JOIN ai_keys k ON k.id = u.key_id AND k.organisation_id = u.organisation_id \
+              WHERE u.organisation_id = $1 AND k.owner = $2 AND u.day = current_date",
+            &[&organisation, &owner],
+        )
+        .await?
+        .get(0);
+    if person_used > i64::from(person_cap) {
+        return Err(AiError::DayLimit(
+            "this person's keys have used their API calls for today".into(),
+        ));
+    }
+    let org_used: i64 = tx
+        .query_one(
+            "SELECT coalesce(sum(api_requests), 0)::bigint FROM ai_key_use \
+              WHERE organisation_id = $1 AND day = current_date",
+            &[&organisation],
+        )
+        .await?
+        .get(0);
+    if org_used > org_cap {
+        return Err(AiError::DayLimit(
+            "this organisation has used its API calls for today".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Count one request against the key's [`REQUESTS_PER_WINDOW`] and spend its nonce, which
@@ -3059,13 +3142,14 @@ pub async fn end_connections_of_disabled_account(
     Ok(ended)
 }
 
-/// Whether any door this key opens is open now: the AI door needs the server's and the organisation's AI on,
-/// the API door the server's and the organisation's API on; either needs the owner still among the makers.
-/// (An idea a key sent through one door is accepted while that door, or the key's other one, is open.)
+/// Whether every door this key opens is open now: the AI door needs the server's and the organisation's AI on,
+/// the API door the server's and the organisation's API on; and the owner must still be among the makers. A
+/// key made for both doors is held by either switch being off, so an idea it sent is accepted only while all
+/// of its doors are on (ADR-0116).
 fn door_open(key: &AiKey, site: &Switch, policy: &Policy) -> bool {
     policy.makers.contains(&key.owner)
-        && ((key.opens(Door::Ai) && site.allowed && policy.allowed)
-            || (key.opens(Door::Api) && site.api_allowed && policy.api_allowed))
+        && (!key.opens(Door::Ai) || (site.allowed && policy.allowed))
+        && (!key.opens(Door::Api) || (site.api_allowed && policy.api_allowed))
 }
 
 static API_DAILY_CAPS: std::sync::OnceLock<(i32, i64)> = std::sync::OnceLock::new();
@@ -3146,44 +3230,14 @@ pub async fn open(
         return Err(AiError::OrganisationOff);
     }
     let tenant_key = keys::tenant_key(tx, ring, &ctx).await?;
-    let api = i32::from(door == Door::Api);
-    let used = tx
-        .query_one(
-            "INSERT INTO ai_key_use (organisation_id, key_id, day, requests, api_requests, last_at, last_from) \
-             VALUES ($1, $2, current_date, 1, $4, now(), $3) \
-             ON CONFLICT (key_id, day) DO UPDATE \
-               SET requests = ai_key_use.requests + 1, \
-                   api_requests = ai_key_use.api_requests + $4, last_at = now(), last_from = $3 \
-             RETURNING api_requests",
-            &[&verified.organisation, &verified.key_id, &verified.address, &api],
-        )
-        .await?
-        .get::<_, i32>(0);
-    if door == Door::Api {
-        // The daily ceilings, read from what the database holds: they survive a restart and hold across
-        // server processes. The count above is in this transaction, so a refusal here rolls it back.
-        let (key_cap, org_cap) = api_daily_caps();
-        let key_cap = key_cap.min(policy.api_per_day);
-        if used > key_cap {
-            return Err(AiError::LimitReached(
-                "this key has used its API calls for today; they start again tomorrow (UTC)".into(),
-            ));
-        }
-        let org_used: i64 = tx
-            .query_one(
-                "SELECT coalesce(sum(api_requests), 0)::bigint FROM ai_key_use \
-                 WHERE organisation_id = $1 AND day = current_date",
-                &[&verified.organisation],
-            )
-            .await?
-            .get(0);
-        if org_used > org_cap {
-            return Err(AiError::LimitReached(
-                "this organisation has used its API calls for today; they start again tomorrow (UTC)"
-                    .into(),
-            ));
-        }
-    }
+    tx.execute(
+        "INSERT INTO ai_key_use (organisation_id, key_id, day, requests, last_at, last_from) \
+         VALUES ($1, $2, current_date, 1, now(), $3) \
+         ON CONFLICT (key_id, day) DO UPDATE \
+           SET requests = ai_key_use.requests + 1, last_at = now(), last_from = $3",
+        &[&verified.organisation, &verified.key_id, &verified.address],
+    )
+    .await?;
     let levels = site.levels().min(&policy.levels()).min(&key.levels());
     Ok(AiSession {
         ctx,
@@ -3644,6 +3698,19 @@ pub async fn ai_my_work(
     design: Option<DesignId>,
     only: Option<&str>,
 ) -> Result<Json, AiError> {
+    ai_my_work_in(tx, auth, heads, session, design, only, true).await
+}
+
+/// [`ai_my_work`], with order jobs left out when `orders` is false (the public API does not serve them).
+pub async fn ai_my_work_in(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    heads: Option<&HeadStore>,
+    session: &AiSession,
+    design: Option<DesignId>,
+    only: Option<&str>,
+    orders: bool,
+) -> Result<Json, AiError> {
     let designs: Vec<DesignId> = match design {
         Some(d) => vec![d],
         None => match ai_designs(tx, auth, session, None).await? {
@@ -3687,7 +3754,7 @@ pub async fn ai_my_work(
     }
     // Order jobs picked up by this person belong to the organisation, not a design: listed with
     // the rest only when no single design was asked for (ADR-0086 decision 5).
-    if design.is_none() {
+    if design.is_none() && orders {
         let jobs = ai_order_jobs(tx, auth, session, only).await?;
         items.extend(jobs.items);
         items.extend(jobs.notices);

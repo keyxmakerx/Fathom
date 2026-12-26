@@ -499,6 +499,8 @@ export interface ServerAiKey {
   app: string;
   kind: 'helper' | 'connector';
   sees: string[];
+  /** The doors it was made for: `ai`, `api` (ADR-0116). */
+  audience: string[];
   /** Its folders; none means every folder. */
   scopes: string[];
   /** Its own levels, before the server's and the organisation's. */
@@ -554,6 +556,7 @@ export function parseServerAi(bytes: Uint8Array): ServerAi {
         state: s(k.state),
         stoppedReason: typeof k.stoppedReason === 'string' ? k.stoppedReason : null,
         lastUsedAt: typeof k.lastUsedAt === 'number' ? k.lastUsedAt : null,
+        audience: strings(k.audience).length > 0 ? strings(k.audience) : ['ai'],
         verifies: k.verifies !== false,
       };
     }),

@@ -349,7 +349,7 @@ it so.
   question was reserved) is **not refunded**: the question stays counted against all three caps, and a dropped
   connection after the reservation leaves only the *attempted* entry, with no outcome and no tokens.
 - **`FATHOM_API_KEY_DAILY`** (default 20000, at most 20000) and **`FATHOM_API_ORG_DAILY`** (default 100000): the most
-  requests one API key, and one organisation's API keys together, may make at `/api/v1` in a day (UTC), counted in the
+  requests one API key, one person's API keys together, and one organisation's API keys together, may make at `/api/v1` in a day (UTC), counted in the
   database (`ai_key_use.api_requests`) so a restart does not reset them and several server processes share them. The
   API is off until the operator turns it on (Admin › AI, the API switch) **and** a Steward turns it on for the
   organisation; neither follows the AI switches. See `docs/API.md`.

@@ -494,7 +494,7 @@ fn tool_error_text(e: &AiError) -> Option<String> {
             "AI access, or this app, is turned off for this person in this organisation".into()
         }
         AiError::Limited => "this connection is limited to 60 requests a minute".into(),
-        AiError::LimitReached(why) => why.clone(),
+        AiError::LimitReached(why) | AiError::DayLimit(why) => why.clone(),
         AiError::NotAllowed(why) | AiError::Malformed(why) => (*why).into(),
         AiError::NotFound | AiError::Design(DesignError::NoSuchDesign) => {
             "not found, or not inside what this connection may read".into()

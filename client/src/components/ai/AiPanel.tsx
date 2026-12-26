@@ -74,7 +74,10 @@ const APP_NOTE: Record<App, string> = {
 };
 
 export function keyAppName(key: AiKeyView): string {
-  return key.app === "helper" ? "Fathom AI helper" : APP_NAME[key.app];
+  const name = key.app === "helper" ? "Fathom AI helper" : APP_NAME[key.app];
+  // Which doors it was made for (ADR-0116); an AI-only key reads as before.
+  const doors = key.audience.includes("api") ? (key.audience.includes("ai") ? " · AI and API" : " · API only") : "";
+  return name + doors;
 }
 
 export function stateWords(key: AiKeyView): string {

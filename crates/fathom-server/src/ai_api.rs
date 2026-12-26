@@ -202,12 +202,21 @@ async fn api_work_list_handler(
         tenant_key: &session.tenant_key,
         watch: &state.watch,
     };
-    let answer = ai::ai_my_work(&tx, &auth, Some(&state.live.heads), &session, None, None).await?;
+    let answer = ai::ai_my_work_in(
+        &tx,
+        &auth,
+        Some(&state.live.heads),
+        &session,
+        None,
+        None,
+        false,
+    )
+    .await?;
     tx.commit().await?;
     Ok(json(answer))
 }
 
-/// `GET /api/v1/work/{work}[?design=ID]`: one plan, issue or order job, only if it is assigned to that
+/// `GET /api/v1/work/{work}[?design=ID]`: one plan or issue, only if it is assigned to that
 /// person now (the MCP tool `read_work`, same rules). Not there and not assigned read the same.
 async fn api_work_handler(
     State(state): State<AiApiState>,
@@ -237,29 +246,19 @@ async fn api_work_handler(
         tenant_key: &session.tenant_key,
         watch: &state.watch,
     };
-    let answer = match design {
-        None => {
-            let found = ai::ai_order_jobs(&tx, &auth, &session, Some(&work)).await?;
-            match found.items.as_slice() {
-                [one] => one.clone(),
-                _ => return Err(AiError::NotFound),
-            }
-        }
-        Some(d) => {
-            let found = ai::ai_my_work(
-                &tx,
-                &auth,
-                Some(&state.live.heads),
-                &session,
-                Some(d),
-                Some(&work),
-            )
-            .await?;
-            match found {
-                Json::Arr(mut items) if items.len() == 1 => items.remove(0),
-                _ => return Err(AiError::NotFound),
-            }
-        }
+    let found = ai::ai_my_work_in(
+        &tx,
+        &auth,
+        Some(&state.live.heads),
+        &session,
+        design,
+        Some(&work),
+        false,
+    )
+    .await?;
+    let answer = match found {
+        Json::Arr(mut items) if items.len() == 1 => items.remove(0),
+        _ => return Err(AiError::NotFound),
     };
     tx.commit().await?;
     Ok(json(answer))
