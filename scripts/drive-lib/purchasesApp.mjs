@@ -44,8 +44,9 @@ export function runSeed({ root, name, replace = {}, env, migrateUrl, masterKey, 
   }
 }
 
-/** Starts the built server on `port` and finishes first run. Answers the process, to be stopped. */
-export async function startServer({ root, serverBin, port, runtimeUrl, migrateUrl, masterKey, chainKey, log, started }) {
+/** Starts the built server on `port` and, unless this is a restart (`firstRun: false`), finishes first run. `env` is
+ * added for both. Answers the process, to be stopped. */
+export async function startServer({ root, serverBin, port, runtimeUrl, migrateUrl, masterKey, chainKey, log, started, env = {}, firstRun = true }) {
   const url = `http://127.0.0.1:${port}`;
   console.log('==> starting fathom-server on ' + url);
   const proc = spawn(serverBin, [], {
@@ -61,20 +62,22 @@ export async function startServer({ root, serverBin, port, runtimeUrl, migrateUr
       FATHOM_OPERATOR_NOTICE_ADDRESS: OPERATOR,
       FATHOM_SETUP_PASSWORD: SETUP_PASSWORD,
       FATHOM_BIND: `127.0.0.1:${port}`,
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   started(proc);
-  const out = createWriteStream(log);
+  const out = createWriteStream(log, { flags: firstRun ? 'w' : 'a' });
   proc.stdout.pipe(out);
   proc.stderr.pipe(out);
   const health = await waitForHttp(`${url}/health`);
   check('the real fathom-server answers GET /health', health.status === 200);
-  const firstRun = await new Promise((res) => {
-    spawn('node', [`${root}/scripts/ci/first-operator-signin.mjs`, SETUP_PASSWORD, OPERATOR, url], { stdio: 'inherit' }).on('exit', res);
+  if (!firstRun) return;
+  const exit = await new Promise((res) => {
+    spawn('node', [`${root}/scripts/ci/first-operator-signin.mjs`, SETUP_PASSWORD, OPERATOR, url], { stdio: 'inherit', env: { ...process.env, ...env } }).on('exit', res);
   });
-  check('the operator finished first run', firstRun === 0, `exit ${firstRun}`);
-  if (firstRun !== 0) throw new Error('first run did not complete');
+  check('the operator finished first run', exit === 0, `exit ${exit}`);
+  if (exit !== 0) throw new Error('first run did not complete');
 }
 
 export const field = (scope, label) => scope.locator('.org-field', { has: scope.page().locator('.org-field__label', { hasText: label }) }).first();
@@ -103,4 +106,42 @@ export async function tallShot(page, path, viewport) {
   await page.waitForTimeout(250);
   await page.screenshot({ path });
   await page.setViewportSize(viewport);
+}
+
+/** Home, from wherever the page is. A sole design opens itself at sign-in, which may still be on its way. */
+export async function goHome(page) {
+  const tabs = page.locator('.home-tabs');
+  const brand = page.locator('.shell-bar__brand');
+  await brand.or(tabs).first().waitFor({ timeout: 20000 });
+  await page.waitForTimeout(1500);
+  for (let go = 0; go < 4 && !(await tabs.isVisible()); go += 1) {
+    await brand.click();
+    await tabs.waitFor({ timeout: 5000 }).catch(() => {});
+  }
+  await tabs.waitFor({ timeout: 5000 });
+}
+
+/** The design's Inventory, Parts, On hand. */
+export async function openOnHand(page) {
+  const rail = page.locator('.inventory-place__rail');
+  // A design still arriving can take the press with it.
+  for (let go = 0; go < 4 && !(await rail.isVisible()); go += 1) {
+    await page.locator('.shell-bar__tab', { hasText: 'Inventory' }).click({ timeout: 30000 });
+    await rail.waitFor({ timeout: 5000 }).catch(() => {});
+  }
+  await rail.locator('button', { hasText: /^Parts/ }).first().click();
+  await page.getByTestId('parts-switch').getByRole('button', { name: 'On hand' }).click();
+  await page.getByTestId('stock-panel').waitFor({ timeout: 15000 });
+}
+
+/** One item added on the On hand panel. */
+export async function addStock(page, { state, sort, model, count }) {
+  await page.getByTestId('stock-add-open').click();
+  const add = page.getByTestId('stock-add');
+  await add.getByLabel('It is').selectOption(state);
+  await add.locator('label.stock__field', { hasText: /^Sort/ }).locator('select').selectOption(sort);
+  await add.getByLabel('Model or part no.').fill(model);
+  await add.getByLabel('How many').fill(String(count));
+  await add.getByRole('button', { name: 'Add to stock' }).click();
+  await add.waitFor({ state: 'detached', timeout: 15000 });
 }

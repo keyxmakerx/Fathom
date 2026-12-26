@@ -21,7 +21,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
 import { check, fails, signIn as kitSignIn } from './drive-lib/kit.mjs';
-import { DESK, emptyDatabase, input, PHONE, runSeed, startServer, tallShot, text } from './drive-lib/purchasesApp.mjs';
+import { addStock, DESK, emptyDatabase, goHome, input, openOnHand, PHONE, runSeed, startServer, tallShot, text } from './drive-lib/purchasesApp.mjs';
 import { freePort } from './drive-lib/run.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
@@ -76,42 +76,6 @@ async function main() {
 
 // ---- helpers over the page ----------------------------------------------------------------------
 
-async function onHand(page) {
-  const rail = page.locator('.inventory-place__rail');
-  // A design still arriving can take the press with it.
-  for (let go = 0; go < 4 && !(await rail.isVisible()); go += 1) {
-    await page.locator('.shell-bar__tab', { hasText: 'Inventory' }).click({ timeout: 30000 });
-    await rail.waitFor({ timeout: 5000 }).catch(() => {});
-  }
-  await rail.locator('button', { hasText: /^Parts/ }).first().click();
-  await page.getByTestId('parts-switch').getByRole('button', { name: 'On hand' }).click();
-  await page.getByTestId('stock-panel').waitFor({ timeout: 15000 });
-}
-
-async function home(page) {
-  const tabs = page.locator('.home-tabs');
-  const brand = page.locator('.shell-bar__brand');
-  // A sole design opens itself at sign-in, which may still be on its way.
-  await brand.or(tabs).first().waitFor({ timeout: 20000 });
-  await page.waitForTimeout(1500);
-  for (let go = 0; go < 4 && !(await tabs.isVisible()); go += 1) {
-    await brand.click();
-    await tabs.waitFor({ timeout: 5000 }).catch(() => {});
-  }
-  await tabs.waitFor({ timeout: 5000 });
-}
-
-async function addStock(page, { state, sort, model, count }) {
-  await page.getByTestId('stock-add-open').click();
-  const add = page.getByTestId('stock-add');
-  await add.getByLabel('It is').selectOption(state);
-  await add.locator('label.stock__field', { hasText: /^Sort/ }).locator('select').selectOption(sort);
-  await add.getByLabel('Model or part no.').fill(model);
-  await add.getByLabel('How many').fill(String(count));
-  await add.getByRole('button', { name: 'Add to stock' }).click();
-  await add.waitFor({ state: 'detached', timeout: 15000 });
-}
-
 async function keep(page, model, atLeast) {
   const levels = page.getByRole('region', { name: 'Keep at least' });
   await levels.getByLabel('Model').fill(model);
@@ -156,7 +120,7 @@ async function runProof(browser) {
   const ann = await open('ann.alder');
   const A = ann.page;
   await A.getByRole('button', { name: 'New design' }).first().click();
-  await onHand(A);
+  await openOnHand(A);
   await addStock(A, { state: 'spare', sort: 'optic', model: 'SFP-10G-SR', count: 2 });
   await addStock(A, { state: 'on_order', sort: 'optic', model: 'SFP-10G-SR', count: 1 });
   await addStock(A, { state: 'on_order', sort: 'device', model: 'EX2300-24P', count: 2 });
@@ -170,7 +134,7 @@ async function runProof(browser) {
   // ---- Rob may only receive: the models short, and no button ------------------------------------
   const rob = await open('rob.reece');
   const R = rob.page;
-  await onHand(R);
+  await openOnHand(R);
   await R.getByTestId('stock-short').waitFor({ timeout: 15000 });
   await R.waitForTimeout(1500);
   check('someone without Edit is told what is short and offered no order',
@@ -180,7 +144,7 @@ async function runProof(browser) {
   // ---- Bea may edit: Start an order ---------------------------------------------------------------
   const bea = await open('bea.birch');
   const B = bea.page;
-  await onHand(B);
+  await openOnHand(B);
   const start = B.getByTestId('stock-short').getByRole('button', { name: 'Start an order' });
   await start.waitFor({ timeout: 15000 });
   await shots(B, 'order-stock');
@@ -206,7 +170,7 @@ async function runProof(browser) {
   await shot(B, 'order-saved-light');
 
   // ---- the team's page ------------------------------------------------------------------------------
-  await home(A);
+  await goHome(A);
   await A.getByRole('tab', { name: 'Steward' }).click();
   await A.locator('.org-rail__item', { hasText: 'Teams' }).click();
   await A.getByRole('button', { name: 'Stores', exact: true }).click();
@@ -219,7 +183,7 @@ async function runProof(browser) {
 
   const lena = await open('lena.lowe');
   const L = lena.page;
-  await home(L);
+  await goHome(L);
   await L.getByRole('tab', { name: 'Teams' }).click();
   await L.getByRole('button', { name: 'Stores', exact: true }).click();
   await L.getByTestId('team-history').waitFor({ timeout: 15000 });
