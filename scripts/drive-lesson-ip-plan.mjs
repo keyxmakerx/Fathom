@@ -1,9 +1,8 @@
-// Drives the guided lessons (ADR-0066 item 1.3, round 10 lessons B) on the real compiled client: Home lists the three
-// lessons with Start; Start makes a copy of the small-office sample and opens it with the lesson beside the canvas;
-// the firewall policy-order lesson is walked to the end (a wrong pick gets the hint, the right one passes, Trace it
-// opens the trace with block-cameras matching first), Home then shows it done and the next lesson can continue
-// where it was left. Screenshots land in FATHOM_SHOTS. Usage: bash scripts/build-wasm.sh (once), then
-// node scripts/drive-lessons.mjs. Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT.
+// Walks the "IP plan and subnetting" lesson (corpus/lessons/ip-plan-and-subnetting.json) on the real client: Home
+// lists it, Start opens a copy of the small-office sample, a wrong pick gets the hint, the trace stays off fw-1, and
+// both change steps pass when done by hand on Inventory's Prefixes page. Screenshots land in FATHOM_SHOTS;
+// FATHOM_THEME=dark takes them dark. Usage: bash scripts/build-wasm.sh (once), then
+// node scripts/drive-lesson-ip-plan.mjs. Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT.
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

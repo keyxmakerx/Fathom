@@ -76,7 +76,7 @@ const ALL = lessons();
 
 describe('the lessons', () => {
   it('are the first lessons, each on a sample that exists', () => {
-    expect(ALL.map((l) => l.id)).toEqual(['vlans', 'single-points-of-failure', 'firewall-policy-order', 'cards-and-optics', 'doing-a-plan-with-termix', 'ip-plan-and-subnetting']);
+    expect(ALL.map((l) => l.id)).toEqual(['vlans', 'single-points-of-failure', 'firewall-policy-order', 'cards-and-optics', 'doing-a-plan-with-termix', 'ha-pairs', 'ip-plan-and-subnetting']);
     for (const l of ALL) expect(() => sample(l.sample)).not.toThrow();
   });
 

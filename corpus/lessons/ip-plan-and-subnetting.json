@@ -27,6 +27,12 @@
       "cite": "IETF, RFC 1918, Address Allocation for Private Internets, section 3 (February 1996)",
       "url": "https://www.rfc-editor.org/rfc/rfc1918",
       "read_on": "2026-12-26"
+    },
+    {
+      "claim": "On a point-to-point link with a 31-bit prefix, both addresses are host addresses: there is no network or broadcast address.",
+      "cite": "IETF, RFC 3021, Using 31-Bit Prefixes on IPv4 Point-to-Point Links, section 2.1 (December 2000)",
+      "url": "https://www.rfc-editor.org/rfc/rfc3021",
+      "read_on": "2026-12-26"
     }
   ],
   "steps": [
@@ -38,7 +44,7 @@
     {
       "kind": "read",
       "title": "First, last and in between",
-      "body": "In a subnet like this one, two addresses are never a host's. The first, with every host bit 0, names the network (192.168.10.0). The last, with every host bit 1, is the subnet's broadcast (192.168.10.255). That leaves 192.168.10.1 to 192.168.10.254, 254 hosts. fw-1's outside link is 203.0.113.0/30: four addresses, two of them hosts, .1 for the provider and .2 for fw-1."
+      "body": "In a subnet like this one, two addresses are never a host's, except on a /31 point-to-point link (RFC 3021). The first, with every host bit 0, names the network (192.168.10.0). The last, with every host bit 1, is the subnet's broadcast (192.168.10.255). That leaves 192.168.10.1 to 192.168.10.254, 254 hosts. fw-1's outside link is 203.0.113.0/30: four addresses, two of them hosts, .1 for the provider and .2 for fw-1."
     },
     {
       "kind": "click",
