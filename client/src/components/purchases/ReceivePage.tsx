@@ -460,6 +460,7 @@ export function SlipForm({ organisation, purchase, memory, onBack, onRecorded, o
                 <label className="org-field">
                   <span className="org-field__label">Why record it anyway</span>
                   <input className="org-input" type="text" value={reason} maxLength={200} placeholder="The supplier used the number twice" onChange={(e) => setReason(e.target.value)} />
+                  <MoneyNote show={looksLikeMoney(reason)} />
                 </label>
                 <button type="button" className="btn" disabled={busy || reason.trim() === ''} onClick={() => send({ reason: reason.trim() })}>
                   Record anyway

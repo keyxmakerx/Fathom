@@ -44,6 +44,7 @@
   width: 100%;
 }
 .receive__tick {
+  align-items: center;
   margin-top: var(--s1);
   font-size: var(--t-small);
 }

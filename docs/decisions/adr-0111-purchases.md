@@ -180,12 +180,16 @@ Nothing here is built. It becomes accepted when its security review is closed (t
 
 ### 5. Text
 
-1. Every typed or pasted text goes through the redaction gate in the browser, and the server refuses
-   what still reads as a credential, as orders do. Nothing refused is echoed or logged.
+1. Pasted text goes through the redaction gate in the browser before it is sent. Typed text does not: the
+   server refuses it when it reads as a credential, as orders do, but by then it has travelled to the
+   server. Nothing refused is stored, echoed or logged.
 2. PO numbers, part numbers and serials must not trip the gate. The build tests it with made-up values
    at the lengths and shapes suppliers use, and tests that a real-length password
-   beside the words people write with it does. **A bare password in a number field does not trip it**, nor
-   does a bare licence key, and the gate is not changed here to pretend otherwise.
+   beside the words people write with it does. **A bare password in a short field does not trip it**, nor
+   does a bare licence key, and the gate is not changed here to pretend otherwise. The short fields are
+   the PO number, supplier order, reference, line number, part number, slip number, carrier and serial.
+   One word of letters and digits with nothing beside it is what an ordinary order number or serial looks
+   like too, so refusing it would refuse those. Anyone with a Purchases grant can read these fields.
 3. A licence key on a PO is not a serial. The paste reader has no field for one, and the line's note
    goes through the gate like any other text. A PDF may still hold one, which is what "Not checked"
    says.

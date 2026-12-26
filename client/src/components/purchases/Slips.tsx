@@ -262,6 +262,7 @@ function SlipCorrection({ purchase: p, slip, acts, edit, draftKey, onDone }: { p
               <label className="org-field">
                 <span className="org-field__label">Why record it anyway</span>
                 <input className="org-input" type="text" value={reason} maxLength={200} placeholder="The supplier used the number twice" onChange={(e) => setReason(e.target.value)} />
+                <MoneyNote show={looksLikeMoney(reason)} />
               </label>
               <div className="org-actions">
                 <button type="button" className="btn" disabled={busy || reason.trim() === ''} onClick={() => void save(reason.trim())}>

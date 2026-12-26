@@ -3991,6 +3991,58 @@ fn keys_of(json: &Json) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn came_from_does_not_name_someone_who_has_left() {
+    let site = Site::with_stewards(2).await;
+    let stock = site.stock(1).await;
+    let a = site.design().await;
+    let node = site.placed(a, &stock.units[0]).await;
+    let reader = site.org.stewards[1].account;
+    let from = || async {
+        run!(&site.pool, &site.ring, site.org.id, reader, |tx, auth| {
+            purchase_units::came_from(&tx, &auth, a, &node)
+        })
+        .unwrap()
+        .body
+        .expect("the home")
+    };
+    assert_eq!(from().await.received_by_name, "steward0");
+    let if_version = site.version_of(&stock.purchase).await;
+    let removed = superuser(
+        "DELETE FROM memberships WHERE organisation_id = $1 AND account_id = $2",
+        &[&site.org.id.to_string(), &site.steward().to_string()],
+    )
+    .await;
+    assert_eq!(removed, 1);
+    assert_eq!(from().await.received_by_name, "");
+
+    // Nor does the refusal of a slip already recorded.
+    let number = run!(&site.pool, &site.ring, site.org.id, reader, |tx, auth| {
+        purchase_slips::read(&tx, &auth, None, &stock.purchase, &stock.slip)
+    })
+    .unwrap()
+    .body
+    .summary
+    .number;
+    let again = Receive {
+        receive_id: new_ulid().to_string(),
+        if_version,
+        number,
+        units: vec![NewUnit {
+            line: stock.line.clone(),
+            new_line: None,
+            serial: String::new(),
+        }],
+        ..Receive::default()
+    };
+    match run!(&site.pool, &site.ring, site.org.id, reader, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &stock.purchase, &again)
+    }) {
+        Err(PurchaseError::SlipRecorded(found)) => assert_eq!(found.by_name, ""),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_names() {
     let site = Site::new().await;
     let stock = site.stock(2).await;

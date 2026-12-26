@@ -71,6 +71,7 @@
 //!   [{unit, entry}]}`. `POST .../purchase-offers/{entry}/discard`: `{}`.
 //! - `GET .../designs/{d}/came-from/{node}`: `{"level", "cameFrom": null or {purchase, slip,
 //!   unit, supplier, poNumber, slipNumber, receivedBy, receivedByName, receivedAt}}`.
+//!   `receivedByName`, like a recorded slip's `byName`, is empty for someone who has left.
 //! - `GET /organisations/{o}/purchase-grants`, `POST .../propose` with `{"subject", "sort",
 //!   "level": [..], "ends", "covers": [..], "key"}`, and `POST .../sign` with the proposal's
 //!   fields and `"signature"`. A root Steward's.

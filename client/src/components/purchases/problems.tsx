@@ -38,7 +38,7 @@ export function problemOf(error: unknown): Problem {
 }
 
 export const recordedWords = (r: Recorded): string =>
-  `${r.number === '' ? 'A slip with no number' : `Slip ${r.number}`} from ${r.supplier} is already recorded, by ${r.byName || 'someone'} on ${dayWords(isoDay(r.at))}.`;
+  `${r.number === '' ? 'A slip with no number' : `Slip ${r.number}`} from ${r.supplier} is already recorded, by ${r.byName || 'a former member'} on ${dayWords(isoDay(r.at))}.`;
 
 export function Words({ text }: { text: string | null }) {
   return text === null ? null : (

@@ -1010,13 +1010,7 @@ async fn candidate(
         )
         .await?
         .get(0);
-    let by_name: String = tx
-        .query_opt(
-            "SELECT display_name FROM accounts WHERE id = $1",
-            &[&row.created_by],
-        )
-        .await?
-        .map_or_else(String::new, |r| r.get(0));
+    let by_name = purchases::member_name(tx, &tenant, &row.created_by).await?;
     Ok(Candidate {
         slip: row.id,
         purchase: row.purchase,

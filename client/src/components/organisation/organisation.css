@@ -167,6 +167,12 @@
   flex-wrap: wrap;
 }
 
+/* Short answers side by side: each control in line with its word. */
+.org-actions > .org-radio {
+  align-items: center;
+  margin-right: var(--s3);
+}
+
 .org-code {
   display: block;
   font-family: var(--mono);

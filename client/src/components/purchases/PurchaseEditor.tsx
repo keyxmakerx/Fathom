@@ -372,6 +372,7 @@ export function PurchaseEditor({ organisation, purchase, memory, onSaved, onCanc
               <label className="org-field">
                 <span className="org-field__label">Why record it anyway</span>
                 <input className="org-input" type="text" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="The supplier used the number twice" />
+                <MoneyNote show={looksLikeMoney(reason)} />
               </label>
               <button type="button" className="btn" disabled={busy || reason.trim() === ''} onClick={() => void save(reason.trim())}>
                 Record anyway

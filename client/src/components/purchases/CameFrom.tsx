@@ -66,7 +66,7 @@ export function CameFrom({ node }: { node: string }) {
     ['Supplier', c.supplier || 'Not said'],
     ['Purchase', purchaseName(c.poNumber)],
     ['Slip', c.slipNumber || 'No number'],
-    ['Received', `${dayWords(isoDay(c.receivedAt))} by ${c.receivedByName || 'someone'}`],
+    ['Received', `${dayWords(isoDay(c.receivedAt))} by ${c.receivedByName || 'a former member'}`],
   ];
   return (
     <section className="came-from" data-testid="came-from" aria-label="Came from">

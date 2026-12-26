@@ -1550,6 +1550,23 @@ pub async fn list(
     Ok(answer(&access, body))
 }
 
+/// The name of someone in the organisation now, or empty for anyone who has left it.
+pub(crate) async fn member_name(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    account: &str,
+) -> Result<String, PurchaseError> {
+    Ok(tx
+        .query_opt(
+            "SELECT a.display_name FROM accounts a \
+               JOIN memberships m ON m.account_id = a.id AND m.organisation_id = $1 \
+              WHERE a.id = $2",
+            &[&tenant, &account],
+        )
+        .await?
+        .map_or_else(String::new, |r| r.get(0)))
+}
+
 /// The supplier's name as the purchase has it: the supplier's, or the one typed.
 pub(crate) async fn supplier_called(
     tx: &Transaction<'_>,

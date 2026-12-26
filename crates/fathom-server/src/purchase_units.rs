@@ -260,6 +260,7 @@ pub struct CameFrom {
     pub po_number: String,
     pub slip_number: String,
     pub received_by: String,
+    /// Empty when they have left the organisation.
     pub received_by_name: String,
     pub received_at: i64,
 }
@@ -1195,13 +1196,7 @@ pub async fn came_from(
         .words(tx, &tenant, &mut purchases::Opener::new(auth))
         .await?;
     let label = purchase_slips::label(tx, auth, &purchase, &slip).await?;
-    let received_by_name = tx
-        .query_opt(
-            "SELECT display_name FROM accounts WHERE id = $1",
-            &[&label.by],
-        )
-        .await?
-        .map_or_else(String::new, |r| r.get(0));
+    let received_by_name = purchases::member_name(tx, &tenant, &label.by).await?;
     Ok(answer(
         &access,
         Some(CameFrom {
