@@ -788,9 +788,9 @@ fields:
   OverlayService.name: 937
   OverlayService.domain: 938
   OverlayService.mode: 939
-  OverlayService.sso: 940
-  OverlayService.password: 941
-  OverlayService.pin: 942
+  OverlayService.sso_on: 940
+  OverlayService.password_on: 941
+  OverlayService.pin_on: 942
   RoutedBy.metric: 943
   RoutedBy.masquerade: 944
   ServiceTarget.port: 945

@@ -158,9 +158,9 @@ export function readNetBird(doc: Document, overlayId: string): NetBirdView {
     name: str(n, 'OverlayService.name'),
     domain: str(n, 'OverlayService.domain'),
     mode: (SERVICE_MODES as readonly string[]).includes(str(n, 'OverlayService.mode')) ? (str(n, 'OverlayService.mode') as ServiceMode) : 'http',
-    sso: fieldValue(n.fields, 'OverlayService.sso') === true,
-    password: fieldValue(n.fields, 'OverlayService.password') === true,
-    pin: fieldValue(n.fields, 'OverlayService.pin') === true,
+    sso: fieldValue(n.fields, 'OverlayService.sso_on') === true,
+    password: fieldValue(n.fields, 'OverlayService.password_on') === true,
+    pin: fieldValue(n.fields, 'OverlayService.pin_on') === true,
     targets: edgesOut(doc, n.id, 'ServiceTarget')
       .filter((e) => liveTo(doc, e.to))
       .map((e) => {
@@ -398,9 +398,9 @@ function writeService(b: Build, id: string, p: Partial<ServiceInput>): void {
   if (p.name !== undefined) putField(b, id, 'OverlayService.name', text(cleanName(p.name, 'service')));
   if (p.domain !== undefined) putField(b, id, 'OverlayService.domain', text(cleanDomain(p.domain)));
   if (p.mode !== undefined) putField(b, id, 'OverlayService.mode', token(p.mode));
-  if (p.sso !== undefined) putField(b, id, 'OverlayService.sso', p.sso ? boolField(true) : undefined);
-  if (p.password !== undefined) putField(b, id, 'OverlayService.password', p.password ? boolField(true) : undefined);
-  if (p.pin !== undefined) putField(b, id, 'OverlayService.pin', p.pin ? boolField(true) : undefined);
+  if (p.sso !== undefined) putField(b, id, 'OverlayService.sso_on', p.sso ? boolField(true) : undefined);
+  if (p.password !== undefined) putField(b, id, 'OverlayService.password_on', p.password ? boolField(true) : undefined);
+  if (p.pin !== undefined) putField(b, id, 'OverlayService.pin_on', p.pin ? boolField(true) : undefined);
 }
 
 export function addService(doc: Document, overlayId: string, input: ServiceInput, opts?: Actor): { doc: Document; id: string } {

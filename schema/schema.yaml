@@ -2731,9 +2731,9 @@ kinds:
       - { name: name, type: Text, card: "1", emit: "—", doc: "The service's name." }
       - { name: domain, type: Text, card: "1", emit: "—", doc: "The name it answers to." }
       - { name: mode, type: "enum { http, tcp, udp, tls }", card: "1", emit: "—", doc: "http ends TLS at the proxy; tcp, udp and tls pass through." }
-      - { name: sso, type: bool, card: "0..1", emit: "—", doc: "Single sign-on is on." }
-      - { name: password, type: bool, card: "0..1", emit: "—", doc: "A shared password is on. The password itself is never kept." }
-      - { name: pin, type: bool, card: "0..1", emit: "—", doc: "A PIN is on. The PIN itself is never kept." }
+      - { name: sso_on, type: bool, card: "0..1", emit: "—", doc: "Single sign-on is on." }
+      - { name: password_on, type: bool, card: "0..1", emit: "—", doc: "A shared password is on. The password itself is never kept." }
+      - { name: pin_on, type: bool, card: "0..1", emit: "—", doc: "A PIN is on. The PIN itself is never kept." }
     identity: []
 
 edges:

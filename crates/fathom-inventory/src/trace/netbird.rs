@@ -289,13 +289,13 @@ fn services(g: &Graph, vpn: NodeId, target: NodeId) -> Vec<String> {
                 M::Unknown(_) => "mode not recognised",
             };
             let mut kinds = Vec::new();
-            if overlay_service::sso(n).ok() == Some(&true) {
+            if overlay_service::sso_on(n).ok() == Some(&true) {
                 kinds.push("SSO");
             }
-            if overlay_service::password(n).ok() == Some(&true) {
+            if overlay_service::password_on(n).ok() == Some(&true) {
                 kinds.push("a password");
             }
-            if overlay_service::pin(n).ok() == Some(&true) {
+            if overlay_service::pin_on(n).ok() == Some(&true) {
                 kinds.push("a PIN");
             }
             let guard = if kinds.is_empty() {

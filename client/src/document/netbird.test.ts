@@ -108,6 +108,6 @@ describe('NetBird records', () => {
     const v = readNetBird(setService(s.doc, s.id, { pin: false }, at()), vpn).services[0];
     expect([v.sso, v.password, v.pin]).toEqual([false, true, false]);
     const fields = s.doc.nodes.find((n) => n.id === s.id)!.fields;
-    expect(Object.keys(fields).sort()).toEqual(['OverlayService.domain', 'OverlayService.mode', 'OverlayService.name', 'OverlayService.password', 'OverlayService.pin']);
+    expect(Object.keys(fields).sort()).toEqual(['OverlayService.domain', 'OverlayService.mode', 'OverlayService.name', 'OverlayService.password_on', 'OverlayService.pin_on']);
   });
 });

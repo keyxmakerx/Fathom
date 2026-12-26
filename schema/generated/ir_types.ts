@@ -911,7 +911,7 @@ export const KIND_FIELDS: Readonly<Record<NodeKind, readonly string[]>> = {
   OverlayGroup: ["name"],
   OverlayPolicy: ["name", "protocol", "ports", "bidirectional"],
   OverlayResource: ["name", "address"],
-  OverlayService: ["name", "domain", "mode", "sso", "password", "pin"],
+  OverlayService: ["name", "domain", "mode", "sso_on", "password_on", "pin_on"],
 };
 
 /** The field-key registry — append-only, keys never reused (62 §17.1). */
@@ -1573,9 +1573,9 @@ export const FIELD_KEYS: Readonly<Record<string, number>> = {
   "OverlayService.name": 937,
   "OverlayService.domain": 938,
   "OverlayService.mode": 939,
-  "OverlayService.sso": 940,
-  "OverlayService.password": 941,
-  "OverlayService.pin": 942,
+  "OverlayService.sso_on": 940,
+  "OverlayService.password_on": 941,
+  "OverlayService.pin_on": 942,
   "RoutedBy.metric": 943,
   "RoutedBy.masquerade": 944,
   "ServiceTarget.port": 945,

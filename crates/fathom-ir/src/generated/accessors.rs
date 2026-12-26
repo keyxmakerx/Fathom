@@ -3364,19 +3364,19 @@ mod body {
         pub fn mode<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&crate::generated::ir_types::OverlayServiceMode, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(939))
         }
-        /// `OverlayService.sso` — `bool`, card `0..1`, emit `—`.
+        /// `OverlayService.sso_on` — `bool`, card `0..1`, emit `—`.
         /// Single sign-on is on.
-        pub fn sso<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+        pub fn sso_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(940))
         }
-        /// `OverlayService.password` — `bool`, card `0..1`, emit `—`.
+        /// `OverlayService.password_on` — `bool`, card `0..1`, emit `—`.
         /// A shared password is on. The password itself is never kept.
-        pub fn password<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+        pub fn password_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(941))
         }
-        /// `OverlayService.pin` — `bool`, card `0..1`, emit `—`.
+        /// `OverlayService.pin_on` — `bool`, card `0..1`, emit `—`.
         /// A PIN is on. The PIN itself is never kept.
-        pub fn pin<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+        pub fn pin_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(942))
         }
     }

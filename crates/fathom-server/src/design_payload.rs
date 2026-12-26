@@ -127,3 +127,173 @@ pub(crate) fn schema_version_as_u32(declared: &str) -> Option<u32> {
         .strip_prefix("0.")
         .and_then(|minor| minor.parse().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fathom_graph::{
+        Actor, BatchId, Confidence, Graph, Origin, ProvenanceId, ProvenanceRecord, Timestamp,
+        UserId,
+    };
+    use fathom_id::Ulid;
+    use fathom_ir::generated::ir_types::{
+        EdgeKind, NodeKind, OverlayNetworkProvider, OverlayPolicyProtocol, OverlayServiceMode,
+        FIELD_KEYS, SCHEMA_VERSION,
+    };
+    use fathom_ir::scalar::Text;
+
+    const AT: u64 = 1_700_000_000_000;
+
+    fn ulid(n: u128) -> Ulid {
+        Ulid::from_parts(AT, n).expect("48-bit timestamp")
+    }
+
+    fn prov(n: u128) -> ProvenanceRecord {
+        ProvenanceRecord {
+            id: ProvenanceId(ulid(1_000_000 + n)),
+            origin: Origin::Hand,
+            asserted_at: Timestamp(AT),
+            asserted_by: Actor::User(UserId(ulid(4))),
+            confidence: Confidence::Asserted,
+            supersedes: None,
+        }
+    }
+
+    fn key(name: &str) -> fathom_ir::bag::FieldKey {
+        let (_, k) = FIELD_KEYS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("declared");
+        fathom_ir::bag::FieldKey(*k)
+    }
+
+    /// A design with a NetBird network of every new kind, sign-in flags on, passes the same check a
+    /// save does, unchanged (ADR-0113): the on-or-off fields look like nothing to the credential check.
+    #[test]
+    fn a_saved_design_with_a_netbird_service_passes_unchanged() {
+        let mut g = Graph::new();
+        g.begin_batch(BatchId(ulid(2)), "netbird").unwrap();
+        let mut n = 10u128;
+        let mut node = |g: &mut Graph, kind| {
+            n += 1;
+            g.insert_node(kind, ulid(n), prov(n)).unwrap()
+        };
+        let net = node(&mut g, NodeKind::OverlayNetwork);
+        g.set_field(
+            net.into(),
+            key("OverlayNetwork.name"),
+            Text("office".into()),
+            prov(100),
+        )
+        .unwrap();
+        g.set_field(
+            net.into(),
+            key("OverlayNetwork.provider"),
+            OverlayNetworkProvider::Netbird,
+            prov(101),
+        )
+        .unwrap();
+        let group = node(&mut g, NodeKind::OverlayGroup);
+        g.set_field(
+            group.into(),
+            key("OverlayGroup.name"),
+            Text("staff".into()),
+            prov(102),
+        )
+        .unwrap();
+        let pol = node(&mut g, NodeKind::OverlayPolicy);
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.name"),
+            Text("staff-ssh".into()),
+            prov(103),
+        )
+        .unwrap();
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.protocol"),
+            OverlayPolicyProtocol::Tcp,
+            prov(104),
+        )
+        .unwrap();
+        g.set_field(
+            pol.into(),
+            key("OverlayPolicy.ports"),
+            Text("22\n8000-8100".into()),
+            prov(105),
+        )
+        .unwrap();
+        let res = node(&mut g, NodeKind::OverlayResource);
+        g.set_field(
+            res.into(),
+            key("OverlayResource.name"),
+            Text("lan".into()),
+            prov(106),
+        )
+        .unwrap();
+        g.set_field(
+            res.into(),
+            key("OverlayResource.address"),
+            Text("10.20.0.0/24".into()),
+            prov(107),
+        )
+        .unwrap();
+        let svc = node(&mut g, NodeKind::OverlayService);
+        g.set_field(
+            svc.into(),
+            key("OverlayService.name"),
+            Text("wiki".into()),
+            prov(108),
+        )
+        .unwrap();
+        g.set_field(
+            svc.into(),
+            key("OverlayService.domain"),
+            Text("wiki.example.com".into()),
+            prov(109),
+        )
+        .unwrap();
+        g.set_field(
+            svc.into(),
+            key("OverlayService.mode"),
+            OverlayServiceMode::Http,
+            prov(110),
+        )
+        .unwrap();
+        for (i, f) in [
+            "OverlayService.sso_on",
+            "OverlayService.password_on",
+            "OverlayService.pin_on",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.set_field(svc.into(), key(f), true, prov(111 + i as u128))
+                .unwrap();
+        }
+        for (i, (k, a, b)) in [
+            (EdgeKind::HasOverlayGroup, net, group),
+            (EdgeKind::HasOverlayPolicy, net, pol),
+            (EdgeKind::HasOverlayResource, net, res),
+            (EdgeKind::HasOverlayService, net, svc),
+            (EdgeKind::PolicyFrom, pol, group),
+            (EdgeKind::PolicyTo, pol, group),
+            (EdgeKind::ServiceTarget, svc, res),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let i = i as u128;
+            g.insert_edge(k, ulid(200 + i), a, b, prov(200 + i))
+                .unwrap();
+        }
+        g.end_batch().unwrap();
+        let payload = fathom_workspace::write_plain(&g).expect("writes");
+        let minor: u32 = SCHEMA_VERSION.strip_prefix("0.").unwrap().parse().unwrap();
+        let mut body = minor.to_le_bytes().to_vec();
+        body.extend_from_slice(&payload);
+        let (v, p, _, _) = validate_payload(&body).unwrap_or_else(|_| panic!("refused"));
+        assert_eq!(v, minor);
+        assert_eq!(p, &payload[..]);
+    }
+}

@@ -14621,9 +14621,9 @@ mod body {
         Name,
         Domain,
         Mode,
-        Sso,
-        Password,
-        Pin,
+        SsoOn,
+        PasswordOn,
+        PinOn,
     }
 
     impl OverlayServiceField {
@@ -14633,9 +14633,9 @@ mod body {
             OverlayServiceField::Name,
             OverlayServiceField::Domain,
             OverlayServiceField::Mode,
-            OverlayServiceField::Sso,
-            OverlayServiceField::Password,
-            OverlayServiceField::Pin,
+            OverlayServiceField::SsoOn,
+            OverlayServiceField::PasswordOn,
+            OverlayServiceField::PinOn,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -14645,9 +14645,9 @@ mod body {
                 OverlayServiceField::Name => "name",
                 OverlayServiceField::Domain => "domain",
                 OverlayServiceField::Mode => "mode",
-                OverlayServiceField::Sso => "sso",
-                OverlayServiceField::Password => "password",
-                OverlayServiceField::Pin => "pin",
+                OverlayServiceField::SsoOn => "sso_on",
+                OverlayServiceField::PasswordOn => "password_on",
+                OverlayServiceField::PinOn => "pin_on",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -14656,9 +14656,9 @@ mod body {
                 OverlayServiceField::Name => crate::bag::FieldKey(937),
                 OverlayServiceField::Domain => crate::bag::FieldKey(938),
                 OverlayServiceField::Mode => crate::bag::FieldKey(939),
-                OverlayServiceField::Sso => crate::bag::FieldKey(940),
-                OverlayServiceField::Password => crate::bag::FieldKey(941),
-                OverlayServiceField::Pin => crate::bag::FieldKey(942),
+                OverlayServiceField::SsoOn => crate::bag::FieldKey(940),
+                OverlayServiceField::PasswordOn => crate::bag::FieldKey(941),
+                OverlayServiceField::PinOn => crate::bag::FieldKey(942),
             }
         }
     }
@@ -16004,9 +16004,9 @@ mod body {
         ("OverlayService.name", 937),
         ("OverlayService.domain", 938),
         ("OverlayService.mode", 939),
-        ("OverlayService.sso", 940),
-        ("OverlayService.password", 941),
-        ("OverlayService.pin", 942),
+        ("OverlayService.sso_on", 940),
+        ("OverlayService.password_on", 941),
+        ("OverlayService.pin_on", 942),
         ("RoutedBy.metric", 943),
         ("RoutedBy.masquerade", 944),
         ("ServiceTarget.port", 945),
