@@ -91,6 +91,7 @@ pub fn router(state: AiApiState) -> Router {
             get(own_ideas_handler).post(recommend_handler),
         )
         .route("/ai/v1/designs/{design}/changes", post(change_handler));
+    router = router.merge(api_router());
     if state.connector.is_some() {
         router = router
             .route(
@@ -118,6 +119,151 @@ pub fn router(state: AiApiState) -> Router {
     router.with_state(state)
 }
 
+/// The API door (ADR-0116): `/api/v1/*`, the same handlers as the AI door and the same `ai_reading`, behind
+/// keys whose audience includes `api`. Every response says which version it is.
+fn api_router() -> Router<AiApiState> {
+    Router::new()
+        .route("/api/v1/server", get(api_server_handler))
+        .route("/api/v1/openapi.json", get(openapi_handler))
+        .route("/api/v1/whoami", get(whoami_handler))
+        .route("/api/v1/designs", get(designs_handler))
+        .route("/api/v1/designs/{design}", get(reading_handler))
+        .route(
+            "/api/v1/designs/{design}/recommendations",
+            get(own_ideas_handler).post(recommend_handler),
+        )
+        .route("/api/v1/designs/{design}/changes", post(change_handler))
+        .route("/api/v1/ip-plan", get(ip_plan_handler))
+        .route(
+            "/api/v1/ip-plan/ideas",
+            get(own_plan_ideas_handler).post(suggest_plan_handler),
+        )
+        .route(
+            "/api/v1/ip-plan/ideas/batch",
+            post(suggest_plan_many_handler),
+        )
+        .route("/api/v1/ip-plan/{kind}", get(ip_plan_kind_handler))
+        .route("/api/v1/work", get(api_work_list_handler))
+        .route("/api/v1/work/{work}", get(api_work_handler))
+        .layer(axum::middleware::map_response(api_headers))
+}
+
+/// The version of the API a response is from. Fixed per route family: a breaking change is `/api/v2`.
+pub const API_VERSION: &str = "1";
+
+async fn api_headers(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        "x-fathom-api-version",
+        axum::http::HeaderValue::from_static(API_VERSION),
+    );
+    response
+}
+
+/// The OpenAPI description of v1 (`crates/fathom-server/api-openapi-v1.json`), the source of truth for the contract. It
+/// describes no data, so it needs no key.
+pub const OPENAPI_V1: &str = include_str!("../api-openapi-v1.json");
+
+async fn openapi_handler() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (axum::http::header::CONTENT_TYPE, "application/json"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        OPENAPI_V1,
+    )
+        .into_response()
+}
+
+async fn api_server_handler(State(state): State<AiApiState>) -> Result<Response, AiError> {
+    let client = state.pool.get().await?;
+    let deployment: String = client
+        .query_opt("SELECT id FROM deployments", &[])
+        .await?
+        .ok_or(AiError::Unverifiable("no deployment row"))?
+        .get(0);
+    let mut m = std::collections::BTreeMap::new();
+    m.insert("deployment".to_string(), Json::Str(deployment));
+    m.insert("api".to_string(), Json::Str("fathom-api/1".to_string()));
+    Ok(json(Json::Obj(m)))
+}
+
+/// `GET /api/v1/work`: what is assigned to the person this key acts for (the MCP tool `my_work`, same rules).
+async fn api_work_list_handler(
+    State(state): State<AiApiState>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let answer = ai::ai_my_work_in(
+        &tx,
+        &auth,
+        Some(&state.live.heads),
+        &session,
+        None,
+        None,
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json(answer))
+}
+
+/// `GET /api/v1/work/{work}[?design=ID]`: one plan or issue, only if it is assigned to that
+/// person now (the MCP tool `read_work`, same rules). Not there and not assigned read the same.
+async fn api_work_handler(
+    State(state): State<AiApiState>,
+    Path(work): Path<String>,
+    signed: AiSigned,
+) -> Result<Response, AiError> {
+    let work = work.trim().to_string();
+    if work.is_empty() {
+        return Err(AiError::Malformed("work is an id from /api/v1/work"));
+    }
+    // The only query parameter is `design=ID`; anything else is refused.
+    let design: Option<DesignId> = match signed.query.as_deref() {
+        None | Some("") => None,
+        Some(q) => match q.strip_prefix("design=") {
+            Some(d) if !d.contains('&') && !d.contains('=') => {
+                Some(d.trim().parse().map_err(|_| AiError::NotFound)?)
+            }
+            _ => return Err(AiError::Malformed("the only query is design=ID")),
+        },
+    };
+    let mut client = state.pool.get().await?;
+    let tx = client.transaction().await?;
+    let session = ai::open(&tx, &state.ring, &signed.verified).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &session.ctx,
+        tenant_key: &session.tenant_key,
+        watch: &state.watch,
+    };
+    let found = ai::ai_my_work_in(
+        &tx,
+        &auth,
+        Some(&state.live.heads),
+        &session,
+        design,
+        Some(&work),
+        false,
+    )
+    .await?;
+    let answer = match found {
+        Json::Arr(mut items) if items.len() == 1 => items.remove(0),
+        _ => return Err(AiError::NotFound),
+    };
+    tx.commit().await?;
+    Ok(json(answer))
+}
+
 impl IntoResponse for AiError {
     fn into_response(self) -> Response {
         self.response()
@@ -128,6 +274,8 @@ impl IntoResponse for AiError {
 pub struct AiSigned {
     verified: VerifiedAi,
     body: Bytes,
+    /// The raw query string the signature covered, if any.
+    query: Option<String>,
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, AiError> {
@@ -148,6 +296,7 @@ impl FromRequest<AiApiState> for AiSigned {
             .path_and_query()
             .map(|p| p.as_str().to_string())
             .unwrap_or_else(|| parts.uri.path().to_string());
+        let query = parts.uri.query().map(str::to_string);
         let headers = parts.headers;
         let address = state.client_address.of(&headers, &parts.extensions);
 
@@ -181,7 +330,11 @@ impl FromRequest<AiApiState> for AiSigned {
             &address,
         )
         .await?;
-        Ok(Self { verified, body })
+        Ok(Self {
+            verified,
+            body,
+            query,
+        })
     }
 }
 

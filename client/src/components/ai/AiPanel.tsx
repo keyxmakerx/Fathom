@@ -8,6 +8,7 @@
 
 import { PageHeader } from '../ui/PageHeader';
 import { useCallback, useEffect, useState } from "react";
+import { ApiRules } from "./ApiRules";
 import { InAppTiers } from "./InAppTiers";
 
 import {
@@ -73,7 +74,10 @@ const APP_NOTE: Record<App, string> = {
 };
 
 export function keyAppName(key: AiKeyView): string {
-  return key.app === "helper" ? "Fathom AI helper" : APP_NAME[key.app];
+  const name = key.app === "helper" ? "Fathom AI helper" : APP_NAME[key.app];
+  // Which doors it was made for (ADR-0116); an AI-only key reads as before.
+  const doors = key.audience.includes("api") ? (key.audience.includes("ai") ? " · AI and API" : " · API only") : "";
+  return name + doors;
 }
 
 export function stateWords(key: AiKeyView): string {
@@ -559,6 +563,8 @@ function PolicyForm({
             : "One per line. A kind (Device) lets an AI add, remove and change it; a kind and a field (Device.hostname) lets it change that field only."}
         </p>
       </section>
+
+      <ApiRules apiAllowed={draft.apiAllowed} apiPerDay={draft.apiPerDay} onChange={(change) => setDraft({ ...draft, ...change })} />
 
       <section className="ai-rule">
         <h3 className="ai-rule__head">Limits</h3>

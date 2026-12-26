@@ -499,6 +499,8 @@ export interface ServerAiKey {
   app: string;
   kind: 'helper' | 'connector';
   sees: string[];
+  /** The doors it was made for: `ai`, `api` (ADR-0116). */
+  audience: string[];
   /** Its folders; none means every folder. */
   scopes: string[];
   /** Its own levels, before the server's and the organisation's. */
@@ -516,6 +518,8 @@ export interface ServerAi {
   reason: string | null;
   /** The ceiling on what an AI may do in any organisation, by kind of work (card r47-ai-controls). */
   work: WorkLevels;
+  /** The API door for the whole server (ADR-0116); off until the operator turns it on. */
+  apiAllowed: boolean;
   version: number;
   keys: ServerAiKey[];
 }
@@ -533,6 +537,7 @@ export function parseServerAi(bytes: Uint8Array): ServerAi {
     allowed: server.allowed !== false,
     reason: typeof server.reason === 'string' ? server.reason : null,
     work: server.work == null ? SITE_DEFAULT_WORK : parseWork(server.work),
+    apiAllowed: server.apiAllowed === true,
     version: typeof server.version === 'number' ? server.version : 0,
     keys: (Array.isArray(o.keys) ? o.keys : []).map((raw) => {
       const k = (raw ?? {}) as Record<string, unknown>;
@@ -551,6 +556,7 @@ export function parseServerAi(bytes: Uint8Array): ServerAi {
         state: s(k.state),
         stoppedReason: typeof k.stoppedReason === 'string' ? k.stoppedReason : null,
         lastUsedAt: typeof k.lastUsedAt === 'number' ? k.lastUsedAt : null,
+        audience: strings(k.audience).length > 0 ? strings(k.audience) : ['ai'],
         verifies: k.verifies !== false,
       };
     }),
@@ -572,9 +578,11 @@ export async function fetchServerAi(): Promise<ServerAi> {
 }
 
 /** Turn AI on or off for the server and, given `work`, set the ceiling by kind of work. */
-export async function setServerAi(allowed: boolean, reason: string, ifVersion: number, work?: WorkLevels): Promise<void> {
+export async function setServerAi(allowed: boolean, reason: string, ifVersion: number, work?: WorkLevels, apiAllowed?: boolean): Promise<void> {
   const fields = [lp(utf8(allowed ? 'yes' : 'no')), lp(utf8(reason)), lp(utf8(String(ifVersion)))];
-  if (work) fields.push(lp(utf8(WORKS.map((w) => `${w}:${work[w]}`).join(','))));
+  // The levels field may be empty (unchanged) so the API switch can follow it.
+  if (work || apiAllowed !== undefined) fields.push(lp(utf8(work ? WORKS.map((w) => `${w}:${work[w]}`).join(',') : '')));
+  if (apiAllowed !== undefined) fields.push(lp(utf8(apiAllowed ? 'yes' : 'no')));
   await signedFetch('POST', '/admin/ai/switch', concatBytes(...fields));
 }
 

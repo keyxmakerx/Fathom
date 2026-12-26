@@ -28,7 +28,7 @@ import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const KEY_DIR = join(homedir(), '.fathom-ai');
 const KEY_FILE = join(KEY_DIR, 'key.json');
 const ENV_PREFIX = 'fai1.';
@@ -436,13 +436,13 @@ async function main(args) {
   }
   if (cmd === 'get' || cmd === 'post') {
     const [path, from] = rest;
-    // Only a plain path under /ai/v1/: no dot segments, escapes or backslashes that a server or
+    // Only a plain path under /ai/v1/ or /api/v1/: no dot segments, escapes or backslashes that a server or
     // proxy could read as somewhere else, and it must be the path a URL parser keeps.
-    const plain = typeof path === 'string' && /^\/ai\/v1\/[A-Za-z0-9_~\-/.]*$/.test(path)
+    const plain = typeof path === 'string' && /^\/(ai|api)\/v1\/[A-Za-z0-9_~\-/.]*$/.test(path)
       && !path.split('/').some((seg) => seg === '.' || seg === '..')
       && new URL(path, 'http://fathom.invalid').pathname === path;
     if (!plain) {
-      throw new Error(`give a path under /ai/v1/, for example: node fathom-ai.mjs ${cmd} /ai/v1/designs`);
+      throw new Error(`give a path under /ai/v1/ or /api/v1/, for example: node fathom-ai.mjs ${cmd} /ai/v1/designs`);
     }
     let body;
     if (cmd === 'post') {

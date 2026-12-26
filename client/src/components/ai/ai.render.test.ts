@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { helperAppConfig, helperPairCommand, parseOnly, parsePolicy, plainWords, SITE_DEFAULT_WORK, type AiIdea, type WorkLevels, type AiKeyView, type AiOverview } from '../../api/ai';
+import { helperAppConfig, helperPairCommand, parseKey, parseOnly, parsePolicy, plainWords, SITE_DEFAULT_WORK, type AiIdea, type WorkLevels, type AiKeyView, type AiOverview } from '../../api/ai';
 import { accessOf, workInEffect } from './Access';
 import { WorkTable, workInWords } from './WorkTable';
 import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
@@ -195,6 +195,7 @@ describe('AI ideas for the IP plan', () => {
 describe('the words the AI screens use', () => {
   const key = (over: Partial<AiKeyView>): AiKeyView => ({
     id: 'K',
+    audience: ['ai'],
     kind: 'connector',
     app: 'claude',
     owner: 'A',
@@ -260,6 +261,8 @@ describe('Connect an AI app', () => {
       only: [],
       perMinute: 10,
       perDay: 300,
+      apiAllowed: false,
+      apiPerDay: 20000,
       maxRemovals: 20,
       changedBy: null,
       changedAt: null,
@@ -347,6 +350,8 @@ describe('the line at the top of the AI page', () => {
     only: [],
     perMinute: 10,
     perDay: 300,
+    apiAllowed: false,
+    apiPerDay: 20000,
     maxRemovals: 20,
     changedBy: null,
     changedAt: null,
@@ -568,5 +573,17 @@ describe('AI changes and releases for the IP plan', () => {
       ['Status', 'active', ''],
     ]);
     expect(planIdeaDiff(planIdea())).toEqual([]);
+  });
+});
+
+describe('the API door (ADR-0116)', () => {
+  it('is off, and a key is for AI only, unless the server says otherwise', () => {
+    const p = parsePolicy({});
+    expect(p.apiAllowed).toBe(false);
+    expect(p.apiPerDay).toBe(20000);
+    expect(parsePolicy({ apiAllowed: true, apiPerDay: 50 })).toMatchObject({ apiAllowed: true, apiPerDay: 50 });
+    const k = parseKey({ id: 'K', version: 1 });
+    expect(k.audience).toEqual(['ai']);
+    expect(parseKey({ id: 'K', version: 1, audience: ['api', 'web'] }).audience).toEqual(['api']);
   });
 });

@@ -9732,3 +9732,572 @@ async fn ask_text_shown(
     ]);
     text(&browser(addr, who, "POST", &path, &body).await.1)
 }
+
+// ---------------------------------------------------------------------------
+// The public API (ADR-0116): the same keys, a second door
+// ---------------------------------------------------------------------------
+
+/// Turn the server's API door on or off, as the operator would (the site chain).
+async fn site_api(pool: &Pool, ring: &KeyRing, on: bool) {
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    tx.execute(
+        "SELECT set_config('app.operator_custody', 'yes', true)",
+        &[],
+    )
+    .await
+    .expect("custody");
+    let deployment: String = tx
+        .query_one("SELECT id FROM deployments", &[])
+        .await
+        .expect("deployment")
+        .get(0);
+    let (allowed, version) = match tx
+        .query_opt(
+            "SELECT allowed, row_version FROM ai_site_switch WHERE id = 'site'",
+            &[],
+        )
+        .await
+        .expect("read the switch")
+    {
+        Some(row) => (row.get::<_, bool>(0), row.get::<_, i32>(1)),
+        None => (true, 0),
+    };
+    ai::operator_set_switch(
+        &tx,
+        ring,
+        &deployment,
+        "test-operator",
+        allowed,
+        None,
+        None,
+        Some(on),
+        version,
+    )
+    .await
+    .expect("set the API switch");
+    tx.commit().await.expect("commit");
+}
+
+/// The Steward's rules with the API door set, and the day's ceiling for each key.
+#[allow(clippy::too_many_arguments)]
+async fn api_policy(
+    addr: SocketAddr,
+    steward: &LiveSession,
+    o: OrganisationId,
+    version: i64,
+    api_allowed: bool,
+    per_day: i64,
+    owner: &str,
+) -> (String, Vec<u8>) {
+    policy_doors(addr, steward, o, version, true, api_allowed, per_day, owner).await
+}
+
+/// [`api_policy`] with AI set too, so one door can be off while the other is on.
+#[allow(clippy::too_many_arguments)]
+async fn policy_doors(
+    addr: SocketAddr,
+    steward: &LiveSession,
+    o: OrganisationId,
+    version: i64,
+    ai_allowed: bool,
+    api_allowed: bool,
+    per_day: i64,
+    owner: &str,
+) -> (String, Vec<u8>) {
+    browser(
+        addr,
+        steward,
+        "POST",
+        &format!("/organisations/{o}/ai/policy"),
+        &canon(vec![
+            ("allowed", Json::Bool(ai_allowed)),
+            ("makers", strs(&[owner])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("apiAllowed", Json::Bool(api_allowed)),
+            ("apiPerDay", Json::Int(per_day)),
+            ("ifVersion", Json::Int(version)),
+        ]),
+    )
+    .await
+}
+
+/// A key made for the doors named.
+async fn make_key_for(
+    addr: SocketAddr,
+    owner: &LiveSession,
+    organisation: OrganisationId,
+    audience: &[&str],
+) -> Result<AiApp, (String, Vec<u8>)> {
+    let key = SoftwareKey::random().unwrap();
+    let (status, body) = browser(
+        addr,
+        owner,
+        "POST",
+        &format!("/organisations/{organisation}/ai/keys"),
+        &canon(vec![
+            ("publicKey", s(&hex(key.public_key()))),
+            ("label", s("A script")),
+            ("aiAccount", s("Dana@Example.org")),
+            ("scopes", strs(&[])),
+            ("sees", strs(&["layout"])),
+            ("mayRecommend", Json::Bool(true)),
+            ("mayChange", Json::Bool(true)),
+            ("days", Json::Int(30)),
+            ("audience", strs(audience)),
+        ]),
+    )
+    .await;
+    if status != "200" {
+        return Err((status, body));
+    }
+    let m = obj(&body);
+    let Some(Json::Obj(k)) = m.get("key") else {
+        panic!("no key in {m:?}")
+    };
+    let Some(Json::Str(id)) = k.get("id") else {
+        panic!("no id")
+    };
+    let Some(Json::Str(deployment)) = m.get("deployment") else {
+        panic!("no deployment")
+    };
+    Ok(AiApp {
+        key,
+        id: id.clone(),
+        deployment: deployment.clone(),
+    })
+}
+
+/// A request's status and whether it carried the API version header.
+async fn api_call(addr: SocketAddr, app: &AiApp, path: &str) -> (String, bool) {
+    let headers = ai_headers(app, "GET", path, b"", now_unix());
+    let (status, head, _) = raw_with_head(addr, "GET", path, &headers, b"").await;
+    (
+        status,
+        head.to_ascii_lowercase()
+            .contains("x-fathom-api-version: 1"),
+    )
+}
+
+#[tokio::test]
+async fn a_key_opens_only_the_doors_it_was_made_for_and_the_switches_are_separate() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 41).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+
+    // The API is off for the organisation until a Steward turns it on, however AI is set.
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, false, 20_000, &me).await;
+    assert_eq!(status, "200");
+    let refused = make_key_for(addr, &steward, estate.organisation, &["api"]).await;
+    assert!(refused.is_err(), "an API key was made while the API is off");
+    let ai_only = make_key_for(addr, &steward, estate.organisation, &["ai"])
+        .await
+        .expect("an AI key is still made");
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 1, true, 20_000, &me).await;
+    assert_eq!(status, "200");
+    let api_only = make_key_for(addr, &steward, estate.organisation, &["api"])
+        .await
+        .expect("an API key");
+    let both = make_key_for(addr, &steward, estate.organisation, &["ai", "api"])
+        .await
+        .expect("a key for both");
+    let none = make_key_for(addr, &steward, estate.organisation, &[]).await;
+    assert!(none.is_err(), "a key with no door was made");
+    let junk = make_key_for(addr, &steward, estate.organisation, &["ai", "web"]).await;
+    assert!(junk.is_err(), "an unknown door was accepted");
+
+    // Each key opens its own door and no other.
+    let (st, versioned) = api_call(addr, &api_only, "/api/v1/whoami").await;
+    assert_eq!(st, "200");
+    assert!(versioned, "every /api/v1 answer says its version");
+    let (st, _) = api_call(addr, &ai_only, "/api/v1/whoami").await;
+    assert_ne!(st, "200", "an AI-only key opened the API");
+    let (st, _) = api_call(addr, &api_only, "/ai/v1/whoami").await;
+    assert_ne!(st, "200", "an API-only key opened the AI door");
+    assert_eq!(api_call(addr, &ai_only, "/ai/v1/whoami").await.0, "200");
+    assert_eq!(api_call(addr, &both, "/api/v1/whoami").await.0, "200");
+    assert_eq!(api_call(addr, &both, "/ai/v1/whoami").await.0, "200");
+
+    // The same reading, through the same allowlist.
+    let path = format!("/api/v1/designs/{}", place.design_a);
+    assert_eq!(api_call(addr, &api_only, "/api/v1/designs").await.0, "200");
+    let (st, body) = ai_call(addr, &api_only, "GET", &path, b"").await;
+    assert_eq!(st, "200", "{}", text(&body));
+    let (_, via_ai) = ai_call(
+        addr,
+        &both,
+        "GET",
+        &format!("/ai/v1/designs/{}", place.design_a),
+        b"",
+    )
+    .await;
+    assert_eq!(
+        text(&body),
+        text(&via_ai),
+        "the two doors read the same bytes"
+    );
+
+    // Unauthenticated: what this server speaks, and its description.
+    let (st, head, body) = raw_with_head(addr, "GET", "/api/v1/server", &[], b"").await;
+    assert_eq!(st, "200");
+    assert!(head
+        .to_ascii_lowercase()
+        .contains("x-fathom-api-version: 1"));
+    assert!(text(&body).contains("fathom-api/1"), "{}", text(&body));
+    let (st, _, body) = raw_with_head(addr, "GET", "/api/v1/openapi.json", &[], b"").await;
+    assert_eq!(st, "200");
+    assert!(text(&body).contains("\"openapi\""));
+
+    // The organisation's API switch is separate from AI: turning it off stops API keys at the
+    // next request and leaves the AI door as it was.
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 2, false, 20_000, &me).await;
+    assert_eq!(status, "200");
+    assert_ne!(api_call(addr, &api_only, "/api/v1/whoami").await.0, "200");
+    assert_ne!(api_call(addr, &both, "/api/v1/whoami").await.0, "200");
+    assert_eq!(api_call(addr, &both, "/ai/v1/whoami").await.0, "200");
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 3, true, 20_000, &me).await;
+    assert_eq!(status, "200");
+    assert_eq!(api_call(addr, &api_only, "/api/v1/whoami").await.0, "200");
+
+    // The server's API switch stops every API key; AI keys go on.
+    site_api(&pool, &ring, false).await;
+    assert_ne!(api_call(addr, &api_only, "/api/v1/whoami").await.0, "200");
+    assert_ne!(api_call(addr, &both, "/api/v1/whoami").await.0, "200");
+    assert_eq!(api_call(addr, &both, "/ai/v1/whoami").await.0, "200");
+    site_api(&pool, &ring, true).await;
+    assert_eq!(api_call(addr, &api_only, "/api/v1/whoami").await.0, "200");
+}
+
+/// Verification always recomputes from what is stored now: a SQL edit that gives an AI-only
+/// key the API door breaks its seal, and the key is refused at both doors.
+#[tokio::test]
+async fn a_sql_edit_that_adds_the_api_door_to_a_key_breaks_its_seal() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, true, 20_000, &me).await;
+    assert_eq!(status, "200");
+    let key = make_key_for(addr, &steward, estate.organisation, &["ai"])
+        .await
+        .expect("make");
+    assert_eq!(api_call(addr, &key, "/ai/v1/whoami").await.0, "200");
+    assert_ne!(api_call(addr, &key, "/api/v1/whoami").await.0, "200");
+
+    // The edit changes nothing but the audience: no version bump, the key's own triggers off for the
+    // statement, so only the seal can notice.
+    let su = support::superuser_client_on_test_database().await;
+    su.batch_execute("ALTER TABLE ai_keys DISABLE TRIGGER USER")
+        .await
+        .expect("triggers off");
+    let changed = su
+        .execute(
+            "UPDATE ai_keys SET audience = ARRAY['ai','api'] WHERE id = $1",
+            &[&key.id],
+        )
+        .await;
+    su.batch_execute("ALTER TABLE ai_keys ENABLE TRIGGER USER")
+        .await
+        .expect("triggers on");
+    assert_eq!(changed.expect("a superuser can write the column"), 1);
+    let (st, _) = api_call(addr, &key, "/api/v1/whoami").await;
+    assert_ne!(st, "200", "a key edited in SQL opened the API");
+    let (st, _) = api_call(addr, &key, "/ai/v1/whoami").await;
+    assert_ne!(st, "200", "a key whose seal fails opened any door");
+}
+
+#[tokio::test]
+async fn an_api_key_has_a_daily_ceiling_the_steward_can_only_lower() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, true, 20_001, &me).await;
+    assert_ne!(status, "200", "a ceiling above the server's was accepted");
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, true, 0, &me).await;
+    assert_ne!(status, "200", "a ceiling of none was accepted");
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, true, 3, &me).await;
+    assert_eq!(status, "200");
+    let key = make_key_for(addr, &steward, estate.organisation, &["api"])
+        .await
+        .expect("make");
+    for n in 0..3 {
+        assert_eq!(
+            api_call(addr, &key, "/api/v1/whoami").await.0,
+            "200",
+            "request {n}"
+        );
+    }
+    let headers = ai_headers(&key, "GET", "/api/v1/whoami", b"", now_unix());
+    let (status, head, _) = raw_with_head(addr, "GET", "/api/v1/whoami", &headers, b"").await;
+    assert_eq!(status, "429", "the fourth request of the day is held");
+    assert!(head.to_ascii_lowercase().contains("retry-after"), "{head}");
+    // The AI door has no daily ceiling of its own.
+    let both = make_key_for(addr, &steward, estate.organisation, &["ai", "api"])
+        .await
+        .expect("make");
+    for _ in 0..5 {
+        assert_eq!(api_call(addr, &both, "/ai/v1/whoami").await.0, "200");
+    }
+}
+
+/// Every path and method the description promises is routed, and every path is described.
+#[tokio::test]
+async fn the_openapi_description_matches_the_routes() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let doc = fathom_canon::outside::parse(fathom_server::ai_api::OPENAPI_V1.as_bytes())
+        .expect("the description is JSON");
+    let Json::Obj(top) = doc else {
+        panic!("object")
+    };
+    assert_eq!(top.get("openapi"), Some(&s("3.1.0")));
+    let Some(Json::Obj(paths)) = top.get("paths") else {
+        panic!("paths")
+    };
+    let mut seen = Vec::new();
+    for (path, item) in paths {
+        let Json::Obj(methods) = item else { panic!() };
+        for method in methods.keys() {
+            let concrete = path
+                .replace("{design}", "x")
+                .replace("{kind}", "x")
+                .replace("{work}", "x");
+            let verb = method.to_ascii_uppercase();
+            let (status, _) = raw(addr, &verb, &concrete, &[], b"").await;
+            assert!(
+                status != "404" && status != "405",
+                "{verb} {path} is described and not routed: {status}"
+            );
+            seen.push((verb, path.clone()));
+        }
+    }
+    // The other way: a method the description does not list is not routed.
+    for (verb, path) in &seen {
+        assert!(path.starts_with("/api/v1/"), "{path}");
+        assert!(
+            verb == "GET" || verb == "POST",
+            "no other verb, such as {verb}"
+        );
+    }
+    let (status, _) = raw(addr, "DELETE", "/api/v1/designs/x", &[], b"").await;
+    assert_eq!(status, "405", "the API never deletes");
+    let (status, _) = raw(addr, "PUT", "/api/v1/designs/x", &[], b"").await;
+    assert_eq!(status, "405", "the API never replaces");
+}
+
+/// The API door is the AI door's allowlist: a folder kept from AI, a level the key was not
+/// given, and another person's work stay hidden at `/api/v1` too.
+#[tokio::test]
+async fn the_api_shows_no_more_than_the_ai_door_does() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 51).await;
+    saved(addr, &steward, estate.organisation, place.design_b, 52).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+    let (status, _) = api_policy(addr, &steward, estate.organisation, 0, true, 20_000, &me).await;
+    assert_eq!(status, "200");
+    let key = make_key_for(addr, &steward, estate.organisation, &["api"])
+        .await
+        .expect("make");
+
+    // A key that sees layout only is refused the IP plan and its tables.
+    for path in ["/api/v1/ip-plan", "/api/v1/ip-plan/vlans"] {
+        let (st, _) = api_call(addr, &key, path).await;
+        assert_ne!(st, "200", "{path} opened without the addresses level");
+    }
+    // Nothing assigned to anyone else shows as work.
+    let (st, body) = ai_call(addr, &key, "GET", "/api/v1/work", b"").await;
+    assert_eq!(st, "200", "{}", text(&body));
+    assert_eq!(
+        text(&body).trim(),
+        "[]",
+        "work assigned to no one shows as nothing"
+    );
+    // Order jobs are not in v1, whoever they are assigned to.
+    let (st, body) = ai_call(addr, &key, "GET", "/api/v1/work/order:x:check", b"").await;
+    assert_eq!(st, "404", "{}", text(&body));
+    // A folder kept from AI is out of the list and the reading.
+    let before = text(&ai_call(addr, &key, "GET", "/api/v1/designs", b"").await.1);
+    assert!(before.contains(&place.design_a.to_string()), "{before}");
+    let building_a = place.building_a.to_string();
+    let (status, body) = browser(
+        addr,
+        &steward,
+        "POST",
+        &format!("/organisations/{}/ai/policy", estate.organisation),
+        &canon(vec![
+            ("allowed", Json::Bool(true)),
+            ("makers", strs(&[&me])),
+            ("ceiling", strs(&["layout", "addresses"])),
+            ("maxDays", Json::Int(90)),
+            ("secondPersonScopes", strs(&[])),
+            ("noAiScopes", strs(&[&building_a])),
+            ("apps", strs(&["claude"])),
+            ("mayChange", Json::Bool(true)),
+            ("apiAllowed", Json::Bool(true)),
+            ("ifVersion", Json::Int(1)),
+        ]),
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let after = text(&ai_call(addr, &key, "GET", "/api/v1/designs", b"").await.1);
+    assert!(!after.contains(&place.design_a.to_string()), "{after}");
+    let (st, _) = api_call(addr, &key, &format!("/api/v1/designs/{}", place.design_a)).await;
+    assert_ne!(st, "200", "a folder kept from AI was read through the API");
+}
+
+/// A key that opens both doors is held by either switch: with AI off and the API on, an idea it sent
+/// through the AI door is not accepted, and it is again once both are on.
+#[tokio::test]
+async fn an_idea_from_a_key_for_both_doors_needs_every_door_open_to_be_accepted() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 61).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+    let (st, _) = api_policy(addr, &steward, estate.organisation, 0, true, 20_000, &me).await;
+    assert_eq!(st, "200");
+    let both = make_key_for(addr, &steward, estate.organisation, &["ai", "api"])
+        .await
+        .expect("make");
+    let path = format!("/ai/v1/designs/{}/changes", place.design_a);
+    let hostname = DeviceField::Hostname.name();
+    let (version, device, _) = read_for_change(addr, &both, place.design_a, "Device").await;
+    let body = a_change(
+        version,
+        "Name the core switch",
+        vec![(&device, hostname, s("core-sw2"))],
+    );
+    let (st, body) = ai_call(addr, &both, "POST", &path, &body).await;
+    assert_eq!(st, "200", "{}", text(&body));
+    let id = idea_id(&body);
+
+    // AI off for the organisation, the API still on: the key's idea is not accepted.
+    let (st, _) = policy_doors(
+        addr,
+        &steward,
+        estate.organisation,
+        1,
+        false,
+        true,
+        20_000,
+        &me,
+    )
+    .await;
+    assert_eq!(st, "200");
+    let (st, body) = accept_idea(addr, &steward, estate.organisation, place.design_a, &id).await;
+    assert_ne!(st, "200", "accepted with the AI door off: {}", text(&body));
+    // The same with the API off and AI on.
+    let (st, _) = policy_doors(
+        addr,
+        &steward,
+        estate.organisation,
+        2,
+        true,
+        false,
+        20_000,
+        &me,
+    )
+    .await;
+    assert_eq!(st, "200");
+    let (st, body) = accept_idea(addr, &steward, estate.organisation, place.design_a, &id).await;
+    assert_ne!(st, "200", "accepted with the API door off: {}", text(&body));
+    // Both on: accepted.
+    let (st, _) = policy_doors(
+        addr,
+        &steward,
+        estate.organisation,
+        3,
+        true,
+        true,
+        20_000,
+        &me,
+    )
+    .await;
+    assert_eq!(st, "200");
+    let (st, body) = accept_idea(addr, &steward, estate.organisation, place.design_a, &id).await;
+    assert_eq!(st, "200", "{}", text(&body));
+}
+
+/// The day's ceiling is for the person, across all their keys: more keys give no more calls, a failed call is
+/// counted like any other, and the answer says when the day ends.
+#[tokio::test]
+async fn a_persons_api_calls_are_capped_across_their_keys_and_failed_calls_count() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let addr = serve(app(&pool, Arc::clone(&ring)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    let me = estate.steward.account.to_string();
+    site_api(&pool, &ring, true).await;
+    let (st, _) = api_policy(addr, &steward, estate.organisation, 0, true, 4, &me).await;
+    assert_eq!(st, "200");
+    let first = make_key_for(addr, &steward, estate.organisation, &["api"])
+        .await
+        .expect("make");
+    let second = make_key_for(addr, &steward, estate.organisation, &["api"])
+        .await
+        .expect("make");
+    assert_eq!(api_call(addr, &first, "/api/v1/whoami").await.0, "200");
+    // A call that fails is counted.
+    let missing = format!(
+        "/api/v1/designs/{}",
+        DesignId(fathom_server::ids::new_ulid())
+    );
+    assert_ne!(api_call(addr, &first, &missing).await.0, "200");
+    assert_eq!(api_call(addr, &second, "/api/v1/whoami").await.0, "200");
+    assert_ne!(api_call(addr, &second, &missing).await.0, "200");
+    // Four calls over two keys: the person is at the ceiling, though neither key is.
+    let headers = ai_headers(&second, "GET", "/api/v1/whoami", b"", now_unix());
+    let (status, head, _) = raw_with_head(addr, "GET", "/api/v1/whoami", &headers, b"").await;
+    assert_eq!(status, "429", "a new key gave the person more calls");
+    let retry: i64 = head
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("retry-after:")
+                .map(|v| v.trim().parse().unwrap())
+        })
+        .expect("Retry-After");
+    assert!((1..=86_400).contains(&retry), "{retry}");
+    // The AI door is not counted.
+    let both = make_key_for(addr, &steward, estate.organisation, &["ai"])
+        .await
+        .expect("make");
+    assert_eq!(api_call(addr, &both, "/ai/v1/whoami").await.0, "200");
+}

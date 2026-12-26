@@ -763,6 +763,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0334_in_app_ai_asks.sql",
         sql: include_str!("../migrations/0334_in_app_ai_asks.sql"),
     },
+    // The API door on the signed keys (ADR-0116).
+    Migration {
+        version: 340,
+        name: "0340_api_door.sql",
+        sql: include_str!("../migrations/0340_api_door.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

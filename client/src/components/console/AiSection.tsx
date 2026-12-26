@@ -106,6 +106,22 @@ export function AiSection({ organisations, actingOperatorId }: { organisations: 
               {ai.allowed ? 'Turn AI off' : 'Allow AI again'}
             </button>
           </div>
+          <div className="console-ai__switch" data-testid="admin-ai-api-switch">
+            <strong>The API is {ai.apiAllowed ? 'allowed' : 'off'} on this server.</strong>{' '}
+            {ai.apiAllowed
+              ? 'Turning it off stops every script key in every organisation at its next request. AI connections go on.'
+              : 'Scripts cannot use /api/v1 until it is on here and a Steward turns it on for their organisation.'}
+            <div className="console-ai__row">
+              <button
+                type="button"
+                className={ai.apiAllowed ? 'btn btn-danger' : 'btn btn-main'}
+                disabled={busy}
+                onClick={() => void act(() => setServerAi(ai.allowed, ai.reason ?? '', ai.version, undefined, !ai.apiAllowed))}
+              >
+                {ai.apiAllowed ? 'Turn the API off' : 'Allow the API'}
+              </button>
+            </div>
+          </div>
           {actingOperatorId && <InAppAiForm actingOperatorId={actingOperatorId} />}
           <div className="console-ai__ceiling">
             <strong>The most an AI may do in any organisation</strong>
@@ -155,7 +171,10 @@ export function AiSection({ organisations, actingOperatorId }: { organisations: 
               <tbody>
                 {ai.keys.map((k) => (
                   <tr key={k.id}>
-                    <td>{APP[k.app] ?? k.app}</td>
+                    <td>
+                      {APP[k.app] ?? k.app}
+                      {k.audience.includes('api') ? (k.audience.includes('ai') ? ' · AI and API' : ' · API only') : ''}
+                    </td>
                     <td>{k.state === 'on' ? <KeyAccess k={k} ceiling={ai.work} /> : '—'}</td>
                     <td>
                       {k.ownerName}

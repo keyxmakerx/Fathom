@@ -212,6 +212,8 @@ async fn set_policy_handler(
             "perMinute",
             "perDay",
             "maxRemovals",
+            "apiAllowed",
+            "apiPerDay",
             "ifVersion",
         ],
     )?;
@@ -235,6 +237,8 @@ async fn set_policy_handler(
         per_minute: take_i32(&mut m, "perMinute")?,
         per_day: take_i32(&mut m, "perDay")?,
         max_removals: take_i32(&mut m, "maxRemovals")?,
+        api_allowed: take_bool(&mut m, "apiAllowed")?,
+        api_per_day: take_i32(&mut m, "apiPerDay")?,
     };
     let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed("request body"))?;
     let mut client = state
@@ -302,6 +306,7 @@ async fn make_key_handler(
             "mayRecommend",
             "mayChange",
             "days",
+            "audience",
         ],
     )?;
     let input = NewKey {
@@ -319,6 +324,8 @@ async fn make_key_handler(
         days: take_int(&mut m, "days")?
             .and_then(|d| i32::try_from(d).ok())
             .ok_or_else(|| malformed("request body"))?,
+        // Absent: the AI door only, as every key made before the API.
+        audience: take_strs(&mut m, "audience")?.unwrap_or_else(|| vec!["ai".to_string()]),
     };
     let mut client = state
         .sessions

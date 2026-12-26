@@ -8481,6 +8481,7 @@ async fn the_server_switch_stops_fathoms_own_ai_and_the_status_never_shows_the_k
             false,
             Some("Reviewing".into()),
             None,
+            None,
             version,
         )
         .await
@@ -8496,7 +8497,7 @@ async fn the_server_switch_stops_fathoms_own_ai_and_the_status_never_shows_the_k
         "{off}"
     );
     operators_store
-        .set_ai_switch(&acting().await, true, None, None, version + 1)
+        .set_ai_switch(&acting().await, true, None, None, None, version + 1)
         .await
         .expect("on again");
     let back = status(
@@ -8571,7 +8572,7 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
     let (allowed, version) = switch_version(&page);
     if !allowed {
         operators_store
-            .set_ai_switch(&acting().await, true, None, None, version)
+            .set_ai_switch(&acting().await, true, None, None, None, version)
             .await
             .expect("back on");
     }
@@ -8609,6 +8610,7 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
                     may_recommend: false,
                     may_change: false,
                     days: 30,
+                    audience: vec!["ai".into()],
                 },
             )
             .await;
@@ -8758,6 +8760,7 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
             false,
             Some("Reviewing AI access".into()),
             None,
+            None,
             version,
         )
         .await
@@ -8769,7 +8772,7 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
         Err(ai::AiError::SiteOff)
     ));
     operators_store
-        .set_ai_switch(&acting().await, true, None, None, version + 1)
+        .set_ai_switch(&acting().await, true, None, None, None, version + 1)
         .await
         .expect("on again");
     make("A third").await.expect("a key once AI is back on");
@@ -8788,7 +8791,14 @@ async fn an_operator_stops_an_ai_key_or_turns_ai_off_and_widens_nothing() {
         Level::Ideas,
     ]);
     operators_store
-        .set_ai_switch(&acting().await, true, None, Some(ceiling), version + 2)
+        .set_ai_switch(
+            &acting().await,
+            true,
+            None,
+            Some(ceiling),
+            None,
+            version + 2,
+        )
         .await
         .expect("a ceiling");
     let page = operators_store
@@ -10148,6 +10158,7 @@ async fn the_connection_test_calls_once_is_capped_and_is_on_the_chain() {
             &acting().await,
             false,
             Some("Reviewing".into()),
+            None,
             None,
             version,
         )

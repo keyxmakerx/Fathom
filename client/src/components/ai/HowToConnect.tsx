@@ -17,6 +17,7 @@ import {
   plainWords,
   type AiKeyView,
   type AiOverview,
+  type Door,
   type Tier,
 } from '../../api/ai';
 import type { Scope } from '../../api/scopes';
@@ -68,6 +69,8 @@ export function HowToConnect({
 }) {
   const url = overview.connector;
   const [way, setWay] = useState<Way>(url ? 'sign-in' : 'key');
+  // Arriving from "A script of your own (API)" starts the key form on the API tick; the other tabs start on AI.
+  const [fromScript, setFromScript] = useState(false);
   const blocked = whyCannotConnect(overview, organisationName);
   return (
     <div className="ai-how" data-testid="ai-how">
@@ -95,7 +98,10 @@ export function HowToConnect({
           role="radio"
           aria-checked={way === 'key'}
           className={way === 'key' ? 'ai-seg__item ai-seg__item--on' : 'ai-seg__item'}
-          onClick={() => setWay('key')}
+          onClick={() => {
+            setFromScript(false);
+            setWay('key');
+          }}
         >
           It uses a key (any app on your computer)
         </button>
@@ -122,7 +128,7 @@ export function HowToConnect({
       {way === 'sign-in' ? (
         <SignIn url={url} />
       ) : way === 'script' ? (
-        <Script origin={origin} onUseKey={() => setWay('key')} />
+        <Script origin={origin} onUseKey={() => { setFromScript(true); setWay('key'); }} />
       ) : (
         <HelperKey
           organisationId={organisationId}
@@ -130,6 +136,7 @@ export function HowToConnect({
           folders={folders}
           origin={origin}
           blocked={blocked !== null}
+          forScript={fromScript}
           onMade={onMade}
         />
       )}
@@ -212,6 +219,7 @@ function HelperKey({
   folders,
   origin,
   blocked,
+  forScript,
   onMade,
 }: {
   organisationId: string;
@@ -219,6 +227,8 @@ function HelperKey({
   folders: Scope[];
   origin: string;
   blocked: boolean;
+  /** Came from the script tab: start on the API tick, not the AI one. */
+  forScript: boolean;
   onMade: (key: AiKeyView) => void;
 }) {
   const policy = overview.policy;
@@ -229,6 +239,8 @@ function HelperKey({
   const [sees, setSees] = useState<Tier[]>(['layout']);
   const [mayRecommend, setMayRecommend] = useState(true);
   const [mayChange, setMayChange] = useState(false);
+  const [forAi, setForAi] = useState(!(forScript && policy.apiAllowed));
+  const [forApi, setForApi] = useState(forScript && policy.apiAllowed);
   const [days, setDays] = useState(Math.min(90, policy.maxDays));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -242,10 +254,12 @@ function HelperKey({
 
   async function make() {
     if (clean === null || aiAccount === null) return;
+    const audience: Door[] = [...(forAi ? (['ai'] as const) : []), ...(policy.apiAllowed && forApi ? (['api'] as const) : [])];
+    if (audience.length === 0) return;
     setBusy(true);
     setError(null);
     try {
-      const { key } = await makeKey(organisationId, { publicKey: clean, label: label.trim() || 'AI helper', aiAccount, scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange, days });
+      const { key } = await makeKey(organisationId, { publicKey: clean, label: label.trim() || 'AI helper', aiAccount, scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange, days, audience });
       setMade(key);
       setPublicKey('');
       onMade(key);
@@ -323,16 +337,30 @@ function HelperKey({
                   <span>May propose changes</span>
                 </label>
               )}
+              {policy.apiAllowed && (
+                <>
+                  <div className="ai-label">What it is for</div>
+                  <label className="ai-tick">
+                    <input type="checkbox" data-testid="ai-helper-for-ai" checked={forAi} onChange={(e) => setForAi(e.target.checked)} />
+                    <span>An AI app</span>
+                  </label>
+                  <label className="ai-tick">
+                    <input type="checkbox" data-testid="ai-helper-for-api" checked={forApi} onChange={(e) => setForApi(e.target.checked)} />
+                    <span>A script using the API</span>
+                  </label>
+                  <p className="ai-muted">A key works only where it was made for. It cannot be changed afterwards.</p>
+                </>
+              )}
               <div className="ai-label">Stops working after</div>
               <DayChoice days={days} maxDays={policy.maxDays} onChange={setDays} />
-              <PlainWords lines={plainWords({ scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange }, folderName)} />
+              <PlainWords lines={plainWords({ scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange, audience: [...(forAi ? (['ai'] as const) : []), ...(policy.apiAllowed && forApi ? (['api'] as const) : [])] }, folderName)} />
               {error && (
                 <p className="ai-error" role="alert">
                   {error}
                 </p>
               )}
               <div className="ai-actions">
-                <button type="button" className="btn btn-main" disabled={busy || clean === null || aiAccount === null} onClick={() => void make()}>
+                <button type="button" className="btn btn-main" disabled={busy || clean === null || aiAccount === null || (!forAi && !(policy.apiAllowed && forApi))} onClick={() => void make()}>
                   Make key
                 </button>
               </div>
