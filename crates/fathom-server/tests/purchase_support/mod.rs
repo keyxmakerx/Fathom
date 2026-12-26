@@ -485,6 +485,7 @@ pub async fn serve(pool: &Pool, ring: Arc<KeyRing>) -> SocketAddr {
         device_reader: None,
         engines: None,
         log_ship: Default::default(),
+        picture_count_budget: fathom_server::picture_count::Budget::STANDARD,
     };
     let router = fathom_server::api::router(api_state).merge(design_api::router(design_state));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
