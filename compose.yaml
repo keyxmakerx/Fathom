@@ -384,6 +384,14 @@ services:
       FATHOM_AI_PUBLIC_URL: ${FATHOM_AI_PUBLIC_URL:-}
       FATHOM_AI_SIGN_IN_URL: ${FATHOM_AI_SIGN_IN_URL:-}
       FATHOM_AI_CLAUDE_RANGES: ${FATHOM_AI_CLAUDE_RANGES:-}
+      # Fathom's own AI (ADR-0109; docs/OPERATING.md "Fathom's own AI"). Unset means the defaults
+      # there: no listed hosts, no private CA, 100 calls a day for the server, 20 questions a day
+      # for a person and 200 for an organisation.
+      FATHOM_AI_HOSTS: ${FATHOM_AI_HOSTS:-}
+      FATHOM_AI_CA: ${FATHOM_AI_CA:-}
+      FATHOM_AI_DAILY_CALLS: ${FATHOM_AI_DAILY_CALLS:-}
+      FATHOM_AI_PERSON_DAILY_ASKS: ${FATHOM_AI_PERSON_DAILY_ASKS:-}
+      FATHOM_AI_ORG_DAILY_ASKS: ${FATHOM_AI_ORG_DAILY_ASKS:-}
       # The audit trail's destination (docs/OPERATING.md "The audit trail"): a bare
       # host:port taking RFC 5424 syslog over TCP. Unset, entries stay in the
       # database and nothing ships (spool-only, unwitnessed), and design writes

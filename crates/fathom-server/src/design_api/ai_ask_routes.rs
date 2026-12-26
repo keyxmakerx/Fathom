@@ -48,7 +48,11 @@ fn said(ok: bool, reason: &str, answer: &str, sent_to: &str, left: i64) -> Respo
     m.insert("reason".to_string(), Json::Str(reason.to_string()));
     m.insert("answer".to_string(), Json::Str(answer.to_string()));
     m.insert("sentTo".to_string(), Json::Str(sent_to.to_string()));
-    m.insert("left".to_string(), Json::Int(left));
+    // A refusal says neither where a question would go nor how many are left (`left < 0`): someone who may
+    // not use AI learns nothing about the setup.
+    if left >= 0 {
+        m.insert("left".to_string(), Json::Int(left));
+    }
     json_response(Json::Obj(m))
 }
 
@@ -111,13 +115,13 @@ async fn status_handler(
 ) -> Result<Response, RouteError> {
     let design_id = parse_design(&design)?;
     let Some(rt) = state.in_app_ai.as_ref() else {
-        return Ok(said(false, NO_AI, "", "", 0));
+        return Ok(said(false, NO_AI, "", "", -1));
     };
-    let Some((_, person_cap, _)) = rt.reach() else {
-        return Ok(said(false, NO_AI, "", "", 0));
+    let Some((_, person_cap, _, _)) = rt.reach() else {
+        return Ok(said(false, NO_AI, "", "", -1));
     };
     let Some(settings) = rt.settings().await else {
-        return Ok(said(false, NO_AI, "", "", 0));
+        return Ok(said(false, NO_AI, "", "", -1));
     };
     let mut client = state
         .sessions
@@ -130,7 +134,7 @@ async fn status_handler(
         Ok(s) => s,
         Err(e) => {
             return match refusal_words(&e) {
-                Some(w) => Ok(said(false, w, "", "", 0)),
+                Some(w) => Ok(said(false, w, "", "", -1)),
                 None => Err(RouteError::Ai(e)),
             };
         }
@@ -144,7 +148,7 @@ async fn status_handler(
     // The same checks the reading makes, without building it.
     if let Err(e) = ai::readable_place(&tx, &auth, &session, design_id).await {
         return match refusal_words(&e) {
-            Some(w) => Ok(said(false, w, "", "", 0)),
+            Some(w) => Ok(said(false, w, "", "", -1)),
             None => Err(RouteError::Ai(e)),
         };
     }
@@ -173,17 +177,17 @@ async fn ask_handler(
     let mut m = object_body(&signed.body, &["question"])?;
     let question = str_field(&mut m, "question")?.ok_or(SessionError::Malformed("question"))?;
     let Some(rt) = state.in_app_ai.as_ref() else {
-        return Ok(said(false, NO_AI, "", "", 0));
+        return Ok(said(false, NO_AI, "", "", -1));
     };
-    let Some((net, person_cap, org_cap)) = rt.reach() else {
-        return Ok(said(false, NO_AI, "", "", 0));
+    let Some((net, person_cap, org_cap, site_cap)) = rt.reach() else {
+        return Ok(said(false, NO_AI, "", "", -1));
     };
     let question = match ask::check_question(&question) {
         Ok(q) => q,
-        Err(e) => return Ok(said(false, e.words(), "", "", 0)),
+        Err(e) => return Ok(said(false, e.words(), "", "", -1)),
     };
     let Some(settings) = rt.settings().await else {
-        return Ok(said(false, NO_AI, "", "", 0));
+        return Ok(said(false, NO_AI, "", "", -1));
     };
     let to = sent_to(&settings);
 
@@ -200,7 +204,7 @@ async fn ask_handler(
         Ok(s) => s,
         Err(e) => {
             return match refusal_words(&e) {
-                Some(w) => Ok(said(false, w, "", &to, 0)),
+                Some(w) => Ok(said(false, w, "", "", -1)),
                 None => Err(RouteError::Ai(e)),
             };
         }
@@ -216,7 +220,7 @@ async fn ask_handler(
             Ok(r) => r,
             Err(e) => {
                 return match refusal_words(&e) {
-                    Some(w) => Ok(said(false, w, "", &to, 0)),
+                    Some(w) => Ok(said(false, w, "", "", -1)),
                     None => Err(RouteError::Ai(e)),
                 };
             }
@@ -226,8 +230,8 @@ async fn ask_handler(
             false,
             "that design is too large to send in one go; ask about a smaller one",
             "",
-            &to,
-            0,
+            "",
+            -1,
         ));
     }
     let prompt = ask::build_prompt(&reading, &question);
@@ -254,8 +258,8 @@ async fn ask_handler(
             false,
             "your organisation has used today's questions for AI; they start again tomorrow (UTC)",
             "",
-            &to,
-            0,
+            "",
+            -1,
         ));
     }
     let reserved = tx
@@ -274,11 +278,26 @@ async fn ask_handler(
             false,
             "you have used your questions for AI today; they start again tomorrow (UTC)",
             "",
-            &to,
-            0,
+            "",
+            -1,
         ));
     };
     let left = (i64::from(person_cap) - i64::from(row.get::<_, i32>(0))).max(0);
+    // The server-wide day cap (`FATHOM_AI_DAILY_CALLS`) is counted in the same transaction, so a refusal
+    // anywhere above or here leaves no count behind.
+    if crate::operators::reserve_site_call(&tx, site_cap)
+        .await
+        .map_err(SessionError::Db)?
+        .is_none()
+    {
+        return Ok(said(
+            false,
+            "this server has used today's calls to AI; they start again tomorrow (UTC)",
+            "",
+            "",
+            -1,
+        ));
+    }
     chains::append_org(
         &tx,
         auth.ring,

@@ -314,10 +314,18 @@ first thing to look at.
 Off by default; nothing is saved until an admin saves it on Admin › AI. Fathom calls the model for two things:
 the connection test (Admin › AI › Test connection: one fixed line, no design text) and **a person's question about
 a design** (command palette: Ask AI about this design). A question sends the provider the design's *layout reading*
-(names, kinds and links; never addresses, notes, secrets, captured output or files) and the question, and nothing
-else. It needs the organisation's AI setting on with that person among those allowed, the person's own right to read
-the design, and the design not marked never-to-a-model or in a folder kept from AI. The model has no tools and its
-answer is shown as plain text.
+and the question, and nothing else. The layout reading is the plainest level and is more than names and links: hostnames,
+models, platforms, OS and firmware versions, why a device is held back from a firmware, ports and cables, folder names
+and labels, maintenance plan titles, windows, stages and step wording, "It's down" issue titles, and spares with their
+bins and levels. It never holds IP addresses, free-text notes, passwords, captured output, files, serial numbers or
+street addresses, and every text in it passes the redaction gate's strict check first. It needs the organisation's AI
+setting on with that person among those allowed (the same people who may make connector keys), the person's own right
+to read the design, and the design not marked never-to-a-model or in a folder kept from AI. The model has no tools and
+its answer is shown as plain text, with invisible and direction-changing characters removed. A question is refused,
+and not sent, if it looks like it holds a password or a key, or names one closely; the check is the one every AI
+reading already passes and it does not catch everything (a short plain word as a password can pass), so people are told
+not to paste one. Answers can be wrong, and text in a design can steer an answer: anyone who can edit a design can word
+it so.
 
 - **`FATHOM_AI_HOSTS`**: comma-separated host names (no scheme, port or path; port 443 is used) of
   OpenAI-compatible servers, a self-hosted one included, that an admin may pick. Unset offers none. A hosted
@@ -337,10 +345,14 @@ answer is shown as plain text.
 - **`FATHOM_AI_PERSON_DAILY_ASKS`** (default 20) and **`FATHOM_AI_ORG_DAILY_ASKS`** (default 200): the most questions one
   person, and one organisation, may put to Fathom's own AI in a day (UTC). Each question sent is on the organisation chain
   twice (`in_app_ai_asked`: *attempted* before it is sent, then its outcome and the tokens counted), never with the
-  question, the answer or the key.
+  question, the answer or the key. A send that fails (the provider is down, or the person's connection drops after the
+  question was reserved) is **not refunded**: the question stays counted against all three caps, and a dropped
+  connection after the reservation leaves only the *attempted* entry, with no outcome and no tokens.
 - **`FATHOM_AI_DAILY_CALLS`**: the most calls to the provider in a day (UTC), for the whole server; 1 to 100000,
-  unset is 100. A call past it is refused and says so. Every call, made or refused for the cap, is on the site
-  chain with the provider, host, model, who asked and the tokens counted, and never the prompt, the answer or the key.
+  unset is 100. Connection tests **and people's questions** both count against it, and a question is reserved against it
+  in the same transaction as the person's and the organisation's caps, so one refused at any of them counts nowhere. A call
+  past it is refused and says so. Connection tests are on the site chain (provider, host, model, who asked, the tokens
+  counted); questions are on the organisation chain as above; neither holds the prompt, the answer or the key.
 - **Where it connects.** A hosted provider is reached only when every address its name resolves to is public. A
   host you listed in `FATHOM_AI_HOSTS` is refused at connect if any address is loopback, link-local (cloud metadata
   such as 169.254.169.254 and 169.254.170.2), multicast or reserved; a private network address is allowed, because

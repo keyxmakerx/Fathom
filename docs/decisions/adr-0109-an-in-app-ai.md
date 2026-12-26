@@ -30,6 +30,15 @@ is refused before anything is sent. Caps: per person and per organisation a day 
 tools. Calls for review: the people allowed to use Fathom's own AI are the same list as those who may make connector keys;
 the question is checked with the redaction gate's text predicate, which can miss a secret a person disguises.
 
+After the director's check (`reviews/in-app-ai/step4-check.md`): the question is screened with the strict check
+(`looks_like_credential_bare`, the one every AI reading passes), so `enable secret cisco123`, `password 7 …`, "the admin
+password is hunter2", `snmp-server community …` and `pre-shared-key ascii-text …` are refused; it also refuses some
+questions that only *name* a password ("does the firewall have a password set?"), reported and not loosened. A question
+is reserved against `FATHOM_AI_DAILY_CALLS` too, in the same transaction (`operators::reserve_site_call`, which holds
+operator custody for that one statement). Refusals show neither the provider nor a count. A failed send is not refunded
+(stated in OPERATING). Hidden and direction-changing characters are removed from an answer. The sheet lists what the
+layout tier really holds and says answers can be steered by design text (OWASP LLM01, a residual).
+
 ## As built, step 3 (2026-12-25): the first call, a connection test
 
 After the director's check (`reviews/in-app-ai/steps2-3-check.md`): the call is filed as *attempted* in the reservation

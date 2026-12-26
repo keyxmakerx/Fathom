@@ -1017,10 +1017,11 @@ impl OperatorStore {
     }
 
     /// What answering a question needs: how to reach the provider, and the two day caps.
-    pub fn ai_ask_runtime(&self) -> Option<(Arc<dyn crate::vault_outside::Net>, u32, u32)> {
+    pub fn ai_ask_runtime(&self) -> Option<(Arc<dyn crate::vault_outside::Net>, u32, u32, u32)> {
         let net = self.ai_net.get()?;
         let (person, organisation) = self.ai_ask_caps.get().copied().unwrap_or((20, 200));
-        Some((Arc::clone(net), person, organisation))
+        let site = self.ai_daily_calls.get().copied().unwrap_or(100);
+        Some((Arc::clone(net), person, organisation, site))
     }
 
     /// The saved AI setting, checked, or `None` when nothing is saved or what is saved is no longer
@@ -7432,6 +7433,34 @@ pub(crate) async fn enter_operator_custody(tx: &Transaction<'_>) -> Result<(), O
     )
     .await?;
     Ok(())
+}
+
+/// **Count one call against the server-wide day cap from inside a person's own transaction.** A question
+/// is reserved against the person's cap, the organisation's cap and this one in a single transaction, so
+/// a refusal at any of them leaves no count behind. `in_app_ai_usage` is the operator's table, so custody
+/// is held for this one statement and dropped straight after; nothing else runs in it. Returns the day's
+/// count after this call, or `None` when the cap was already reached.
+pub(crate) async fn reserve_site_call(
+    tx: &Transaction<'_>,
+    cap: u32,
+) -> Result<Option<i64>, tokio_postgres::Error> {
+    tx.execute(
+        "SELECT set_config('app.operator_custody', 'yes', true)",
+        &[],
+    )
+    .await?;
+    let row = tx
+        .query_opt(
+            "INSERT INTO in_app_ai_usage (day, calls) VALUES (current_date, 1) \
+             ON CONFLICT (day) DO UPDATE SET calls = in_app_ai_usage.calls + 1 \
+               WHERE in_app_ai_usage.calls < $1 \
+             RETURNING calls",
+            &[&(cap as i32)],
+        )
+        .await?;
+    tx.execute("SELECT set_config('app.operator_custody', 'no', true)", &[])
+        .await?;
+    Ok(row.map(|r| i64::from(r.get::<_, i32>(0))))
 }
 
 /// Turn on `app.enrolment_custody`: the REDEMPTION path, which has no session

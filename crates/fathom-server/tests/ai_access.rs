@@ -8959,7 +8959,8 @@ impl fathom_server::vault_outside::Net for FakeNet {
     }
 }
 
-struct FakeRuntime(Arc<FakeAi>);
+/// The fake provider and the three day caps: per person, per organisation, whole server.
+struct FakeRuntime(Arc<FakeAi>, u32, u32, u32);
 
 impl fathom_server::in_app_ai_ask::Runtime for FakeRuntime {
     fn settings(
@@ -8980,8 +8981,13 @@ impl fathom_server::in_app_ai_ask::Runtime for FakeRuntime {
             })
         })
     }
-    fn reach(&self) -> Option<(Arc<dyn fathom_server::vault_outside::Net>, u32, u32)> {
-        Some((Arc::new(FakeNet(Arc::clone(&self.0))), 2, 10))
+    fn reach(&self) -> Option<(Arc<dyn fathom_server::vault_outside::Net>, u32, u32, u32)> {
+        Some((
+            Arc::new(FakeNet(Arc::clone(&self.0))),
+            self.1,
+            self.2,
+            self.3,
+        ))
     }
 }
 
@@ -9018,7 +9024,7 @@ async fn a_person_asks_about_a_design_and_only_the_layout_reading_and_the_questi
         seen: Default::default(),
     });
     let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
-        Arc::new(FakeRuntime(Arc::clone(&fake)));
+        Arc::new(FakeRuntime(Arc::clone(&fake), 2, 10, 1_000_000));
     let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
     let steward = sign_in(addr, &estate.steward).await;
     saved(addr, &steward, estate.organisation, place.design_a, 51).await;
@@ -9136,6 +9142,16 @@ async fn a_person_asks_about_a_design_and_only_the_layout_reading_and_the_questi
         not_allowed.contains("not among the people allowed"),
         "{not_allowed}"
     );
+    // A refusal says neither where a question would go nor how many are left.
+    for refused in [&b, &secret, &not_allowed] {
+        assert!(
+            refused.contains(r#""sentTo":"""#)
+                && !refused.contains("anthropic")
+                && !refused.contains("Anthropic")
+                && !refused.contains("left"),
+            "{refused}"
+        );
+    }
     assert_eq!(fake.seen.lock().unwrap().len(), 1);
 
     // Marked never to a model: the same words as a design never made.
@@ -9209,6 +9225,188 @@ async fn a_person_asks_about_a_design_and_only_the_layout_reading_and_the_questi
         .expect("count")
         .get(0);
     assert_eq!(kinds, 4);
+}
+
+/// ADR-0109 step 4, the caps. The organisation's day cap counts every member's questions; the server's
+/// day cap (`FATHOM_AI_DAILY_CALLS`) counts them too, in the same transaction, and a question refused at
+/// any cap leaves no count behind; and several questions at once from one person still stop at the cap.
+#[tokio::test]
+async fn questions_stop_at_the_organisation_cap_the_server_cap_and_under_concurrency() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let mut members = Vec::new();
+    for name in ["m1", "m2", "m3", "m4"] {
+        members.push(
+            a_member(
+                &pool,
+                &ring,
+                &estate,
+                name,
+                Some(place.building_a),
+                Capability::Read,
+            )
+            .await,
+        );
+    }
+    let su = support::superuser_client_on_test_database().await;
+    let day_calls = || async {
+        su.query_opt(
+            "SELECT calls FROM in_app_ai_usage WHERE day = current_date",
+            &[],
+        )
+        .await
+        .expect("usage")
+        .map_or(0_i64, |r| i64::from(r.get::<_, i32>(0)))
+    };
+
+    // 1. Organisation cap of 3 (a person may ask 5): the fourth question, from anyone, is refused.
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake), 5, 3, 1_000_000));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 61).await;
+    let ids: Vec<String> = members.iter().map(|m| m.account.to_string()).collect();
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (status, body) = set_policy(
+        addr,
+        &steward,
+        estate.organisation,
+        true,
+        &id_refs,
+        &["layout"],
+        &[],
+        0,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let mut sessions = Vec::new();
+    for m in &members {
+        sessions.push(sign_in(addr, m).await);
+    }
+    for (i, s) in sessions.iter().take(3).enumerate() {
+        let r = ask_text(
+            addr,
+            s,
+            estate.organisation,
+            place.design_a,
+            "Which device?",
+        )
+        .await;
+        assert!(r.contains(r#""ok":true"#), "question {i}: {r}");
+    }
+    let before = day_calls().await;
+    let over = ask_text(
+        addr,
+        &sessions[3],
+        estate.organisation,
+        place.design_a,
+        "Which device?",
+    )
+    .await;
+    assert!(
+        over.contains("your organisation has used today's questions"),
+        "{over}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 3);
+    assert_eq!(day_calls().await, before, "a refusal counts nothing");
+
+    // 2. Several at once from one person, cap of 3: exactly three go out, the rest are refused.
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake), 3, 1000, 1_000_000));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let session = Arc::new(sign_in(addr, &members[0]).await);
+    // m1 already asked once today in the first server's organisation count (same day row): leave one
+    // of three used, so two more go out.
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let session = Arc::clone(&session);
+        let org = estate.organisation;
+        let design = place.design_a;
+        tasks.push(tokio::spawn(async move {
+            ask_text(addr, &session, org, design, "Which device?").await
+        }));
+    }
+    let mut ok = 0;
+    for t in tasks {
+        if t.await.expect("task").contains(r#""ok":true"#) {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, 2, "m1 had one of three used; exactly two more may go");
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+
+    // 3. The server's cap: two more calls today, then every question is refused, and the person's own
+    // count is untouched by the refusal (the status still says how many are left).
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let site_cap = (day_calls().await + 2) as u32;
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake), 100, 1000, site_cap));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let session = sign_in(addr, &members[1]).await;
+    let path = format!(
+        "/organisations/{}/designs/{}/ai/ask",
+        estate.organisation, place.design_a
+    );
+    let left_before = {
+        let (_, b) = browser(addr, &session, "GET", &path, b"").await;
+        text(&b)
+    };
+    for i in 0..2 {
+        let r = ask_text(
+            addr,
+            &session,
+            estate.organisation,
+            place.design_a,
+            "Which device?",
+        )
+        .await;
+        assert!(r.contains(r#""ok":true"#), "within the server cap {i}: {r}");
+    }
+    let blocked = ask_text(
+        addr,
+        &session,
+        estate.organisation,
+        place.design_a,
+        "Which device?",
+    )
+    .await;
+    assert!(
+        blocked.contains("this server has used today's calls to AI"),
+        "{blocked}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 2, "nothing was sent");
+    assert_eq!(day_calls().await, i64::from(site_cap));
+    let (_, b) = browser(addr, &session, "GET", &path, b"").await;
+    let after = text(&b);
+    assert_ne!(left_before, after);
+    let used: i64 = su
+        .query_one(
+            "SELECT calls FROM in_app_ai_asks WHERE organisation_id = $1 AND account_id = $2 \
+             AND day = current_date",
+            &[
+                &estate.organisation.to_string(),
+                &members[1].account.to_string(),
+            ],
+        )
+        .await
+        .expect("asks")
+        .get::<_, i32>(0)
+        .into();
+    assert_eq!(
+        used, 3,
+        "one asked earlier plus the two sent; the refused one was not counted for the person"
+    );
 }
 
 async fn ask_text(

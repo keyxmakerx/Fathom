@@ -16,9 +16,11 @@ describe('the ask-AI sheet', () => {
   it('says who the question goes to and what goes with it before anything is sent', () => {
     const out = html(on);
     expect(out).toContain('Anthropic at api.anthropic.com');
-    expect(out).toContain('layout');
-    expect(out).toContain('no addresses, notes, passwords or captured output');
+    expect(out).toContain('Not sent: IP addresses, free-text notes, passwords, captured output or files');
     expect(out).toContain('18 of your questions left today');
+    expect(out).toContain('OS and firmware versions');
+    expect(out).toContain('Fathom refuses the ones it recognises');
+    expect(out).not.toContain('will not send one');
   });
   it('says why AI is not available instead of offering a box', () => {
     const out = html({ ...on, ok: false, reason: 'AI is stopped on this server', sentTo: '' });
@@ -33,6 +35,8 @@ describe('the ask-AI sheet', () => {
   });
   it('reads the server’s answer strictly', () => {
     expect(parseAiAsk(bytes({ ok: false, reason: 'r', answer: '', sentTo: '', left: 0 })).reason).toBe('r');
+    // A refusal sends no `left` at all.
+    expect(parseAiAsk(bytes({ ok: false, reason: 'r', answer: '', sentTo: '' })).left).toBe(0);
     expect(() => parseAiAsk(bytes({ ok: 'yes' }))).toThrow();
   });
 });

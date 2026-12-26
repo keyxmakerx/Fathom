@@ -20,16 +20,16 @@ use crate::vault_outside::Net;
 pub trait Runtime: Send + Sync {
     /// The saved setting, checked, or `None` when none is saved or it is no longer allowed.
     fn settings(&self) -> Pin<Box<dyn Future<Output = Option<AiSettings>> + Send + '_>>;
-    /// The network seam and the caps (per person, per organisation) a day; `None` when this server
+    /// The network seam and the caps (per person, per organisation, whole server) a day; `None` when this server
     /// cannot reach a provider.
-    fn reach(&self) -> Option<(Arc<dyn Net>, u32, u32)>;
+    fn reach(&self) -> Option<(Arc<dyn Net>, u32, u32, u32)>;
 }
 
 impl Runtime for crate::operators::OperatorStore {
     fn settings(&self) -> Pin<Box<dyn Future<Output = Option<AiSettings>> + Send + '_>> {
         Box::pin(async move { self.in_app_ai_settings().await.ok().flatten() })
     }
-    fn reach(&self) -> Option<(Arc<dyn Net>, u32, u32)> {
+    fn reach(&self) -> Option<(Arc<dyn Net>, u32, u32, u32)> {
         self.ai_ask_runtime()
     }
 }
@@ -62,7 +62,7 @@ impl QuestionRefused {
             Self::TooLong => "that question is too long; keep it under 2,000 characters",
             Self::Odd => "that question has characters Fathom does not send",
             Self::LooksSecret => {
-                "that reads like it holds a password or a key, and Fathom does not send those; take it out and ask again"
+                "that reads like it holds a password or a key, or names one closely, and Fathom does not send those; leave the value out or reword the question and ask again"
             }
         }
     }
@@ -80,7 +80,7 @@ pub fn check_question(raw: &str) -> Result<String, QuestionRefused> {
     if q.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
         return Err(QuestionRefused::Odd);
     }
-    if fathom_ingest::redact::looks_like_credential(q) {
+    if fathom_ingest::redact::looks_like_credential_bare(q) {
         return Err(QuestionRefused::LooksSecret);
     }
     Ok(q.to_string())
@@ -101,12 +101,20 @@ pub fn build_prompt(reading: &Json, question: &str) -> String {
     )
 }
 
+/// Characters that change how text reads without showing: zero-width characters, the byte-order mark,
+/// and the bidirectional controls and isolates that can make an answer read in a different order from
+/// the one it was written in.
+fn is_invisible_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' | '\u{061C}')
+}
+
 /// What is shown of an answer: plain text, cut at a length, with control characters other than
 /// newlines and tabs removed. It is never markup.
 pub fn shown(answer: &str) -> String {
     answer
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|c| !is_invisible_format(*c))
         .take(MAX_SHOWN_CHARS)
         .collect::<String>()
         .trim()
@@ -137,8 +145,14 @@ mod tests {
             check_question("line one\nline two\tok").unwrap(),
             "line one\nline two\tok"
         );
-        // A password a device would take, in the shapes a person pastes.
+        // Real device lines and the way a person says a password aloud (the director's list, 2026-12-26),
+        // and the shapes a device would take.
         for secret in [
+            "enable secret cisco123",
+            "password 7 094F471A1A0A",
+            "the admin password is hunter2",
+            "snmp-server community public123 RO",
+            "pre-shared-key ascii-text MyVpnKey123",
             "why does password: Tr0ub4dor&3xx not work",
             "the enable secret is $1$abcd$Xy0123456789abcdefghij",
         ] {
@@ -148,10 +162,35 @@ mod tests {
                 "{secret}"
             );
         }
-        // Plain prose about keys and switches is not a secret.
-        assert!(
-            check_question("replaced the key switch in rack 4: is it on the right VLAN?").is_ok()
-        );
+        // Questions with no value in them pass.
+        for plain in [
+            "which devices still use the default password?",
+            "is SNMP enabled on core-sw1?",
+            "who rotates the enable secret?",
+            "Which switches have no uplink?",
+            "what VLAN is the voice network on?",
+        ] {
+            assert!(check_question(plain).is_ok(), "{plain}");
+        }
+    }
+
+    /// **Reported to the director, not loosened:** the check Fathom already uses on every AI reading
+    /// (`looks_like_credential_bare`) also refuses some questions that only *name* a password or a key. The
+    /// refusal says to leave the value out or reword, and nothing is sent.
+    #[test]
+    fn the_strict_check_also_refuses_some_questions_that_only_name_a_password() {
+        for named in [
+            "does the firewall have a password set?",
+            "replaced the key switch in rack 4: is it on the right VLAN?",
+            "is the key switch on the right VLAN?",
+        ] {
+            assert_eq!(
+                check_question(named),
+                Err(QuestionRefused::LooksSecret),
+                "{named}"
+            );
+        }
+        assert!(QuestionRefused::LooksSecret.words().contains("reword"));
     }
 
     #[test]
@@ -176,6 +215,7 @@ mod tests {
             shown("  <b>hi</b>\u{0000}\u{001b}[31m there\n"),
             "<b>hi</b>[31m there"
         );
+        assert_eq!(shown("a\u{202E}b\u{200B}c\u{2066}d\u{FEFF}"), "abcd");
         assert_eq!(shown(&"x".repeat(10_000)).chars().count(), MAX_SHOWN_CHARS);
     }
 }

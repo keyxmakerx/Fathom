@@ -39,8 +39,11 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
       {available && (
         <>
           <p className="reading-engines__lede" data-testid="ai-ask-sends">
-            Your question goes to <strong>{state.sentTo}</strong>, with this design’s layout (names, kinds and links) and
-            nothing else: no addresses, notes, passwords or captured output. {state.left} of your questions left today.
+            Your question goes to <strong>{state.sentTo}</strong>, with this design as Fathom lists it at its plainest
+            level: names, hostnames, models, platforms, OS and firmware versions and why a device is held back, ports and
+            cables, folder names and labels, maintenance plan titles, windows and steps, “It’s down” issue titles, and
+            spares with their bins and levels. Not sent: IP addresses, free-text notes, passwords, captured output or
+            files. {state.left} of your questions left today.
           </p>
           <label className="console__label" htmlFor="ai-ask-question">
             Your question
@@ -54,7 +57,7 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
             onChange={(e) => onQuestion(e.target.value)}
             placeholder="For example: which switches have no uplink?"
           />
-          <p className="reading-engines__who">Do not type a password or a key. Fathom will not send one.</p>
+          <p className="reading-engines__who">Don’t paste passwords or keys. Fathom refuses the ones it recognises.</p>
           <div className="reading-engines__actions">
             <button type="button" onClick={onAsk} disabled={busy || question.trim() === ''}>
               {busy ? 'Asking…' : 'Ask'}
@@ -70,7 +73,7 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
               <div className="reading-engines__standing" style={{ whiteSpace: 'pre-wrap' }}>
                 {answered.answer}
               </div>
-              <div className="reading-engines__who">AI can be wrong. Check it against the design before you act on it.</div>
+              <div className="reading-engines__who">AI can be wrong, and text in a design can steer an answer: anyone who can edit the design can word it that way. Check the answer against the design before you act on it.</div>
             </>
           ) : (
             <p role="alert">{answered.reason}.</p>

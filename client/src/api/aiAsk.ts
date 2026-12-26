@@ -4,7 +4,7 @@
 // - `GET /organisations/{o}/designs/{d}/ai/ask` → what would happen: whether AI is available here, who the
 //   question would be sent to, and how many questions the person has left today.
 // - `POST` the same path with `{ question }` → the answer, or why not, in words.
-import { bool, jsonObject, str, int } from "./json";
+import { bool, jsonObject, str, optInt } from "./json";
 import { body } from "./fieldDefinitions";
 import { signedFetch } from "./signedFetch";
 
@@ -16,7 +16,7 @@ export interface AiAsk {
   answer: string;
   /** "Anthropic at api.anthropic.com, model …": who a question is sent to. */
   sentTo: string;
-  /** Questions this person has left today. */
+  /** Questions this person has left today; 0 where the reply gave none (a refusal). */
   left: number;
 }
 
@@ -31,7 +31,8 @@ export function parseAiAsk(bytes: Uint8Array): AiAsk {
     reason: str(rec, "reason", what),
     answer: str(rec, "answer", what),
     sentTo: str(rec, "sentTo", what),
-    left: int(rec, "left", what),
+    // A refusal carries neither `sentTo` nor `left`: it says nothing of the setup.
+    left: optInt(rec, "left", what) ?? 0,
   };
 }
 
