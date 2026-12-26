@@ -495,7 +495,8 @@ async function runProof(browser, ctxA) {
   const answers = wire.filter((w) => w.status === 200 && !/\/files\/[0-9A-Z]+$/.test(w.url));
   const leaks = [];
   for (const w of answers) {
-    const found = w.body.match(/"(price|priceVersion|pricedBy|pricedAt|total|amount|currency|kind|revision)"|GBP|9871\.23|4567\.89|"980"|\.pdf|with-prices|slip_priced/g);
+    // An id is 26 random letters and digits, which can spell a currency.
+    const found = w.body.replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, '').match(/"(price|priceVersion|pricedBy|pricedAt|total|amount|currency|kind|revision)"|GBP|9871\.23|4567\.89|"980"|\.pdf|with-prices|slip_priced/g);
     if (found) leaks.push(`${w.url.split('/organisations/')[1]}: ${[...new Set(found)].join(' ')}`);
   }
   check('no answer on the wire to Rob holds a price, a total, a file kind or the order file', answers.length >= 6 && leaks.length === 0, `${answers.length} answers; ${leaks.join('; ')}`);
