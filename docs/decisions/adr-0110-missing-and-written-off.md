@@ -66,8 +66,9 @@ once or off under Your account, Mail.
   for that point; it is still counted, and still listed.
 - It goes to members who can Draw on the design the item is in, and counts only the items in designs
   that person can draw in, checked as them when the notice is written. A disabled account gets
-  nothing. A line already waiting for a digest is sent even if access ends before the digest goes,
-  as a "due tomorrow" line is.
+  nothing. A line already waiting for a digest is sent even if a grant ends before the digest goes,
+  as a "due tomorrow" line is. It is dropped if by then the account is disabled or has left the
+  organisation.
 - One organisation is one transaction: its notices and the day it was checked commit together. A
   pass that fails writes nothing and is tried again. A person whose stored notice address does not
   open is skipped and logged, and the others are not held up.

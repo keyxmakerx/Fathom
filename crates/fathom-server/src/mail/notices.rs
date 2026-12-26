@@ -886,11 +886,33 @@ async fn digest_one(pool: &Pool, ring: &KeyRing, account: &str) -> Result<bool, 
         )
         .await?;
     custody(&tx, false).await?;
+    // Asked as the digest is written, not when a line was queued: a disabled account gets no
+    // line, and nobody gets one of an organisation they have left.
+    let disabled = people::who(&tx, account).await?.disabled;
+    let id = account
+        .parse()
+        .map_err(|_| MailError::Corrupt("account id"))?;
+    let member_of: BTreeSet<String> = crate::repo::list_organisations_for_account_in(&tx, id)
+        .await
+        .map_err(|_| MailError::Corrupt("memberships"))?
+        .into_iter()
+        .map(|(o, _, _)| o.id.to_string())
+        .collect();
     let sealer = waiting_sealer(&tx, ring).await?;
     let mut lines = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
     for r in &rows {
         let id: String = r.get(0);
+        // Deleted below with the rest, sent or not.
+        ids.push(id.clone());
+        let organisation: Option<String> = r.get(3);
+        if disabled
+            || organisation
+                .as_ref()
+                .is_some_and(|o| !member_of.contains(o))
+        {
+            continue;
+        }
         if let Ok(plain) = sealer.open(
             &id,
             "line",
@@ -898,12 +920,11 @@ async fn digest_one(pool: &Pool, ring: &KeyRing, account: &str) -> Result<bool, 
             &r.get::<_, Vec<u8>>(2),
         ) {
             if let Some(line) =
-                waiting_line(&tx, account, r.get(3), &r.get::<_, String>(4), &plain).await?
+                waiting_line(&tx, account, organisation, &r.get::<_, String>(4), &plain).await?
             {
                 lines.push(line);
             }
         }
-        ids.push(id);
     }
     let address = people::address_of(&tx, ring, account).await?;
     let base = public_url();

@@ -531,7 +531,7 @@ async fn by_default_it_waits_for_the_digest_and_off_means_none() {
     assert_eq!(org.checked_on().await, Some(t));
 }
 
-/// What a line already waiting does when access ends before the digest goes: it is sent, as a
+/// What a line already waiting does when a grant ends before the digest goes: it is sent, as a
 /// "due tomorrow" line is. It holds two counts and no more.
 #[tokio::test]
 async fn a_line_already_waiting_is_sent_after_access_ends() {
