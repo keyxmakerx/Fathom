@@ -4143,17 +4143,19 @@ fn netbird_key(texts: &[String], at: usize) -> bool {
     if !filled_value(value) {
         return false;
     }
-    let cmd = texts.iter().take(at).enumerate().any(|(i, t)| {
-        nb_word(t)
-            .rsplit('/')
-            .next()
-            .is_some_and(|b| b.eq_ignore_ascii_case("netbird"))
-            && texts
-                .get(i + 1)
-                .is_some_and(|n| matches!(nb_word(n), "up" | "login"))
-    });
+    let cmd = || {
+        texts.iter().take(at).enumerate().any(|(i, t)| {
+            nb_word(t)
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| b.eq_ignore_ascii_case("netbird"))
+                && texts
+                    .get(i + 1)
+                    .is_some_and(|n| matches!(nb_word(n), "up" | "login"))
+        })
+    };
     (prev.as_str() == "--setup-key")
-        || (prev.as_str() == "-k" && (cmd || uuid_shape(bare_value(value))))
+        || (prev.as_str() == "-k" && (uuid_shape(bare_value(value)) || cmd()))
         || (prev.ends_with("\"key\":") && uuid_shape(bare_value(value)))
 }
 
