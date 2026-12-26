@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseFound, sourceBody, sweepProblem } from './discovery';
+import { parseFound, parseSources, sourceBody, sweepProblem } from './discovery';
 
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
 
@@ -38,3 +38,11 @@ describe('monitoring sources and the sweep (#56, #58)', () => {
     expect(parseFound(new TextEncoder().encode('{"readings":[],"hosts":null,"agents":[],"sources":[],"choices":{}}')).hosts).toBeNull();
   });
 });
+
+describe('a source that cannot be trusted', () => {
+  it('comes back with its id and name only, marked, to be removed', () => {
+    const list = parseSources(new TextEncoder().encode('{"sources":[{"id":"S1","name":"By hand","untrusted":true}]}'));
+    expect(list).toEqual([{ id: 'S1', system: 'zabbix', name: 'By hand', address: '', port: 0, path: '', tlsName: null, ca: null, login: '', addedBy: '', addedAt: 0, untrusted: true }]);
+  });
+});
+
