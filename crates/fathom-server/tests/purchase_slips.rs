@@ -2076,9 +2076,9 @@ async fn a_picture_is_cleaned_a_pdf_is_marked_and_delete_for_good_empties_the_by
         other => panic!("{other:?}"),
     };
     let listed = files(&added);
-    assert_eq!(text_at(&listed[0], &["name"]), "Slip photo 1");
+    assert_eq!(text_at(&listed[0], &["name"]), "Slip photo 1.jpg");
     assert_eq!(at(&listed[0], &["notChecked"]), &Json::Bool(false));
-    assert_eq!(text_at(&listed[1], &["name"]), "PO scan");
+    assert_eq!(text_at(&listed[1], &["name"]), "PO scan.pdf");
     assert_eq!(at(&listed[1], &["notChecked"]), &Json::Bool(true));
 
     for refused in [
@@ -2535,7 +2535,7 @@ async fn a_receiver_records_an_item_not_on_the_order_as_a_line_made_with_the_sli
 }
 
 #[tokio::test]
-async fn a_slip_started_purchase_with_no_slip_left_stops_counting_as_waiting() {
+async fn a_voided_slip_started_purchase_stops_counting_as_waiting_24_hours_after_its_last_void() {
     let pool = support::migrated_pool().await;
     let ring = ring();
     let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
@@ -2550,26 +2550,936 @@ async fn a_slip_started_purchase_with_no_slip_left_stops_counting_as_waiting() {
             })
         }
     };
+    let waits = "20 purchases you started";
     let mut made = Vec::new();
     for i in 0..20 {
         let one = begin(format!("PS-{i}")).await.expect("under the cap").body;
         made.push((one.purchase.seen().id.clone(), one.slip));
     }
-    full(begin("PS-20".to_string()).await, "20 purchases you started");
+    full(begin("PS-20".to_string()).await, waits);
 
-    // Its only slip voided: it waits on nothing.
+    // Its only slip voided, and another purchase voided whole: both still count.
     let (purchase, slip) = made[0].clone();
     run!(&pool, &ring, org, steward, |tx, auth| {
         purchase_slips::void(&tx, &auth, &purchase, &slip, 1)
     })
     .expect("voided");
-    begin("PS-21".to_string()).await.expect("room again");
-    full(begin("PS-22".to_string()).await, "20 purchases you started");
-    // And voided whole.
-    let purchase = made[1].0.clone();
+    let whole = made[1].0.clone();
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchases::turn(&tx, &auth, &purchase, 1, Turn::Void)
+        purchases::turn(&tx, &auth, &whole, 1, Turn::Void)
     })
     .expect("voided");
+    full(begin("PS-21".to_string()).await, waits);
+
+    // 23 hours is not enough; past 24 each makes room.
+    let slip_voided =
+        "UPDATE purchase_slips SET voided_at = voided_at - make_interval(hours => $2) \
+                        WHERE purchase_id = $1 AND voided_at IS NOT NULL";
+    superuser(slip_voided, &[&purchase, &23i32]).await;
+    full(begin("PS-22".to_string()).await, waits);
+    superuser(slip_voided, &[&purchase, &2i32]).await;
     begin("PS-23".to_string()).await.expect("room again");
+    full(begin("PS-24".to_string()).await, waits);
+
+    let purchase_voided = "UPDATE purchases SET voided_at = voided_at - interval '25 hours' \
+                            WHERE id = $1";
+    superuser(purchase_voided, &[&whole]).await;
+    begin("PS-25".to_string()).await.expect("room again");
+    full(begin("PS-26".to_string()).await, waits);
+
+    // The last void is the one that counts. One more is freed, and then the first purchase,
+    // whose slip was voided long ago, is voided whole: it takes the place again.
+    let (spare, spare_slip) = made[2].clone();
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::void(&tx, &auth, &spare, &spare_slip, 1)
+    })
+    .expect("voided");
+    superuser(slip_voided, &[&spare, &25i32]).await;
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchases::turn(&tx, &auth, &purchase, 2, Turn::Void)
+    })
+    .expect("voided");
+    full(begin("PS-27".to_string()).await, waits);
+}
+
+/// `count` more removed unit rows like one of `slip`'s, made by its maker now. `tag` keeps
+/// their ids apart from another call's. A removed row is counted and never opened.
+async fn removed_units(slip: &str, tag: &str, count: i32) {
+    superuser(
+        "INSERT INTO purchase_units \
+             (organisation_id, id, purchase_id, slip_id, line_id, position, created_by, \
+              updated_by, removed_by, removed_at, key_epoch, nonce, ciphertext) \
+         SELECT organisation_id, '01JQ' || $2::text || lpad(i::text, 21, '0'), purchase_id, \
+                slip_id, line_id, position, created_by, updated_by, created_by, \
+                clock_timestamp(), key_epoch, nonce, ciphertext \
+           FROM (SELECT * FROM purchase_units WHERE slip_id = $1 ORDER BY id LIMIT 1) one, \
+                generate_series(1, $3::int) i",
+        &[&slip, &tag, &count],
+    )
+    .await;
+}
+
+/// The slip's live units as edits, each kept as it is.
+async fn units_of(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    purchase: &str,
+    slip: &str,
+) -> Vec<UnitEdit> {
+    let steward = org.stewards[0].account;
+    run!(pool, ring, org.id, steward, |tx, auth| {
+        purchase_slips::read(&tx, &auth, None, purchase, slip)
+    })
+    .unwrap()
+    .body
+    .units
+    .into_iter()
+    .map(|u| UnitEdit {
+        id: Some(u.id),
+        line: u.line,
+        serial: u.serial,
+    })
+    .collect()
+}
+
+/// Correct `slip` to `units`, as `who`.
+async fn correct(
+    pool: &Pool,
+    ring: &KeyRing,
+    org: &Org,
+    who: &Person,
+    purchase: &str,
+    slip: &str,
+    units: &[UnitEdit],
+) -> Result<(), PurchaseError> {
+    let version = version_of(pool, ring, org, purchase).await;
+    run!(pool, ring, org.id, who.account, |tx, auth| {
+        purchase_slips::correct_units(&tx, &auth, purchase, slip, version, units, &[])
+    })
+    .map(|_| ())
+}
+
+fn one_more(units: &[UnitEdit]) -> Vec<UnitEdit> {
+    let mut more = units.to_vec();
+    more.push(UnitEdit {
+        id: None,
+        line: units[0].line.clone(),
+        serial: String::new(),
+    });
+    more
+}
+
+#[tokio::test]
+async fn a_slip_keeps_at_most_2000_unit_rows_however_often_it_is_corrected() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = &f.org.stewards[0];
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let slip = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-1", 2)
+    );
+    // Each correction that swaps the unit for another leaves a row behind.
+    for _ in 0..3 {
+        let mut swapped = units_of(&pool, &ring, &f.org, &f.purchase, &slip).await;
+        swapped[0].id = None;
+        correct(
+            &pool,
+            &ring,
+            &f.org,
+            &receiver,
+            &f.purchase,
+            &slip,
+            &swapped,
+        )
+        .await
+        .expect("under the cap");
+    }
+    removed_units(&slip, "A", 2_000 - 1 - 4).await;
+    let rows = "SELECT count(*) FROM purchase_units WHERE slip_id = $1";
+    assert_eq!(count_of(rows, &slip).await, 1_999);
+
+    let units = units_of(&pool, &ring, &f.org, &f.purchase, &slip).await;
+    let more = one_more(&units);
+    correct(&pool, &ring, &f.org, &receiver, &f.purchase, &slip, &more)
+        .await
+        .expect("the two thousandth");
+    let units = units_of(&pool, &ring, &f.org, &f.purchase, &slip).await;
+    for who in [&receiver, steward] {
+        let answer = correct(
+            &pool,
+            &ring,
+            &f.org,
+            who,
+            &f.purchase,
+            &slip,
+            &one_more(&units),
+        )
+        .await;
+        full(answer, "2,000 units");
+    }
+    assert_eq!(count_of(rows, &slip).await, 2_000);
+    // What adds no row is still taken.
+    correct(
+        &pool,
+        &ring,
+        &f.org,
+        &receiver,
+        &f.purchase,
+        &slip,
+        &units[..1],
+    )
+    .await
+    .expect("one fewer");
+}
+
+#[tokio::test]
+async fn without_edit_one_person_makes_10000_unit_rows_in_24_hours_and_no_more() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = &f.org.stewards[0];
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let other = member_with(&pool, &ring, &f.org, "other", &[Level::Receive]).await;
+    // The rows behind the day's count sit on one slip, and the corrections are of another.
+    let sink = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-0", 2)
+    );
+    let slip = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-1", 3)
+    );
+    removed_units(&sink, "B", 10_000 - 3).await;
+
+    // The ten thousandth, by recording.
+    recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-2", 4)
+    );
+    // Then neither recording, correcting nor starting makes one more.
+    let day = "10,000 units in a day";
+    let next = receive(&f.line, "PS-3", 5);
+    let answer = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::record(&tx, &auth, &f.purchase, &next)
+    });
+    full(answer, day);
+    let units = units_of(&pool, &ring, &f.org, &f.purchase, &slip).await;
+    let answer = correct(
+        &pool,
+        &ring,
+        &f.org,
+        &receiver,
+        &f.purchase,
+        &slip,
+        &one_more(&units),
+    )
+    .await;
+    full(answer, day);
+    let begun = start("Typed Supplier", "PS-4");
+    let answer = run!(&pool, &ring, org, receiver.account, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &begun)
+    });
+    full(answer, day);
+
+    // Someone else's day is their own, and Edit has no such cap.
+    for (who, number, version) in [(&other, "PS-5", 5), (steward, "PS-6", 6)] {
+        recorded!(
+            &pool,
+            &ring,
+            org,
+            who.account,
+            &f.purchase,
+            receive(&f.line, number, version)
+        );
+    }
+    // A row older than 24 hours no longer counts.
+    superuser(
+        "UPDATE purchase_units SET created_at = created_at - interval '25 hours' \
+          WHERE id = '01JQB' || lpad('1', 21, '0') AND slip_id = $1",
+        &[&sink],
+    )
+    .await;
+    correct(
+        &pool,
+        &ring,
+        &f.org,
+        &receiver,
+        &f.purchase,
+        &slip,
+        &one_more(&units),
+    )
+    .await
+    .expect("room for one");
+}
+
+#[tokio::test]
+async fn two_corrections_at_once_cannot_both_take_the_days_last_unit() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let (second_purchase, second_line) = another_purchase(&pool, &ring, &f.org, &f.supplier).await;
+    let sink = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-0", 2)
+    );
+    let one = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-1", 3)
+    );
+    let two = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &second_purchase,
+        receive(&second_line, "PS-2", 2)
+    );
+    removed_units(&sink, "C", 10_000 - 4).await;
+    let first_units = one_more(&units_of(&pool, &ring, &f.org, &f.purchase, &one).await);
+    let second_units = one_more(&units_of(&pool, &ring, &f.org, &second_purchase, &two).await);
+    // Two purchases, so their own locks do not put the two in line.
+    let (first, second) = race!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        receiver.account,
+        |tx, auth| purchase_slips::correct_units(
+            tx,
+            &auth,
+            &f.purchase,
+            &one,
+            4,
+            &first_units,
+            &[]
+        ),
+        purchase_slips::correct_units(tx, &auth, &second_purchase, &two, 3, &second_units, &[])
+    );
+    first.expect("the ten thousandth");
+    full(second, "10,000 units in a day");
+}
+
+#[tokio::test]
+async fn without_edit_one_person_starts_60_purchases_from_slips_in_24_hours_and_no_more() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = &f.org.stewards[0];
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let begin = |who: repo::AccountId, mine: Start| {
+        let (pool, ring) = (&pool, &ring);
+        async move {
+            run!(pool, ring, org, who, |tx, auth| {
+                purchase_slips::start_from_slip(&tx, &auth, &mine)
+            })
+        }
+    };
+    let first = start("Typed Supplier", "PS-0");
+    begin(receiver.account, first.clone()).await.expect("one");
+    // 58 more, each since joined to a supplier, so none is waiting: they count for the day all
+    // the same.
+    let joined = |tag: &'static str, by: String, count: i32| {
+        let (purchase, supplier) = (&f.purchase, &f.supplier);
+        async move {
+            superuser(
+                "INSERT INTO purchases (organisation_id, id, supplier_id, created_by, \
+                                        updated_by, key_epoch, nonce, ciphertext, from_slip) \
+                 SELECT organisation_id, '01JQ' || $3::text || lpad(i::text, 21, '0'), $2, $4, \
+                        $4, key_epoch, nonce, ciphertext, true \
+                   FROM purchases, generate_series(1, $5::int) i WHERE id = $1",
+                &[purchase, supplier, &tag, &by, &count],
+            )
+            .await;
+        }
+    };
+    joined("D", receiver.account.to_string(), 58).await;
+
+    // The sixtieth, and at the same moment a sixty-first.
+    let (sixtieth, over) = (
+        start("Typed Supplier", "PS-1"),
+        start("Typed Supplier", "PS-2"),
+    );
+    let (one, two) = race!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        receiver.account,
+        |tx, auth| purchase_slips::start_from_slip(tx, &auth, &sixtieth),
+        purchase_slips::start_from_slip(tx, &auth, &over)
+    );
+    one.expect("the sixtieth");
+    let day = "60 purchases from a slip in a day";
+    full(two, day);
+    // A retry makes nothing, so it is answered.
+    begin(receiver.account, first)
+        .await
+        .expect("the same answer");
+
+    // Edit has no such cap.
+    joined("E", steward.account.to_string(), 60).await;
+    begin(steward.account, start("Typed Supplier", "PS-3"))
+        .await
+        .expect("Edit");
+
+    // One older than 24 hours no longer counts.
+    superuser(
+        "UPDATE purchases SET created_at = created_at - interval '25 hours' \
+          WHERE id = '01JQD' || lpad('1', 21, '0') AND created_by = $1",
+        &[&receiver.account.to_string()],
+    )
+    .await;
+    begin(receiver.account, start("Typed Supplier", "PS-4"))
+        .await
+        .expect("room for one");
+    full(
+        begin(receiver.account, start("Typed Supplier", "PS-5")).await,
+        day,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Names, deleted files, and what a receiver may send
+// ---------------------------------------------------------------------------
+
+fn jpeg() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/photos/apple-iphone-5-gps.jpg"
+    ))
+    .expect("the committed photo")
+}
+
+/// One-pixel pictures, enough for the cleaner.
+fn gif() -> Vec<u8> {
+    let mut out = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
+    out.extend_from_slice(b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b");
+    out
+}
+
+fn webp() -> Vec<u8> {
+    let mut chunk = b"VP8L".to_vec();
+    chunk.extend_from_slice(&6u32.to_le_bytes());
+    chunk.extend_from_slice(&[0x2f, 0, 0, 0, 0, 0]);
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&((chunk.len() + 4) as u32).to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(&chunk);
+    out
+}
+
+/// The names of the files listed at `path` in an answer.
+fn names(answer: &Json, path: &[&str]) -> Vec<String> {
+    match at(answer, path) {
+        Json::Arr(files) => files.iter().map(|f| text_at(f, &["name"])).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_files_name_ends_in_the_extension_of_what_it_is_whatever_was_typed() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let reader = member_with(&pool, &ring, &f.org, "reader", &[Level::Read]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let path = format!("/organisations/{org}/purchases/{}", f.purchase);
+    let long = "bay ".repeat(30);
+    let cut = format!("{}.png", "bay ".repeat(29).trim_end());
+    let uploads: [(&str, Vec<u8>, &str); 12] = [
+        ("slip.pdf", png("a"), "slip.png"),
+        ("Delivery.PDF", pdf("body"), "Delivery.pdf"),
+        ("PO scan", pdf("body"), "PO scan.pdf"),
+        ("front.jpeg", jpeg(), "front.jpg"),
+        ("note.exe", gif(), "note.gif"),
+        ("back.png", webp(), "back.webp"),
+        ("invoice no. 5", png("b"), "invoice no. 5.png"),
+        ("scan.pdf.svg", png("c"), "scan.pdf.png"),
+        ("trailing . ", png("d"), "trailing.png"),
+        (".pdf", png("e"), "Slip photo 10.png"),
+        ("", jpeg(), "Slip photo 11.jpg"),
+        (&long, png("f"), &cut),
+    ];
+    let mut expected = Vec::new();
+    for (typed, bytes, stored) in &uploads {
+        let (status, answer) = upload(&editor, &path, "slip", typed, bytes).await;
+        assert_eq!(
+            status,
+            "200",
+            "{typed}: {}",
+            String::from_utf8_lossy(&answer)
+        );
+        let added = parsed((status, answer));
+        expected.push(stored.to_string());
+        assert_eq!(
+            names(&added, &["added", "purchase", "files"]),
+            expected,
+            "{typed}"
+        );
+    }
+    // A receiver's own name is not taken; the server's takes the extension too.
+    let added = parsed(upload(&theirs, &path, "slip", "mine.pdf", &gif()).await);
+    expected.push("Slip photo 13.gif".to_string());
+    assert_eq!(names(&added, &["added", "purchase", "files"]), expected);
+
+    // Every answer that names a file, at every level.
+    for who in [&editor, &theirs] {
+        let answer = read_json(who, &path).await;
+        assert_eq!(names(&answer, &["purchase", "files"]), expected);
+    }
+    let by_reader = sign_in(addr, &reader).await;
+    let answer = read_json(&by_reader, &path).await;
+    assert_eq!(names(&answer, &["purchase", "files"]), expected);
+    let file = text_at(&answer, &["purchase", "files", "0", "id"]);
+    let changed = editor
+        .made(
+            &format!("{path}/files/{file}/kind"),
+            obj(&[("ifRevision", n(1)), ("kind", s("order"))]),
+        )
+        .await;
+    assert_eq!(names(&changed, &["purchase", "files"]), expected);
+    let gone = editor
+        .made(
+            &format!("{path}/files/{file}/delete"),
+            obj(&[("ifRevision", n(2))]),
+        )
+        .await;
+    assert_eq!(names(&gone, &["purchase", "files"]), expected);
+}
+
+#[tokio::test]
+async fn a_deleted_file_is_not_listed_to_someone_with_receive_alone_and_no_number_moves() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let reader = member_with(&pool, &ring, &f.org, "reader", &[Level::Read]).await;
+    let both = member_with(&pool, &ring, &f.org, "both", &[Level::Receive, Level::Read]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let path = format!("/organisations/{org}/purchases/{}", f.purchase);
+    let file = |answer: Json| text_at(&answer, &["added", "file"]);
+
+    let first = file(parsed(upload(&theirs, &path, "slip", "", &png("a")).await));
+    let order = file(parsed(
+        upload(&editor, &path, "order", "", &pdf("order")).await,
+    ));
+    parsed(upload(&theirs, &path, "slip", "", &png("b")).await);
+    for gone in [&first, &order] {
+        editor
+            .made(
+                &format!("{path}/files/{gone}/delete"),
+                obj(&[("ifRevision", n(1))]),
+            )
+            .await;
+    }
+    let listed = read_json(&theirs, &path).await;
+    assert_eq!(names(&listed, &["purchase", "files"]), ["Slip photo 2.png"]);
+    let after = parsed(upload(&theirs, &path, "slip", "", &png("c")).await);
+    assert_eq!(
+        names(&after, &["added", "purchase", "files"]),
+        ["Slip photo 2.png", "Slip photo 3.png"]
+    );
+    // Recording a slip answers the same list.
+    let line = f.line.clone();
+    let made = theirs
+        .made(
+            &format!("{path}/slips"),
+            receive_body(&line, "PS-1", version(&theirs, &path).await),
+        )
+        .await;
+    assert_eq!(
+        names(&made, &["received", "purchase", "files"]),
+        ["Slip photo 2.png", "Slip photo 3.png"]
+    );
+
+    // Read and Edit still see the deleted ones, with who and when.
+    for who in [
+        &editor,
+        &sign_in(addr, &reader).await,
+        &sign_in(addr, &both).await,
+    ] {
+        let answer = read_json(who, &path).await;
+        assert_eq!(
+            names(&answer, &["purchase", "files"]),
+            [
+                "Slip photo 1.png",
+                "Order file 1.pdf",
+                "Slip photo 2.png",
+                "Slip photo 3.png"
+            ]
+        );
+        for i in ["0", "1"] {
+            assert_eq!(
+                text_at(&answer, &["purchase", "files", i, "deletedBy"]),
+                f.org.stewards[0].account.to_string()
+            );
+        }
+    }
+}
+
+/// `body` with `field` added to the object at `path`.
+fn spoiled(body: &Json, path: &[&str], field: &str, value: Json) -> Json {
+    let mut out = body.clone();
+    let mut here = &mut out;
+    for step in path {
+        here = match here {
+            Json::Obj(m) => m.get_mut(*step).expect("the step"),
+            Json::Arr(a) => &mut a[step.parse::<usize>().expect("an index")],
+            _ => panic!("no {step}"),
+        };
+    }
+    match here {
+        Json::Obj(m) => {
+            assert!(m.insert(field.to_string(), value).is_none(), "{field}");
+        }
+        _ => panic!("not an object"),
+    }
+    out
+}
+
+/// Every object in `body`, as the path to it.
+fn objects_in(body: &Json) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let below: Vec<(String, &Json)> = match body {
+        Json::Obj(m) => {
+            out.push(Vec::new());
+            m.iter().map(|(k, v)| (k.clone(), v)).collect()
+        }
+        Json::Arr(a) => a
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect(),
+        _ => Vec::new(),
+    };
+    for (step, value) in below {
+        for mut path in objects_in(value) {
+            path.insert(0, step.clone());
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// What of the organisation's Purchases a refused request must leave alone.
+async fn stored(org: &Org) -> Vec<i64> {
+    let org = org.id.to_string();
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT count(*) FROM purchases WHERE organisation_id = $1",
+        "SELECT coalesce(sum(version + price_version), 0)::bigint FROM purchases \
+          WHERE organisation_id = $1",
+        "SELECT count(*) FROM purchase_lines WHERE organisation_id = $1",
+        "SELECT count(*) FROM purchase_slips WHERE organisation_id = $1",
+        "SELECT count(*) FROM purchase_units WHERE organisation_id = $1",
+        "SELECT count(*) FROM purchase_prices WHERE organisation_id = $1",
+    ] {
+        out.push(count_of(sql, &org).await);
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_receivers_extra_line_with_a_price_or_an_ordered_quantity_is_refused_not_ignored() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let slips = format!("/organisations/{org}/purchases/{}/slips", f.purchase);
+    let start_path = format!("/organisations/{org}/purchase-slips");
+    let extra = obj(&[
+        ("receiveId", s(&id())),
+        ("ifVersion", n(2)),
+        ("number", s("PS-1")),
+        ("newLines", Json::Arr(vec![obj(&[("part", s("MU-FAN-2"))])])),
+        ("units", Json::Arr(vec![obj(&[("newLine", n(0))])])),
+    ]);
+    let started = start_body("Typed Supplier", "PS-2");
+    let before = stored(&f.org).await;
+    for (field, value) in [
+        ("price", s("7531")),
+        (
+            "price",
+            obj(&[("amount", s("7531")), ("currency", s("XTS"))]),
+        ),
+        ("amount", s("7531")),
+        ("currency", s("XTS")),
+        ("total", s("7531")),
+        ("quantity", n(3)),
+        ("ordered", n(3)),
+        ("quantity", Json::Null),
+    ] {
+        for (path, body, at) in [
+            (&slips, &extra, ["newLines", "0"]),
+            (&start_path, &started, ["lines", "0"]),
+        ] {
+            let sent = spoiled(body, &at, field, value.clone());
+            let (status, answer) = theirs.post(path, sent).await;
+            assert_eq!(
+                status,
+                "400",
+                "{field} on {path}: {}",
+                String::from_utf8_lossy(&answer)
+            );
+        }
+    }
+    assert_eq!(stored(&f.org).await, before, "something was saved");
+    // Without them, each is taken.
+    theirs.made(&slips, extra).await;
+    theirs.made(&start_path, started).await;
+}
+
+#[tokio::test]
+async fn every_slip_body_a_receiver_sends_refuses_a_field_it_does_not_know_at_every_level() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let base = format!("/organisations/{org}");
+    let path = format!("{base}/purchases/{}", f.purchase);
+    let mine = recorded!(
+        &pool,
+        &ring,
+        org,
+        receiver.account,
+        &f.purchase,
+        receive(&f.line, "PS-1", 2)
+    );
+    let back = |line: &str| obj(&[("line", s(line)), ("count", n(1))]);
+    let record = obj(&[
+        ("receiveId", s(&id())),
+        ("ifVersion", n(3)),
+        ("number", s("PS-2")),
+        ("units", unit_list(&f.line, &["ZZQ2449X0AB"])),
+        (
+            "newLines",
+            Json::Arr(vec![obj(&[("part", s("MU-FAN-2")), ("backorder", n(1))])]),
+        ),
+        ("backorders", Json::Arr(vec![back(&f.line)])),
+    ]);
+    let number = obj(&[("ifVersion", n(4)), ("number", s("PS-3"))]);
+    let units = obj(&[
+        ("ifVersion", n(5)),
+        ("units", unit_list(&f.line, &["ZZQ2449X0AC"])),
+        ("backorders", Json::Arr(vec![back(&f.line)])),
+    ]);
+    let void = obj(&[("ifVersion", n(6))]);
+    let mut tried = 0;
+    for (route, body) in [
+        (
+            format!("{base}/purchase-slips"),
+            start_body("Typed", "PS-9"),
+        ),
+        (format!("{path}/slips"), record),
+        (format!("{path}/slips/{mine}/number"), number),
+        (format!("{path}/slips/{mine}/units"), units),
+        (format!("{path}/slips/{mine}/void"), void),
+    ] {
+        let before = stored(&f.org).await;
+        for at in objects_in(&body) {
+            let at: Vec<&str> = at.iter().map(String::as_str).collect();
+            let sent = spoiled(&body, &at, "price", s("7531"));
+            let (status, _) = theirs.post(&route, sent).await;
+            assert_eq!(status, "400", "{route} at {at:?}");
+            tried += 1;
+        }
+        assert_eq!(stored(&f.org).await, before, "{route} saved something");
+        // The same body without it is taken, so it was the field that refused it.
+        theirs.made(&route, body).await;
+    }
+    assert_eq!(tried, 12);
+}
+
+#[tokio::test]
+async fn only_edit_prices_a_line_a_receiver_added() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let both = member_with(&pool, &ring, &f.org, "both", &[Level::Receive, Level::Read]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let path = format!("/organisations/{org}/purchases/{}", f.purchase);
+    let made = theirs
+        .made(
+            &format!("{path}/slips"),
+            obj(&[
+                ("receiveId", s(&id())),
+                ("ifVersion", n(2)),
+                ("number", s("PS-1")),
+                ("newLines", Json::Arr(vec![obj(&[("part", s("MU-FAN-2"))])])),
+                ("units", Json::Arr(vec![obj(&[("newLine", n(0))])])),
+            ]),
+        )
+        .await;
+    let line = text_at(&made, &["received", "purchase", "lines", "1", "id"]);
+    let price = obj(&[
+        ("ifPriceVersion", n(0)),
+        ("amount", s("75")),
+        ("currency", s("XTS")),
+    ]);
+    let price_path = format!("{path}/lines/{line}/price");
+    for who in [&theirs, &sign_in(addr, &both).await] {
+        assert_eq!(who.post(&price_path, price.clone()).await.0, "403");
+    }
+    let priced = editor.made(&price_path, price).await;
+    assert_eq!(
+        text_at(&priced, &["purchase", "lines", "1", "price", "amount"]),
+        "75"
+    );
+    let seen = theirs.get(&path).await.1;
+    assert!(!String::from_utf8_lossy(&seen).contains("\"price"));
+}
+
+#[tokio::test]
+async fn a_reason_for_recording_anyway_is_sealed_and_the_chain_holds_only_a_keyed_digest() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let steward = f.org.stewards[0].account;
+    let org = f.org.id;
+    let known = recorded!(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &f.purchase,
+        receive(&f.line, "PS-104", 2)
+    );
+    let why = |n: u8| format!("Made up: Quillfeather reused it, {n}");
+    // Recording against the purchase.
+    let mut again = receive(&f.line, "PS-104", 3);
+    again.reason = why(1);
+    recorded!(&pool, &ring, org, steward, &f.purchase, again);
+    // Correcting a number.
+    let other = recorded!(
+        &pool,
+        &ring,
+        org,
+        steward,
+        &f.purchase,
+        receive(&f.line, "PS-200", 4)
+    );
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::correct_number(&tx, &auth, &f.purchase, &other, 5, "PS-104", &why(2))
+    })
+    .expect("corrected anyway");
+    // Starting a purchase under the same supplier name.
+    let mut typed = start("Made Up Supplies", "PS-104");
+    typed.reason = why(3);
+    let shown = run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &typed)
+    })
+    .expect("started anyway");
+    // Joining.
+    let mut unnamed = start("Typed Supplier", "PS-104");
+    let asked_of = run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &unnamed)
+    });
+    unnamed.shown = asked(asked_of);
+    let joined = run!(&pool, &ring, org, steward, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &unnamed)
+    })
+    .expect("started")
+    .body
+    .purchase
+    .seen()
+    .id
+    .clone();
+    let (supplier, reason) = (&f.supplier, why(4));
+    run!(&pool, &ring, org, steward, |tx, auth| {
+        purchases::change(
+            &tx,
+            &auth,
+            &joined,
+            1,
+            supplier,
+            &Header::default(),
+            &reason,
+        )
+    })
+    .expect("joined anyway");
+    assert!(!known.is_empty() && !shown.body.slip.is_empty());
+
+    let entries = run!(&pool, &ring, org, steward, |tx, auth| {
+        chains::recent_org_entries(
+            &tx,
+            &ring,
+            auth.ctx,
+            &[EntryType::PurchaseReceived, EntryType::PurchaseChanged],
+            50,
+        )
+    })
+    .unwrap();
+    let mut digests = BTreeSet::new();
+    let mut with = 0;
+    for entry in &entries {
+        let text = String::from_utf8_lossy(&entry.metadata);
+        assert!(!text.contains("Quillfeather"), "{text}");
+        let json = Json::parse_canonical(&entry.metadata).unwrap();
+        let Json::Obj(m) = &json else { panic!() };
+        if m.contains_key("reasonDigest") {
+            with += 1;
+            let digest = text_at(&json, &["reasonDigest"]);
+            assert_eq!(digest.len(), 64);
+            digests.insert(digest);
+        }
+    }
+    assert_eq!((with, digests.len()), (4, 4));
+    // Sealed where it is kept.
+    for sql in [
+        "SELECT count(*) FROM purchase_slips WHERE organisation_id = $1 \
+          AND position('Quillfeather'::bytea IN ciphertext) > 0",
+        "SELECT count(*) FROM purchases WHERE organisation_id = $1 \
+          AND position('Quillfeather'::bytea IN ciphertext) > 0",
+    ] {
+        assert_eq!(count_of(sql, &org.to_string()).await, 0);
+    }
 }

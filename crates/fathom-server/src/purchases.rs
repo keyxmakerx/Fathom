@@ -44,6 +44,14 @@ const AAD_PRICE: &[u8] = b"fathom/purchase/price/v1";
 /// from the tenant key, so rotating the purchases key never touches a hash.
 const INDEX_LABEL: &[u8] = b"fathom purchases index 1|";
 
+/// The HKDF label of the key a "record another delivery" reason is digested under for the chain
+/// (decisions 7.4 and 8.2).
+const ANYWAY_LABEL: &[u8] = b"fathom purchases recorded anyway 1|";
+
+/// The longest amount: 12 digits, a point and 4 more. Each is padded to it with spaces inside
+/// the sealed body, so the ciphertext's length does not give the number of digits (1.4).
+const AMOUNT_WIDTH: usize = 17;
+
 pub const MAX_LINES: i64 = 500;
 pub const MAX_QUANTITY: i64 = 100_000;
 
@@ -650,6 +658,13 @@ fn po_hash(auth: &Authority<'_>, po: &str) -> Option<Vec<u8>> {
     fact_hash(auth, b"po-number", po)
 }
 
+/// What the chain holds of a reason for recording a number that is already there. The reason
+/// is typed text, so it is sealed with its slips and never put on the chain.
+pub(crate) fn anyway_digest(auth: &Authority<'_>, reason: &str) -> String {
+    let key = derived_key(auth, ANYWAY_LABEL);
+    crypto::hex(&crypto::mac(key.expose(), reason.as_bytes()))
+}
+
 fn supplier_aad(tenant: &str, id: &str, revision: i64, by: &str, epoch: i32) -> Vec<u8> {
     let revision = revision.to_string();
     org_sealed::aad(
@@ -1218,7 +1233,7 @@ async fn price_side(
         let aad = line_aad(AAD_PRICE, &tenant, purchase, &line, revision, &by, epoch);
         let mut body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
         let price = Price {
-            amount: str_of(&mut body, "amount")?,
+            amount: str_of(&mut body, "amount")?.trim_end().to_string(),
             currency: str_of(&mut body, "currency")?,
         };
         out.insert(
@@ -1449,8 +1464,8 @@ pub(crate) async fn insert_started(
     tx.execute(
         "INSERT INTO purchases \
              (organisation_id, id, typed_name_hash, created_by, updated_by, key_epoch, nonce, \
-              ciphertext) \
-         VALUES ($1, $2, $3, $4, $4, $5, $6, $7)",
+              ciphertext, from_slip) \
+         VALUES ($1, $2, $3, $4, $4, $5, $6, $7, true)",
         &[
             &tenant,
             &id,
@@ -1607,7 +1622,7 @@ async fn rewrite(
                 closed_by = CASE WHEN $10 THEN $6 WHEN $11 THEN NULL ELSE closed_by END, \
                 closed_at = CASE WHEN $10 THEN now() WHEN $11 THEN NULL ELSE closed_at END, \
                 voided_by = CASE WHEN $12 THEN $6 ELSE voided_by END, \
-                voided_at = CASE WHEN $12 THEN now() ELSE voided_at END, \
+                voided_at = CASE WHEN $12 THEN clock_timestamp() ELSE voided_at END, \
                 typed_name_hash = $13 \
           WHERE organisation_id = $1 AND id = $2",
         &[
@@ -1650,6 +1665,7 @@ pub async fn change(
     let row = locked_at(tx, &tenant, purchase, if_version).await?;
     supplier_exists(tx, &tenant, supplier).await?;
     let hash = po_hash(auth, &header.po_number);
+    let mut digest = None;
     if row.state == State::Voided {
         let (was, _) = row.words(tx, &tenant, &mut Opener::new(auth)).await?;
         let emptied = Header {
@@ -1666,7 +1682,9 @@ pub async fn change(
             let was = row.name_hash(tx, &tenant).await?;
             let new = supplier_name_hash(tx, &tenant, supplier).await?;
             if let (Some(new), true) = (&new, new != was) {
-                purchase_slips::refuse_joined(tx, auth, purchase, new, &reason).await?;
+                if purchase_slips::refuse_joined(tx, auth, purchase, new, &reason).await? {
+                    digest = Some(anyway_digest(auth, &reason));
+                }
             }
         }
     }
@@ -1681,7 +1699,9 @@ pub async fn change(
         row.state,
     )
     .await?;
-    record(tx, auth, &[("purchase", purchase), ("supplier", supplier)]).await?;
+    let mut of = vec![("purchase", purchase), ("supplier", supplier)];
+    of.extend(digest.as_deref().map(|d| ("reasonDigest", d)));
+    record(tx, auth, &of).await?;
     view(tx, auth, &access, purchase).await
 }
 
@@ -1928,8 +1948,9 @@ pub async fn set_price(
         )
         .await?
         .get(0);
+    let amount = format!("{:<AMOUNT_WIDTH$}", price.amount);
     let body = object(vec![
-        ("amount", text(&price.amount)),
+        ("amount", text(&amount)),
         ("currency", text(&price.currency)),
     ]);
     let sealed = seal(tx, auth, &body, |e| {

@@ -2,7 +2,8 @@
 //!
 //! - **Three kinds.** `order` (the PO and what came with it), `slip` and `slip_priced`. Someone
 //!   with Receive alone is only ever listed, or given, `slip`; the queries for them name it, so
-//!   no other kind is read for them at all.
+//!   no other kind is read for them at all. A deleted file is not listed to them.
+//! - **A name ends in the extension of the type its content is**, whoever typed it.
 //! - **Each kind is counted by itself**, on a purchase and across the organisation, so a refused
 //!   upload says nothing about another kind. Counted under the organisation's list lock.
 //! - **Sealed under the purchases key**, the bytes and the name each bound to the organisation,
@@ -23,6 +24,7 @@ use crate::crypto;
 use crate::designs::{self, FileMedia};
 use crate::grants::{Authority, AuthorityError};
 use crate::ids;
+use crate::image_clean::ImageKind;
 use crate::keys;
 use crate::org_sealed;
 use crate::purchase_access::{self, Need};
@@ -390,7 +392,8 @@ async fn listed(
         .query(
             &format!(
                 "SELECT {COLUMNS} FROM purchase_files \
-                  WHERE organisation_id = $1 AND purchase_id = $2 AND ($3 OR kind = 'slip') \
+                  WHERE organisation_id = $1 AND purchase_id = $2 \
+                    AND ($3 OR (kind = 'slip' AND deleted_at IS NULL)) \
                   ORDER BY added_at, id"
             ),
             &[&tenant(auth), &purchase, &!slips_only],
@@ -403,7 +406,7 @@ async fn listed(
     Ok(out)
 }
 
-/// The files of kind `slip`, and no other.
+/// The files of kind `slip` that are not deleted, and no other.
 pub(crate) async fn slip_files(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -463,6 +466,28 @@ pub async fn read(
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
+
+/// `name` ending in `.extension`, at most [`MAX_NAME_CHARS`]. An extension the uploader typed
+/// (up to 8 letters and digits after the last point, at least one a letter) is replaced. Empty
+/// when nothing else is left of the name.
+fn ending_in(name: &str, extension: &str) -> String {
+    let edge = |c: char| c == '.' || c.is_whitespace();
+    let mut base = name.trim_end_matches(edge);
+    if let Some((before, last)) = base.rsplit_once('.') {
+        if (1..=8).contains(&last.len())
+            && last.bytes().all(|b| b.is_ascii_alphanumeric())
+            && last.bytes().any(|b| b.is_ascii_alphabetic())
+        {
+            base = before.trim_end_matches(edge);
+        }
+    }
+    if base.is_empty() {
+        return String::new();
+    }
+    let room = MAX_NAME_CHARS - extension.len() - 1;
+    let base: String = base.chars().take(room).collect();
+    format!("{}.{extension}", base.trim_end_matches(edge))
+}
 
 /// Room for one more file of `kind` and `bytes` on this purchase. Under the list lock.
 async fn room_for(
@@ -533,18 +558,28 @@ pub async fn add(
         String::new()
     };
     // A picture is rewritten with only what draws it, whatever the browser sent.
-    let stored: Cow<'_, [u8]> = if media == FileMedia::Image {
+    // `ends`: the extension of the type the content is, which the stored name takes.
+    let (stored, ends): (Cow<'_, [u8]>, &str) = if media == FileMedia::Image {
         let body = bytes.to_vec();
         let cleaned = tokio::task::spawn_blocking(move || crate::image_clean::clean(&body))
             .await
             .ok()
             .and_then(Result::ok)
             .ok_or(not_taken)?;
-        Cow::Owned(cleaned.bytes)
+        let ends = match cleaned.kind {
+            ImageKind::Jpeg => "jpg",
+            ImageKind::Png => "png",
+            ImageKind::Gif => "gif",
+            ImageKind::Webp => "webp",
+        };
+        (Cow::Owned(cleaned.bytes), ends)
     } else {
-        Cow::Borrowed(bytes)
+        (Cow::Borrowed(bytes), "pdf")
     };
     let size = stored.len() as i64;
+    let name = ending_in(&name, ends);
+    // The gate reads the name as it will be stored, too.
+    let name = typed(&name, MAX_NAME_CHARS, "file name", false)?;
 
     let (tenant, by) = (tenant(auth), actor(auth));
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
@@ -583,7 +618,7 @@ pub async fn add(
             (_, FileMedia::Image) => "Slip photo",
             _ => "Slip file",
         };
-        format!("{what} {}", before + 1)
+        format!("{what} {}.{ends}", before + 1)
     } else {
         name
     };

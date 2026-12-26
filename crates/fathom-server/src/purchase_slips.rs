@@ -10,6 +10,8 @@
 //!   receive id answers as before; the same supplier and slip number is refused; what a number
 //!   cannot settle is asked.
 //! - Nothing here has a price, so both levels are told the same about a slip.
+//! - Unit rows are never removed, so a slip and one person's day without Edit are capped by the
+//!   rows made (1.7); so is how many purchases a day someone without Edit may start (1.2).
 //!
 //! Lock order (decision 7.3): Unsorted entries by id, the purchase list, purchases by id, and the
 //! organisation's chain last.
@@ -47,6 +49,12 @@ const RECEIVE_LABEL: &[u8] = b"fathom purchases receive 1|";
 
 pub const MAX_SLIPS: i64 = 200;
 pub const MAX_UNITS: usize = 1_000;
+/// Unit rows a slip may ever have, those a correction removed included (decision 1.7).
+pub const MAX_UNIT_ROWS: i64 = 2_000;
+/// Unit rows one person without Edit may make in 24 hours, by recording and correcting (1.7).
+pub const MAX_DAY_UNITS: i64 = 10_000;
+/// Slip-started purchases one person without Edit may make in 24 hours (1.2).
+pub const MAX_DAY_STARTED: i64 = 60;
 /// Slip-started purchases that may wait for a supplier at once, in all and from one person.
 pub const MAX_WAITING: i64 = 200;
 pub const MAX_WAITING_PER_PERSON: i64 = 20;
@@ -322,6 +330,34 @@ fn shown_ids(raw: &[String]) -> Result<BTreeSet<String>, PurchaseError> {
 
 fn too_many_units() -> PurchaseError {
     PurchaseError::Full("a slip takes up to 1,000 units")
+}
+
+/// Room for `adding` more unit rows in the caller's 24 hours; Edit has no such cap. Under the
+/// list lock, so that two requests cannot both take the last of it.
+async fn within_day_units(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    access: &Access,
+    adding: usize,
+) -> Result<(), PurchaseError> {
+    if access.levels.contains(&Level::Edit) || adding == 0 {
+        return Ok(());
+    }
+    let made: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM purchase_units \
+              WHERE organisation_id = $1 AND created_by = $2 \
+                AND created_at > clock_timestamp() - interval '24 hours'",
+            &[&tenant(auth), &actor(auth)],
+        )
+        .await?
+        .get(0);
+    if made + adding as i64 > MAX_DAY_UNITS {
+        return Err(PurchaseError::Full(
+            "you can record up to 10,000 units in a day",
+        ));
+    }
+    Ok(())
 }
 
 fn backorders(raw: &[Backorder]) -> Result<Vec<Backorder>, PurchaseError> {
@@ -1019,17 +1055,18 @@ pub(crate) async fn refuse_renamed(
 
 /// Before `purchase` is joined to a supplier whose name hashes to `new`. Under the list lock.
 /// With a `reason` the join goes ahead, and each of its slips that clashes keeps it (8.2, 8.4).
+/// Answers whether the reason was used.
 pub(crate) async fn refuse_joined(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
     purchase: &str,
     new: &[u8],
     reason: &str,
-) -> Result<(), PurchaseError> {
+) -> Result<bool, PurchaseError> {
     let found = refuse_moved(tx, auth, "mp.id = $2", "p.id <> $2", purchase, new).await;
     match found {
         Err(PurchaseError::SlipRecorded(_)) if !reason.is_empty() => {}
-        other => return other,
+        other => return other.map(|()| false),
     }
     let tenant = tenant(auth);
     let mine: Vec<String> = tx
@@ -1055,7 +1092,7 @@ pub(crate) async fn refuse_joined(
         body.reason = reason.to_string();
         rewrite_slip(tx, auth, &row, &body, &row.number_hash, false).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1339,6 +1376,7 @@ pub async fn record(
     if held >= MAX_SLIPS {
         return Err(PurchaseError::Full("a purchase takes up to 200 slips"));
     }
+    within_day_units(tx, auth, &access, units.len()).await?;
     let words: Vec<LineText> = new_lines.iter().map(|(w, _)| w.clone()).collect();
     let new_ids = purchases::insert_lines(tx, auth, purchase, &words).await?;
     let backorders = backorders
@@ -1364,6 +1402,7 @@ pub async fn record(
             serial,
         })
         .collect();
+    let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     let body = SlipBody {
         number,
         reason: if overridden { reason } else { String::new() },
@@ -1372,13 +1411,9 @@ pub async fn record(
     let slip = insert_slip(tx, auth, purchase, &receive, &digest, &number_hash, &body).await?;
     insert_units(tx, auth, purchase, &slip, &units).await?;
     purchases::touch(tx, auth, purchase).await?;
-    purchases::record_as(
-        tx,
-        auth,
-        EntryType::PurchaseReceived,
-        &[("purchase", purchase), ("slip", &slip)],
-    )
-    .await?;
+    let mut of = vec![("purchase", purchase), ("slip", slip.as_str())];
+    of.extend(anyway.as_deref().map(|d| ("reasonDigest", d)));
+    purchases::record_as(tx, auth, EntryType::PurchaseReceived, &of).await?;
     received(tx, auth, &access, purchase, slip).await
 }
 
@@ -1447,16 +1482,22 @@ pub async fn start_from_slip(
     let number_hash = number_hash(auth, &number);
     let name = purchases::supplier_hash(auth, &supplier);
     let overridden = refuse_duplicates(tx, auth, &number_hash, &name, &reason, &shown).await?;
-    // Waiting: no supplier joined yet, neither closed nor voided, and with a slip that is not
-    // voided. Under the list lock.
+    // Waiting: no supplier joined yet, not closed, and either not voided with a slip that is
+    // not voided, or voided (or all its slips voided) within the last 24 hours, so that voiding
+    // does not make room at once. Under the list lock.
     let waiting = tx
         .query_one(
             "SELECT count(*), count(*) FILTER (WHERE p.created_by = $2) FROM purchases p \
-              WHERE p.organisation_id = $1 AND p.supplier_id IS NULL AND p.voided_at IS NULL \
-                AND p.closed_at IS NULL \
-                AND EXISTS (SELECT 1 FROM purchase_slips sl \
-                             WHERE sl.organisation_id = p.organisation_id \
-                               AND sl.purchase_id = p.id AND sl.voided_at IS NULL)",
+              WHERE p.organisation_id = $1 AND p.supplier_id IS NULL AND p.closed_at IS NULL \
+                AND ((p.voided_at IS NULL \
+                      AND EXISTS (SELECT 1 FROM purchase_slips sl \
+                                   WHERE sl.organisation_id = p.organisation_id \
+                                     AND sl.purchase_id = p.id AND sl.voided_at IS NULL)) \
+                     OR greatest(p.voided_at, \
+                                 (SELECT max(sl.voided_at) FROM purchase_slips sl \
+                                   WHERE sl.organisation_id = p.organisation_id \
+                                     AND sl.purchase_id = p.id)) \
+                        > clock_timestamp() - interval '24 hours')",
             &[&tenant, &actor(auth)],
         )
         .await?;
@@ -1470,9 +1511,27 @@ pub async fn start_from_slip(
             "20 purchases you started from a slip are already waiting for a supplier",
         ));
     }
+    if !access.levels.contains(&Level::Edit) {
+        let today: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM purchases \
+                  WHERE organisation_id = $1 AND created_by = $2 AND from_slip \
+                    AND created_at > clock_timestamp() - interval '24 hours'",
+                &[&tenant, &actor(auth)],
+            )
+            .await?
+            .get(0);
+        if today >= MAX_DAY_STARTED {
+            return Err(PurchaseError::Full(
+                "you can start up to 60 purchases from a slip in a day",
+            ));
+        }
+    }
+    within_day_units(tx, auth, &access, units.len()).await?;
 
     let words: Vec<LineText> = lines.iter().map(|(w, _)| w.clone()).collect();
     let (purchase, line_ids) = purchases::insert_started(tx, auth, &supplier, &words).await?;
+    let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     let body = SlipBody {
         number,
         reason: if overridden { reason } else { String::new() },
@@ -1498,13 +1557,9 @@ pub async fn start_from_slip(
         })
         .collect();
     insert_units(tx, auth, &purchase, &slip, &units).await?;
-    purchases::record_as(
-        tx,
-        auth,
-        EntryType::PurchaseReceived,
-        &[("purchase", &purchase), ("slip", &slip)],
-    )
-    .await?;
+    let mut of = vec![("purchase", purchase.as_str()), ("slip", slip.as_str())];
+    of.extend(anyway.as_deref().map(|d| ("reasonDigest", d)));
+    purchases::record_as(tx, auth, EntryType::PurchaseReceived, &of).await?;
     received(tx, auth, &access, &purchase, slip).await
 }
 
@@ -1540,7 +1595,7 @@ async fn rewrite_slip(
             SET number_hash = $3, revision = $4, updated_by = $5, updated_at = clock_timestamp(), \
                 key_epoch = $6, nonce = $7, ciphertext = $8, \
                 voided_by = CASE WHEN $9 THEN $5 ELSE voided_by END, \
-                voided_at = CASE WHEN $9 THEN now() ELSE voided_at END \
+                voided_at = CASE WHEN $9 THEN clock_timestamp() ELSE voided_at END \
           WHERE organisation_id = $1 AND id = $2",
         &[
             &tenant,
@@ -1621,13 +1676,16 @@ pub async fn correct_number(
     at_version(&on, if_version)?;
     let mut body = row.body(tx, &tenant, &mut Opener::new(auth)).await?;
     body.number = number;
+    let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     // The reason belongs to the number it kept.
     if changed {
         body.reason = if overridden { reason } else { String::new() };
     }
     rewrite_slip(tx, auth, &row, &body, &hash, false).await?;
     purchases::touch(tx, auth, purchase).await?;
-    purchases::record(tx, auth, &[("purchase", purchase), ("slip", slip)]).await?;
+    let mut of = vec![("purchase", purchase), ("slip", slip)];
+    of.extend(anyway.as_deref().map(|d| ("reasonDigest", d)));
+    purchases::record(tx, auth, &of).await?;
     purchases::view(tx, auth, &access, purchase).await
 }
 
@@ -1670,6 +1728,8 @@ pub async fn correct_units(
         ));
     }
 
+    // The list lock for the day's cap, which counts across purchases.
+    org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
     let (on, row) = locked_slip(tx, auth, &access, purchase, slip).await?;
     // Read after the purchase lock, by the clock and not the transaction's start.
     let held: bool = tx
@@ -1723,6 +1783,23 @@ pub async fn correct_units(
             }),
             Some(id) => again.push((id, i as i32, line, serial)),
         }
+    }
+    if !fresh.is_empty() {
+        // Removed rows stay, so they are counted too. Under the purchase lock.
+        let rows: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM purchase_units \
+                  WHERE organisation_id = $1 AND purchase_id = $2 AND slip_id = $3",
+                &[&tenant, &purchase, &slip],
+            )
+            .await?
+            .get(0);
+        if rows + fresh.len() as i64 > MAX_UNIT_ROWS {
+            return Err(PurchaseError::Full(
+                "a slip keeps up to 2,000 units, the ones corrected away included",
+            ));
+        }
+        within_day_units(tx, auth, &access, fresh.len()).await?;
     }
     let bodies: Vec<Json> = again
         .iter()

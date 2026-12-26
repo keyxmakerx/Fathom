@@ -1181,6 +1181,39 @@ async fn a_voided_purchase_takes_no_change_but_emptying_its_contact_line() {
 }
 
 #[tokio::test]
+async fn the_smallest_and_the_largest_amount_are_sealed_at_the_same_length() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let org = an_org(&pool, &ring, 1).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &org.stewards[0]).await;
+    let f = seed(&editor, &org).await;
+    let amounts = ["0", "7.5", "999999999999.9999"];
+    for (version, amount) in amounts.iter().enumerate() {
+        let priced = f.price(&editor, version as i64, amount).await;
+        assert_eq!(
+            &text_at(&priced, &["purchase", "lines", "0", "price", "amount"]),
+            amount
+        );
+    }
+    let lengths: Vec<i64> = support::superuser_client_on_test_database()
+        .await
+        .query(
+            "SELECT octet_length(ciphertext)::bigint FROM purchase_prices \
+              WHERE organisation_id = $1 ORDER BY revision",
+            &[&org.id.to_string()],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(lengths.len(), 3);
+    // Amount and currency are the whole body.
+    assert!(lengths.iter().all(|l| *l == lengths[0]), "{lengths:?}");
+}
+
+#[tokio::test]
 async fn the_501st_line_is_refused() {
     let pool = support::migrated_pool().await;
     let ring = ring();

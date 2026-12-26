@@ -20,6 +20,11 @@ GRANT UPDATE (typed_name_hash) ON purchases TO fathom_app;
 -- The waiting caps count these (1.2).
 CREATE INDEX IF NOT EXISTS purchases_waiting_idx
     ON purchases (organisation_id, created_by) WHERE supplier_id IS NULL;
+-- Whether a slip started the purchase. Set at the INSERT and never changed: the day's cap counts
+-- these although a supplier has been joined since (1.2).
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS from_slip boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS purchases_from_slip_idx
+    ON purchases (organisation_id, created_by, created_at) WHERE from_slip;
 
 -- ---------------------------------------------------------------------------
 -- B. Slips.
@@ -106,6 +111,9 @@ CREATE TABLE IF NOT EXISTS purchase_units (
 );
 CREATE INDEX IF NOT EXISTS purchase_units_slip_idx
     ON purchase_units (organisation_id, purchase_id, slip_id);
+-- The day's cap on the rows one person makes counts these (1.7).
+CREATE INDEX IF NOT EXISTS purchase_units_made_idx
+    ON purchase_units (organisation_id, created_by, created_at);
 -- An entry holds one unit's offer.
 CREATE UNIQUE INDEX IF NOT EXISTS purchase_units_offer_idx
     ON purchase_units (organisation_id, offer_entry_id) WHERE offer_entry_id IS NOT NULL;
