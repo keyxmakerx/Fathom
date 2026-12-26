@@ -1007,6 +1007,9 @@ pub async fn use_token_for_source(
     design: &str,
     source: &str,
 ) -> Result<UsedLogin, VaultError> {
+    // Draw on the design is not enough to send a login somewhere: the person who starts the read
+    // must hold the login themselves (#579; the same rule as an organisation-wide login).
+    require_holds(tx, auth, credential).await?;
     let (login, _) = open_for(
         tx,
         auth,

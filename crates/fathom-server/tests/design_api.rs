@@ -14102,13 +14102,37 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     let (status, body) = post(addr, steward, &sources, outside.as_bytes()).await;
     assert_ne!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("outside every management range"));
+    // A login nobody holds is refused: a Steward lists only a login they can open themselves (#579).
     let (status, body) = post(addr, steward, &sources, inside.as_bytes()).await;
-    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
-    let added = String::from_utf8_lossy(&body).to_string();
-    assert!(
-        added.contains("\"path\":\"/zabbix/api_jsonrpc.php\""),
-        "{added}"
+    assert_eq!(status, "404", "{}", String::from_utf8_lossy(&body));
+    // A source that existed before the seal (marked legacy by migration 0312) is sealed once as
+    // the server starts, and read from then on.
+    let source_id = fathom_server::ids::new_ulid().to_string();
+    {
+        let su = support::superuser_client_on_test_database().await;
+        su.execute(
+            "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+                 login, added_by, legacy) \
+             VALUES ($1, $2, 'zabbix', 'Zabbix', '10.20.1.5', 443, '/zabbix/api_jsonrpc.php', $3, $4, true)",
+            &[
+                &org.to_string(),
+                &source_id,
+                &login,
+                &steward.account.to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let (status, _) = call(addr, steward, "GET", &sources, b"").await;
+    assert_ne!(status, "200", "an unsealed source is not trusted");
+    assert_eq!(
+        fathom_server::discovery::seal_legacy_sources(&pool, &ring)
+            .await
+            .unwrap(),
+        1
     );
+    let added = format!(r#""path":"/zabbix/api_jsonrpc.php","id":"{source_id}""#);
     let (status, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
@@ -14117,17 +14141,11 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
         assert_eq!(status, "403");
         assert!(!String::from_utf8_lossy(&body).contains("10.20.1.5"));
     }
-    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1);
 
     // The design's Found list: the organisation's Steward picks the source and hides a find;
     // what the list is worked out from comes back. Nobody else touches it, not even a Steward
     // of the design's own folder, and a refusal does not say whether the source exists.
-    let source_id = added
-        .split("\"id\":\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .expect("the new source's id")
-        .to_string();
+    let _ = &added;
     let found = format!("/organisations/{org}/designs/{design}/found");
     let choices = format!("{found}/choices");
     let pick = format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#);
@@ -14222,7 +14240,7 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     assert_eq!(status, "200");
     let (_, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(body, b"{\"sources\":[]}\n");
-    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1); // removed; the legacy row was never filed as added
 }
 
 /// A reader that answers ping and a NetBird first contact: one certificate and one issuing key.

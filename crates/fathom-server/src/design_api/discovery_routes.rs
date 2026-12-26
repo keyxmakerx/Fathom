@@ -89,7 +89,7 @@ async fn sources_handler(
     let list = in_org!(state, signed, organisation, |tx, auth, _keys| {
         // Addresses and token ids of organisation-wide sources: the organisation's Steward only.
         discovery::steward(&tx, &auth, discovery::SOURCES_NEED_A_STEWARD).await?;
-        discovery::sources(&tx, &auth.ctx.tenant().to_string()).await?
+        discovery::sources(&tx, auth.ring, &auth.ctx.tenant().to_string()).await?
     });
     Ok(json_response(Json::Obj(BTreeMap::from([(
         "sources".to_string(),
@@ -228,7 +228,7 @@ async fn choices_handler(
         discovery::steward(&tx, &auth, discovery::FOUND_NEEDS_A_STEWARD).await?;
         let organisation = auth.ctx.tenant().to_string();
         if let Some(Some(id)) = &source {
-            if !discovery::sources(&tx, &organisation)
+            if !discovery::sources(&tx, auth.ring, &organisation)
                 .await?
                 .iter()
                 .any(|s| &s.id == id)

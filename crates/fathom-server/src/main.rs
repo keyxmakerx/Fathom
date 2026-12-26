@@ -71,6 +71,15 @@ async fn serve() -> Result<ExitCode, ExitCode> {
     register_keys(&pool, &ring).await?;
 
     let deployment = start_site_chain(&pool, &ring).await?;
+    // Monitoring sources that predate their seal are sealed once, as they stand, before anything
+    // is served (migration 0312). A failure leaves them unread, never trusted.
+    match fathom_server::discovery::seal_legacy_sources(&pool, &ring).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(sealed = n, "monitoring sources sealed"),
+        Err(e) => {
+            tracing::error!(error = ?e, "monitoring sources could not be sealed; they stay unread")
+        }
+    }
     start_shippers(&config, &pool, &ring, &deployment);
 
     // ---- Sessions, and the first routes that need one ----

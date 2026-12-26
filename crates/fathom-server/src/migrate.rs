@@ -736,6 +736,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    // Zabbix source rows sealed; rows from before are sealed once at start-up (#579).
+    Migration {
+        version: 312,
+        name: "0312_source_seal.sql",
+        sql: include_str!("../migrations/0312_source_seal.sql"),
+    },
     // NetBird hosts a Steward lets Fathom read, and the public-host setting (ADR-0114).
     Migration {
         version: 335,

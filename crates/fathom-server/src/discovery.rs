@@ -31,12 +31,13 @@ use std::time::{Duration, Instant};
 use deadpool_postgres::Transaction;
 use fathom_canon::Json;
 
-use crate::authority::Capability;
+use crate::authority::{self, Capability, RowFacts};
 use crate::chain::EntryType;
 use crate::chains;
 use crate::device_read::{Range, Settings};
 use crate::device_reading::{self as reading, aad, ReadingKeys, Target};
-use crate::grants::Authority;
+use crate::grants::{self, Authority};
+use crate::keys::KeyRing;
 use crate::vault::{entry_metadata, VaultError};
 
 /// The systems a source can be.
@@ -112,6 +113,10 @@ pub struct Source {
     pub login: String,
     pub added_by: String,
     pub added_at_ms: i64,
+    /// 1 when added, 2 once removed: part of the row's seal.
+    pub version: i32,
+    /// The chain entry that filed the row's last change: part of the row's seal.
+    pub seq: i64,
 }
 
 impl Source {
@@ -175,7 +180,9 @@ impl Source {
             }
         }
         let login = text("login").ok_or("choose the vault login that holds the API token")?;
-        if !is_ulid(&login) {
+        // A vault login's id is `cred_` and a ULID. A bare ULID (what a test or an old row held)
+        // is accepted as it was, and is refused later if no such login exists.
+        if !is_ulid(login.strip_prefix("cred_").unwrap_or(&login)) {
             return Err("the login is a vault login's id");
         }
         Ok(Source {
@@ -190,6 +197,8 @@ impl Source {
             login,
             added_by: String::new(),
             added_at_ms: 0,
+            version: 0,
+            seq: 0,
         })
     }
 
@@ -231,10 +240,47 @@ impl Source {
 }
 
 const SOURCE_COLUMNS: &str = "id, system, name, address, port, path, tls_name, ca_pem, login, \
-    added_by, (extract(epoch from added_at) * 1000)::bigint";
+    added_by, (extract(epoch from added_at) * 1000)::bigint, row_version, chain_seq, row_seal";
 
-fn source_from_row(r: &tokio_postgres::Row) -> Result<Source, VaultError> {
-    Ok(Source {
+/// What a source's seal covers: everything that decides where a login goes and what is trusted
+/// there, and whether the source is listed at all (#579 and the director's check, 2026-12-26).
+fn state_of(x: &Source, removed: bool) -> Vec<u8> {
+    Json::Obj(BTreeMap::from([
+        ("address".to_string(), s(&x.address.to_string())),
+        ("ca".to_string(), opt(&x.ca)),
+        ("login".to_string(), s(&x.login)),
+        ("name".to_string(), s(&x.name)),
+        ("path".to_string(), s(&x.path)),
+        ("port".to_string(), Json::Int(i64::from(x.port))),
+        ("removed".to_string(), Json::Bool(removed)),
+        ("system".to_string(), s(&x.system)),
+        ("tlsName".to_string(), opt(&x.tls_name)),
+    ]))
+    .to_canonical_bytes()
+}
+
+fn seal_of(ring: &KeyRing, organisation: &str, x: &Source, removed: bool) -> [u8; 32] {
+    authority::row_seal(
+        &grants::row_key_for(ring, organisation),
+        &RowFacts {
+            table: "device_read_sources",
+            row_id: &format!("{organisation}/{}", x.id),
+            chain_seq: x.seq,
+            row_version: x.version,
+            row_state: &state_of(x, removed),
+        },
+    )
+}
+
+/// The row as stored, read only if its seal verifies. A row with no seal is refused too: the
+/// ones that predate the seal are sealed once at start-up ([`seal_legacy_sources`]), and nothing
+/// that appears unsealed after that is trusted.
+fn source_from_row(
+    r: &tokio_postgres::Row,
+    ring: &KeyRing,
+    organisation: &str,
+) -> Result<Source, VaultError> {
+    let x = Source {
         id: r.get(0),
         system: r.get(1),
         name: r.get(2),
@@ -249,12 +295,25 @@ fn source_from_row(r: &tokio_postgres::Row) -> Result<Source, VaultError> {
         login: r.get(8),
         added_by: r.get(9),
         added_at_ms: r.get(10),
-    })
+        version: r.get(11),
+        seq: r.get(12),
+    };
+    let stored: Option<Vec<u8>> = r.get(13);
+    if stored.as_deref() != Some(&seal_of(ring, organisation, &x, false)[..]) {
+        return Err(VaultError::Corrupt(
+            "a monitoring source's seal does not verify: it was changed or added outside Fathom, so nothing is sent to it",
+        ));
+    }
+    Ok(x)
 }
 
 /// The organisation's sources in use, oldest first. Anyone in the organisation sees the list;
 /// the token behind each never leaves the vault.
-pub async fn sources(tx: &Transaction<'_>, organisation: &str) -> Result<Vec<Source>, VaultError> {
+pub async fn sources(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+) -> Result<Vec<Source>, VaultError> {
     let rows = tx
         .query(
             &format!(
@@ -264,11 +323,14 @@ pub async fn sources(tx: &Transaction<'_>, organisation: &str) -> Result<Vec<Sou
             &[&organisation],
         )
         .await?;
-    rows.iter().map(source_from_row).collect()
+    rows.iter()
+        .map(|r| source_from_row(r, ring, organisation))
+        .collect()
 }
 
 async fn source(
     tx: &Transaction<'_>,
+    ring: &KeyRing,
     organisation: &str,
     id: &str,
 ) -> Result<Option<Source>, VaultError> {
@@ -280,8 +342,98 @@ async fn source(
         &[&organisation, &id],
     )
     .await?
-    .map(|r| source_from_row(&r))
+    .map(|r| source_from_row(&r, ring, organisation))
     .transpose()
+}
+
+/// Seals, once, the sources that existed before the seal did (migration `0312` marked them
+/// `legacy`). SQL cannot make the seal, which needs the organisation's row key, so the server
+/// does it as it starts, before it serves anything: each such row is sealed **as it stands**.
+/// Whatever was done to it before this upgrade is not detectable (it is trusted exactly as it was
+/// the day before); whatever is done from now on is. A row that is unsealed and not marked
+/// `legacy` (added by hand in the database) is never sealed here and fails closed at every read.
+/// Answers how many rows were sealed.
+pub async fn seal_legacy_sources(
+    pool: &deadpool_postgres::Pool,
+    ring: &KeyRing,
+) -> Result<usize, VaultError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|_| VaultError::Corrupt("the database pool"))?;
+    let tx = client.transaction().await?;
+    tx.execute(
+        "SELECT set_config('app.design_capability', 'no', true)",
+        &[],
+    )
+    .await?;
+    tx.execute(
+        "SELECT set_config('app.source_seal_custody', 'yes', true)",
+        &[],
+    )
+    .await?;
+    let orgs: Vec<String> = tx
+        .query(
+            "SELECT DISTINCT organisation_id FROM device_read_sources \
+              WHERE legacy AND row_seal IS NULL ORDER BY organisation_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    tx.commit().await?;
+    let mut sealed = 0;
+    for org in orgs {
+        let mut client = pool
+            .get()
+            .await
+            .map_err(|_| VaultError::Corrupt("the database pool"))?;
+        let tx = client.transaction().await?;
+        tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&org])
+            .await?;
+        let rows = tx
+            .query(
+                &format!(
+                    "SELECT {SOURCE_COLUMNS}, removed_at IS NOT NULL FROM device_read_sources \
+                      WHERE organisation_id = $1 AND legacy AND row_seal IS NULL ORDER BY id"
+                ),
+                &[&org],
+            )
+            .await?;
+        for r in &rows {
+            let removed: bool = r.get(14);
+            let x = Source {
+                id: r.get(0),
+                system: r.get(1),
+                name: r.get(2),
+                address: r
+                    .get::<_, String>(3)
+                    .parse()
+                    .map_err(|_| VaultError::Corrupt("a source's address"))?,
+                port: u16::try_from(r.get::<_, i32>(4))
+                    .map_err(|_| VaultError::Corrupt("a port"))?,
+                path: r.get(5),
+                tls_name: r.get(6),
+                ca: r.get(7),
+                login: r.get(8),
+                added_by: r.get(9),
+                added_at_ms: r.get(10),
+                version: r.get(11),
+                seq: r.get(12),
+            };
+            let seal = seal_of(ring, &org, &x, removed);
+            sealed += tx
+                .execute(
+                    "UPDATE device_read_sources SET row_seal = $3, legacy = false \
+                      WHERE organisation_id = $1 AND id = $2 AND legacy AND row_seal IS NULL",
+                    &[&org, &x.id, &seal.to_vec()],
+                )
+                .await? as usize;
+        }
+        tx.commit().await?;
+    }
+    Ok(sealed)
 }
 
 async fn file_source_set(
@@ -289,8 +441,8 @@ async fn file_source_set(
     auth: &Authority<'_>,
     source: &Source,
     action: &str,
-) -> Result<(), VaultError> {
-    chains::append_org(
+) -> Result<i64, VaultError> {
+    let appended = chains::append_org(
         tx,
         auth.ring,
         auth.ctx,
@@ -307,7 +459,7 @@ async fn file_source_set(
         ),
     )
     .await?;
-    Ok(())
+    Ok(appended.seq)
 }
 
 /// A Steward adds a source. Answers it with its new id.
@@ -318,17 +470,22 @@ pub async fn add_source(
 ) -> Result<Source, VaultError> {
     steward(tx, auth, SOURCES_NEED_A_STEWARD).await?;
     let organisation = auth.ctx.tenant().to_string();
-    if sources(tx, &organisation).await?.len() >= MAX_SOURCES {
+    if sources(tx, auth.ring, &organisation).await?.len() >= MAX_SOURCES {
         return Err(VaultError::NotAllowed(
             "an organisation keeps at most 16 sources",
         ));
     }
+    // A Steward lists a login only if they can open it themselves (#579).
+    crate::vault_fathom::require_holds(tx, auth, &new.login).await?;
     new.id = crate::ids::new_ulid().to_string();
     new.added_by = auth.ctx.actor().to_string();
+    new.version = 1;
+    new.seq = file_source_set(tx, auth, &new, "added").await?;
+    let seal = seal_of(auth.ring, &organisation, &new, false);
     tx.execute(
         "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
-             tls_name, ca_pem, login, added_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             tls_name, ca_pem, login, added_by, row_version, chain_seq, row_seal) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         &[
             &organisation,
             &new.id,
@@ -341,10 +498,12 @@ pub async fn add_source(
             &new.ca,
             &new.login,
             &new.added_by,
+            &new.version,
+            &new.seq,
+            &seal.to_vec(),
         ],
     )
     .await?;
-    file_source_set(tx, auth, &new, "added").await?;
     Ok(new)
 }
 
@@ -356,16 +515,27 @@ pub async fn remove_source(
 ) -> Result<(), VaultError> {
     steward(tx, auth, SOURCES_NEED_A_STEWARD).await?;
     let organisation = auth.ctx.tenant().to_string();
-    let Some(found) = source(tx, &organisation, id).await? else {
+    let Some(mut found) = source(tx, auth.ring, &organisation, id).await? else {
         return Err(VaultError::NotAllowed("there is no such source"));
     };
+    found.seq = file_source_set(tx, auth, &found, "removed").await?;
+    found.version += 1;
+    let seal = seal_of(auth.ring, &organisation, &found, true);
     tx.execute(
-        "UPDATE device_read_sources SET removed_by = $3, removed_at = now() \
+        "UPDATE device_read_sources SET removed_by = $3, removed_at = now(), \
+                row_version = $4, chain_seq = $5, row_seal = $6 \
           WHERE organisation_id = $1 AND id = $2 AND removed_at IS NULL",
-        &[&organisation, &id, &auth.ctx.actor().to_string()],
+        &[
+            &organisation,
+            &id,
+            &auth.ctx.actor().to_string(),
+            &found.version,
+            &found.seq,
+            &seal.to_vec(),
+        ],
     )
     .await?;
-    file_source_set(tx, auth, &found, "removed").await
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +793,7 @@ pub async fn found(
             ]))
         })
         .collect();
-    let list: Vec<Json> = sources(tx, &organisation)
+    let list: Vec<Json> = sources(tx, auth.ring, &organisation)
         .await?
         .iter()
         .map(|src| {
@@ -676,7 +846,7 @@ pub async fn prepare_source_read(
     let id = c.source.ok_or(VaultError::NotAllowed(
         "choose which monitoring system this design's Found list reads",
     ))?;
-    let src = source(tx, &organisation, &id)
+    let src = source(tx, auth.ring, &organisation, &id)
         .await?
         .ok_or(VaultError::NotAllowed(
             "that monitoring system was removed; choose another",
