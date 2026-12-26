@@ -17020,6 +17020,126 @@ async fn the_warranty_list_is_what_the_reader_may_read_sorted_windowed_and_paged
     assert_eq!(status, "403");
 }
 
+/// Save spares of these names, all ending in ten days, as the design's next version.
+async fn save_spares(
+    addr: SocketAddr,
+    estate: &Estate,
+    design: DesignId,
+    base: u32,
+    names: &[&str],
+) {
+    use fathom_ir::generated::ir_types::StockItemState;
+    use fathom_server::mail::warranty::date_of;
+
+    let end = date_of(now_unix().div_euclid(86_400) + 10);
+    let mut d = support::drawing::Drawing::new(204);
+    for name in names {
+        d.spare(name, StockItemState::Spare, &end);
+    }
+    let path = format!(
+        "/organisations/{}/designs/{design}/versions?base={base}",
+        estate.organisation
+    );
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &d.bytes());
+    let (status, why) = call(addr, &estate.steward, "POST", &path, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&why));
+}
+
+/// The names on the first page of `person`'s warranty list, sorted, and how many designs the
+/// index is behind on.
+async fn warranty_names(addr: SocketAddr, estate: &Estate, person: &Person) -> (Vec<String>, i64) {
+    let list = format!("/organisations/{}/work/warranties", estate.organisation);
+    let (status, body) = call(addr, person, "POST", &list, &canon(vec![])).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let mut names: Vec<String> = warranty_page(&body).0.into_iter().map(|i| i.1).collect();
+    names.sort();
+    (names, int_of(&parsed(&body), "behind"))
+}
+
+/// The sorted list is kept for a minute. A changed design and changed access both miss it, and
+/// two organisations never share one.
+#[tokio::test]
+async fn a_kept_warranty_list_never_outlives_a_change_of_design_or_access() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (near, first) = a_scope_and_design(&pool, &estate).await;
+    let (_, second) = a_scope_and_design(&pool, &estate).await;
+    let narrow = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "warranty-narrow",
+        near,
+        Capability::Read,
+    )
+    .await;
+    let (leaving, grant) =
+        a_member_with_revocable_grant(&pool, &ring, &estate, "warranty-leaving", Capability::Read)
+            .await;
+    let other = bootstrap(&pool, &ring).await;
+    let (_, theirs) = a_scope_and_design(&pool, &other).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    /// Ask until the index has caught up and lists `want`, well inside the minute a list is
+    /// kept, so an answer from a list that should have been missed fails here.
+    macro_rules! comes_to {
+        ($ask:expr, $want:expr) => {{
+            let mut last = None;
+            for _ in 0..60 {
+                let (got, behind) = $ask.await;
+                if behind == 0 && got == $want {
+                    last = None;
+                    break;
+                }
+                last = Some((got, behind));
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            assert_eq!(last, None, "wanted {:?}", $want);
+        }};
+    }
+
+    save_spares(addr, &estate, first, 0, &["near lead"]).await;
+    save_spares(addr, &estate, second, 0, &["far lead"]).await;
+    save_spares(addr, &other, theirs, 0, &["their lead"]).await;
+    let both = vec!["far lead".to_string(), "near lead".to_string()];
+    comes_to!(warranty_names(addr, &estate, &estate.steward), both);
+    comes_to!(
+        warranty_names(addr, &other, &other.steward),
+        vec!["their lead".to_string()]
+    );
+
+    // Readers of less, in the same organisation: nothing of the Steward's kept list.
+    assert_eq!(
+        warranty_names(addr, &estate, &narrow).await.0,
+        ["near lead"]
+    );
+    assert_eq!(warranty_names(addr, &estate, &leaving).await.0, both);
+    revoke(&pool, &ring, &estate, &grant).await;
+    assert!(warranty_names(addr, &estate, &leaving).await.0.is_empty());
+
+    // Asked again with nothing changed, the answer is the kept one: the index is not read.
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM estate_terms WHERE organisation_id = $1",
+        &[&estate.organisation.to_string()],
+    )
+    .await
+    .expect("take the terms away");
+    assert_eq!(warranty_names(addr, &estate, &estate.steward).await.0, both);
+    assert_eq!(
+        warranty_names(addr, &other, &other.steward).await.0,
+        ["their lead"]
+    );
+
+    // A changed design is read afresh once its rows are rebuilt.
+    save_spares(addr, &estate, first, 1, &["near lead", "new lead"]).await;
+    comes_to!(
+        warranty_names(addr, &estate, &narrow),
+        vec!["near lead".to_string(), "new lead".to_string()]
+    );
+}
+
 #[tokio::test]
 async fn a_save_with_a_warranty_date_that_is_no_day_is_refused() {
     use fathom_ir::generated::ir_types::StockItemState;
