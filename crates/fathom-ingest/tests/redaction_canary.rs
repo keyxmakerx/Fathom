@@ -901,3 +901,68 @@ fn a_tailscale_key_is_destroyed() {
         "the key-prefix detector is what caught it"
     );
 }
+
+// NetBird (the director's security check of #576, 2026-12-26). Real-length values, made up: a setup
+// key is an upper-case UUID, a personal access token `nbp_` and a proxy token `nbx_` with 36
+// characters after the prefix (netbirdio/netbird at 5aa4de77, read 2026-12-26). None of these has a
+// secret word beside it, so only the NetBird detectors can catch them.
+const NB_SETUP_KEY: &str = "B7F3A1C2-9D4E-4A68-8C1B-2E5F70A93D14";
+const NB_PAT: &str = "nbp_Xq7LmP2vT9rKc4Wz8NhB1sDfG6jY3aEu5RtV";
+const NB_PROXY: &str = "nbx_aK9mQ3xV7nB2pL5cR8tY1wZ4hD6gJ0sFeUoI";
+
+fn survives(line: &str, secret: &str) -> bool {
+    let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+    format!("{out:?}").contains(secret)
+}
+
+#[test]
+fn a_netbird_token_is_destroyed_wherever_it_stands() {
+    for secret in [NB_PAT, NB_PROXY] {
+        assert_eq!(secret.len(), 40, "real length");
+        assert!(
+            !survives(&format!("export TOKEN={secret}"), secret),
+            "{secret}"
+        );
+        assert!(
+            !survives(&format!("the proxy uses {secret} now"), secret),
+            "{secret}"
+        );
+    }
+}
+
+#[test]
+fn a_netbird_setup_key_is_destroyed_in_each_form_it_is_given_in() {
+    for line in [
+        format!("netbird up -k {NB_SETUP_KEY}"),
+        format!("sudo netbird up --setup-key {NB_SETUP_KEY}"),
+        format!("netbird up --setup-key={NB_SETUP_KEY} --hostname web1"),
+        format!("NETBIRD_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("NB_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("export NETBIRD_SETUP_KEY=\"{NB_SETUP_KEY}\""),
+        format!("NETBIRD_PAT={NB_PAT}"),
+        format!("\"key\": \"{NB_SETUP_KEY}\","),
+        format!("\"key\":\"{NB_SETUP_KEY}\""),
+    ] {
+        assert!(
+            !survives(&line, NB_SETUP_KEY) && !survives(&line, NB_PAT),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn netbird_text_with_no_secret_in_it_is_left_alone() {
+    for line in [
+        "netbird up --hostname web1",
+        "netbird status",
+        "tar -k -xf backup.tar",
+        "netbird up -k <REDACTED:unknown>",
+    ] {
+        let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+        assert!(
+            out.drops.entries.is_empty(),
+            "{line} was redacted: {:?}",
+            out.drops.entries
+        );
+    }
+}

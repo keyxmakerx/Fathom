@@ -1388,6 +1388,155 @@ fn a_secret_in_a_netbird_record_is_found() {
     assert_eq!(fathom_workspace::find_credential(&g), None);
 }
 
+// The director's security check of #576 (2026-12-26): NetBird's own secrets, at real length. A setup
+// key is an upper-case UUID, a personal access token `nbp_` and a proxy token `nbx_` with 36
+// characters after the prefix (netbirdio/netbird at 5aa4de77). The values are made up.
+const NB_SETUP_KEY: &str = "B7F3A1C2-9D4E-4A68-8C1B-2E5F70A93D14";
+const NB_PAT: &str = "nbp_Xq7LmP2vT9rKc4Wz8NhB1sDfG6jY3aEu5RtV";
+const NB_PROXY: &str = "nbx_aK9mQ3xV7nB2pL5cR8tY1wZ4hD6gJ0sFeUoI";
+
+fn one_text(
+    kind: NodeKind,
+    key: fathom_ir::bag::FieldKey,
+    text: &str,
+    n: u128,
+) -> Option<(&'static str, usize)> {
+    let mut g = base();
+    g.begin_batch(batch_id(300 + n), "netbird").unwrap();
+    let node = g.insert_node(kind, ulid(1300 + n), prov(1300 + n)).unwrap();
+    g.set_field(node.into(), key, Text(text.into()), prov(1400 + n))
+        .unwrap();
+    g.end_batch().unwrap();
+    fathom_workspace::find_credential(&g)
+}
+
+#[test]
+fn a_netbird_token_is_found_in_every_text_field_it_could_be_typed_into() {
+    use fathom_ir::generated::ir_types::{
+        NoteField, OverlayGroupField, OverlayNetworkField, OverlayPolicyField,
+        OverlayResourceField, OverlayServiceField,
+    };
+    assert_eq!(NB_PAT.len(), 40);
+    assert_eq!(NB_PROXY.len(), 40);
+    let fields = [
+        (NodeKind::OverlayNetwork, OverlayNetworkField::Name.key()),
+        (NodeKind::OverlayNetwork, OverlayNetworkField::Note.key()),
+        (NodeKind::OverlayGroup, OverlayGroupField::Name.key()),
+        (NodeKind::OverlayPolicy, OverlayPolicyField::Name.key()),
+        (NodeKind::OverlayPolicy, OverlayPolicyField::Ports.key()),
+        (NodeKind::OverlayResource, OverlayResourceField::Name.key()),
+        (
+            NodeKind::OverlayResource,
+            OverlayResourceField::Address.key(),
+        ),
+        (NodeKind::OverlayService, OverlayServiceField::Name.key()),
+        (NodeKind::OverlayService, OverlayServiceField::Domain.key()),
+        (NodeKind::Note, NoteField::Text.key()),
+    ];
+    let mut n = 0;
+    for secret in [NB_PAT, NB_PROXY] {
+        for (kind, key) in fields {
+            n += 1;
+            assert!(
+                one_text(kind, key, secret, n).is_some(),
+                "{secret} stored in {kind:?}"
+            );
+            n += 1;
+            assert!(
+                one_text(kind, key, &format!("10.0.0.0/24\n{secret}"), n).is_some(),
+                "{secret} on a second line of {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_netbird_setup_key_is_found_in_a_netbird_field_and_in_the_commands_that_carry_it() {
+    use fathom_ir::generated::ir_types::{
+        NoteField, OverlayGroupField, OverlayNetworkField, OverlayPolicyField,
+        OverlayResourceField, OverlayServiceField,
+    };
+    // A bare UUID: only NetBird's own fields read it as a key.
+    let netbird_fields = [
+        (NodeKind::OverlayNetwork, OverlayNetworkField::Name.key()),
+        (NodeKind::OverlayNetwork, OverlayNetworkField::Note.key()),
+        (NodeKind::OverlayGroup, OverlayGroupField::Name.key()),
+        (NodeKind::OverlayPolicy, OverlayPolicyField::Name.key()),
+        (NodeKind::OverlayPolicy, OverlayPolicyField::Ports.key()),
+        (NodeKind::OverlayResource, OverlayResourceField::Name.key()),
+        (
+            NodeKind::OverlayResource,
+            OverlayResourceField::Address.key(),
+        ),
+        (NodeKind::OverlayService, OverlayServiceField::Name.key()),
+        (NodeKind::OverlayService, OverlayServiceField::Domain.key()),
+    ];
+    let mut n = 100;
+    for (kind, key) in netbird_fields {
+        for text in [
+            NB_SETUP_KEY.to_owned(),
+            NB_SETUP_KEY.to_lowercase(),
+            format!("lan\n{NB_SETUP_KEY}"),
+        ] {
+            n += 1;
+            assert!(
+                one_text(kind, key, &text, n).is_some(),
+                "{text} in {kind:?}"
+            );
+        }
+    }
+    // The commands, environment lines and API field that carry one are found in a typed note too.
+    for line in [
+        format!("netbird up -k {NB_SETUP_KEY}"),
+        format!("sudo netbird up --setup-key {NB_SETUP_KEY}"),
+        format!("netbird up --setup-key={NB_SETUP_KEY}"),
+        format!("NETBIRD_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("NB_SETUP_KEY={NB_SETUP_KEY}"),
+        format!("NETBIRD_PAT={NB_PAT}"),
+        format!("{{\"id\": \"d1\", \"key\": \"{NB_SETUP_KEY}\", \"state\": \"valid\"}}"),
+    ] {
+        n += 1;
+        assert!(
+            one_text(NodeKind::Note, NoteField::Text.key(), &line, n).is_some(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_uuid_in_an_ordinary_note_and_honest_netbird_text_are_not_refused() {
+    use fathom_ir::generated::ir_types::{NoteField, OverlayGroupField, OverlayServiceField};
+    // A UUID is an ordinary id outside NetBird's own fields (a serial, a VM id).
+    assert_eq!(
+        one_text(NodeKind::Note, NoteField::Text.key(), NB_SETUP_KEY, 200),
+        None
+    );
+    for (kind, key, text) in [
+        (
+            NodeKind::OverlayGroup,
+            OverlayGroupField::Name.key(),
+            "staff",
+        ),
+        (
+            NodeKind::OverlayService,
+            OverlayServiceField::Domain.key(),
+            "wiki.example.com",
+        ),
+        (
+            NodeKind::Note,
+            NoteField::Text.key(),
+            "netbird up --hostname web1",
+        ),
+        (
+            NodeKind::Note,
+            NoteField::Text.key(),
+            "replaced the key switch in rack 4",
+        ),
+    ] {
+        assert_eq!(one_text(kind, key, text, 201), None, "{text}");
+    }
+}
+
 /// Only a `Capture` has been through the ingest gate, so only a capture reads the gate's markers as
 /// filled values (2026-12-12). A typed field, read bare or as prose, reads a marker as text: a
 /// marker there is something a person typed.

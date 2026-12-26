@@ -9,7 +9,10 @@
 //! (`fathom_workspace::find_credential`).
 
 use fathom_graph::{ElementId, Graph, Op};
-use fathom_ir::generated::ir_types::{DocField, NodeKind};
+use fathom_ir::generated::ir_types::{
+    DocField, NodeKind, OverlayPolicyField, OverlayPolicyProtocol, OverlayServiceField,
+    OverlayServiceMode,
+};
 use fathom_ir::scalar::Text;
 use fathom_workspace::Change;
 
@@ -68,6 +71,12 @@ pub fn check_change(before: &Graph, after: &Graph, change: &Change) -> Result<()
         else {
             continue;
         };
+        if matches!(id.kind, NodeKind::OverlayService | NodeKind::OverlayPolicy) {
+            if let Some(why) = after.node(*id).and_then(|n| refuse_enum(id.kind, n)) {
+                return Err(why);
+            }
+            continue;
+        }
         if id.kind != NodeKind::Doc {
             continue;
         }
@@ -90,8 +99,38 @@ pub fn check_change(before: &Graph, after: &Graph, change: &Change) -> Result<()
     Ok(())
 }
 
+/// Why a NetBird service's mode or a policy's protocol is refused: an enum field stores whatever
+/// token it is sent (the generated `Unknown` arm keeps it for a newer client), and a token is text
+/// a key could be typed into (the director's check of #576, 2026-12-26). Only the four words each
+/// field has are held.
+fn refuse_enum(kind: NodeKind, node: &fathom_graph::Node) -> Option<String> {
+    match kind {
+        NodeKind::OverlayService => matches!(
+            fathom_ir::bag::typed::<OverlayServiceMode, _>(node, OverlayServiceField::Mode.key()),
+            Ok(OverlayServiceMode::Unknown(_))
+        )
+        .then(|| "A service's mode is one of http, tcp, udp or tls.".to_owned()),
+        NodeKind::OverlayPolicy => matches!(
+            fathom_ir::bag::typed::<OverlayPolicyProtocol, _>(
+                node,
+                OverlayPolicyField::Protocol.key()
+            ),
+            Ok(OverlayPolicyProtocol::Unknown(_))
+        )
+        .then(|| "A policy's protocol is one of all, tcp, udp or icmp.".to_owned()),
+        _ => None,
+    }
+}
+
 /// A whole design: every doc's current title and text, and the count.
 pub fn check_graph(graph: &Graph) -> Result<(), String> {
+    for kind in [NodeKind::OverlayService, NodeKind::OverlayPolicy] {
+        for node in graph.nodes_of_kind(kind) {
+            if let Some(why) = refuse_enum(kind, node) {
+                return Err(why);
+            }
+        }
+    }
     for node in graph.nodes_of_kind(NodeKind::Doc) {
         for field in [DocField::Title, DocField::Body] {
             if let Ok(text) = fathom_ir::bag::typed::<Text, _>(node, field.key()) {

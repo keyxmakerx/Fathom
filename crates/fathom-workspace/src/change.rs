@@ -533,6 +533,11 @@ enum Read {
     /// 0.34 `assigned_to`: one account id, a bare ULID, which the shape detectors would read as
     /// a token. Anything else in it is read as prose.
     Account,
+    /// A NetBird record's text (ADR-0113): the usual line check, and a setup key's shape (a UUID,
+    /// in either case) refused too, because NetBird setup keys are bare UUIDs that no other
+    /// detector can tell from an id. `true` counts bare adjacency. Only the fields of NetBird's own
+    /// kinds are read so; a UUID in a Note or a capture is still an ordinary id.
+    NetBird(bool),
     /// A doc's title and text (#59): prose, code and links to this design, each read its own
     /// way ([`crate::doc_text`]).
     Doc,
@@ -671,7 +676,12 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
     // Mesh VPNs (0.26): a VPN's name and note are typed prose. An auth key pasted into either is
     // the thing this check exists to refuse.
     for f in [OverlayNetworkField::Name, OverlayNetworkField::Note] {
-        v.push((NodeKind::OverlayNetwork, f.key(), "OverlayNetwork", prose));
+        v.push((
+            NodeKind::OverlayNetwork,
+            f.key(),
+            "OverlayNetwork",
+            Read::NetBird(false),
+        ));
     }
     // NetBird (0.57, ADR-0113): names are typed prose. A policy's ports, a resource's address and
     // a service's domain are read bare, as pasted device output is: a key typed into one is
@@ -683,43 +693,43 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
         NodeKind::OverlayGroup,
         OverlayGroupField::Name.key(),
         "OverlayGroup",
-        prose,
+        Read::NetBird(false),
     ));
     v.push((
         NodeKind::OverlayPolicy,
         OverlayPolicyField::Name.key(),
         "OverlayPolicy",
-        prose,
+        Read::NetBird(false),
     ));
     v.push((
         NodeKind::OverlayPolicy,
         OverlayPolicyField::Ports.key(),
         "OverlayPolicy",
-        Read::Lines(true),
+        Read::NetBird(true),
     ));
     v.push((
         NodeKind::OverlayResource,
         OverlayResourceField::Name.key(),
         "OverlayResource",
-        prose,
+        Read::NetBird(false),
     ));
     v.push((
         NodeKind::OverlayResource,
         OverlayResourceField::Address.key(),
         "OverlayResource",
-        Read::Lines(true),
+        Read::NetBird(true),
     ));
     v.push((
         NodeKind::OverlayService,
         OverlayServiceField::Name.key(),
         "OverlayService",
-        prose,
+        Read::NetBird(false),
     ));
     v.push((
         NodeKind::OverlayService,
         OverlayServiceField::Domain.key(),
         "OverlayService",
-        Read::Lines(true),
+        Read::NetBird(true),
     ));
     // A lesson and its steps (0.27): typed prose, same check as an issue; the fields naming
     // what a step points at hold design ids only, one per line.
@@ -774,6 +784,7 @@ fn credential_in_edge_text(
 ) -> Option<(&'static str, usize)> {
     edge_text_hit(kind, key, text, &|t, read| match read {
         Read::Lines(bare) => credential_line(t, bare),
+        Read::NetBird(bare) => netbird_line(t, bare),
         Read::Capture | Read::Targets | Read::Edit | Read::Account | Read::Doc => None,
     })
 }
@@ -910,6 +921,18 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
     })
 }
 
+/// [`credential_line`], and the first line holding a word shaped like a NetBird setup key.
+fn netbird_line(text: &str, bare: bool) -> Option<usize> {
+    credential_line(text, bare).or_else(|| {
+        first_line(text, |line| {
+            line.split_whitespace().any(|w| {
+                let w = w.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';'));
+                fathom_ingest::redact::uuid_shape(w)
+            })
+        })
+    })
+}
+
 /// The longest line the checks read, in bytes. A longer one is refused unread (fail closed):
 /// every check is linear in a line's length, but on one 4 MiB line dense with keys the server
 /// spent 5.6 s in a release build (#525). 1 MiB, the director's call: a minified JSON or NetBox
@@ -960,6 +983,7 @@ pub fn capture_credential_line(text: &str) -> Option<usize> {
 fn read_line(graph: &Graph, text: &str, read: Read) -> Option<usize> {
     match read {
         Read::Lines(bare) => credential_line(text, bare),
+        Read::NetBird(bare) => netbird_line(text, bare),
         Read::Capture => capture_credential_line(text),
         Read::Doc => crate::doc_text::doc_credential_line(graph, text),
         Read::Targets => parts_credential_line(graph, text, '\n', None),
