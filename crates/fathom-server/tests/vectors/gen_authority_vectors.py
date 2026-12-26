@@ -94,6 +94,7 @@ TAG_GRANT_UNSUSPEND = b"fathom/grant/unsuspend/v1"
 TAG_KEY_SUCCESSION = b"fathom/key/succession/v1"
 TAG_TEAM_ACT = b"fathom/team/act/v1"
 TAG_TEAM_ROLE = b"fathom/team/role/v1"
+TAG_PURCHASE_GRANT = b"fathom/purchase/grant/v1"
 KDF_ROW = b"fathom/chain/kdf/row/v1"
 TAG_ROW = b"fathom/row/v1"
 TAG_AUTHHEAD_LIVE = b"fathom/authhead/live/v2"
@@ -391,6 +392,36 @@ team_role_tech_bytes = team_role(ROLE_DEF_ID, b"tech", b"Maintenance tech",
                                  b"emergency_start", False)
 team_role_retire_bytes = team_role(ROLE_DEF_ID, ROLE_ID, b"Night desk", b"", True)
 
+# ADR-0111: a purchase grant. A person's has no list of acts; a team's ends with one, counted.
+PURCHASE_ACT_ID = b"01JQZ0000000000000000000SS"
+PURCHASE_COVERS = [b"01JQZ0000000000000000000TT", b"01JQZ0000000000000000000VV"]
+
+
+def purchase_grant(act_id, subject, sort, level, ends, covers):
+    message = (
+        lp(TAG_PURCHASE_GRANT)
+        + lp(ORGANISATION)
+        + lp(ROOT_PUBKEY_FPR)
+        + lp(act_id)
+        + lp(subject)
+        + lp(sort)
+        + lp(level)
+        + u64_le(ends)
+        + lp(GRANTER)
+        + lp(GRANTER_KEY_FPR)
+        + u64_le(AT_UNIX)
+        + u32_le(AUTH_EPOCH)
+    )
+    if sort == b"team":
+        message += u32_le(len(covers)) + b"".join(lp(c) for c in covers)
+    return message
+
+
+purchase_grant_person_bytes = purchase_grant(PURCHASE_ACT_ID, SUBJECT, b"person",
+                                             b"receive,read", EXPIRES_AT, [])
+purchase_grant_team_bytes = purchase_grant(PURCHASE_ACT_ID, TEAM, b"team", b"receive", 0,
+                                           PURCHASE_COVERS)
+
 # Migration 0072: a folder's plan rule, an approval over a plan's digest, and the digest itself.
 TAG_PLAN_RULE = b"fathom/plan/rule/v1"
 TAG_PLAN_APPROVAL = b"fathom/plan/approval/v1"
@@ -685,6 +716,8 @@ if __name__ == "__main__":
         ("TEAM_GRANT_REVOKE_BYTES", team_grant_revoke_bytes),
         ("TEAM_ROLE_TECH_BYTES", team_role_tech_bytes),
         ("TEAM_ROLE_RETIRE_BYTES", team_role_retire_bytes),
+        ("PURCHASE_GRANT_PERSON_BYTES", purchase_grant_person_bytes),
+        ("PURCHASE_GRANT_TEAM_BYTES", purchase_grant_team_bytes),
         ("PLAN_RULE_BYTES", plan_rule_bytes),
         ("PLAN_STOP_BYTES", plan_stop_bytes),
         ("PLAN_DIGEST", plan_digest),
