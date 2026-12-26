@@ -18,14 +18,16 @@ export function InAppTiers({
   onSaved: () => void;
   onError: (message: string) => void;
 }) {
-  const [chosen, setChosen] = useState<Tier[]>(policy.inAppTiers);
+  // Only the tiers shown (within the ceiling) are held and sent.
+  const shown = EXTRA.filter((t) => policy.ceiling.includes(t));
+  const [chosen, setChosen] = useState<Tier[]>(policy.inAppTiers.filter((t) => shown.includes(t)));
   const [busy, setBusy] = useState(false);
-  const changed = EXTRA.some((t) => chosen.includes(t) !== policy.inAppTiers.includes(t));
+  const changed = shown.some((t) => chosen.includes(t) !== policy.inAppTiers.includes(t));
 
   async function save() {
     setBusy(true);
     try {
-      await setInAppTiers(organisationId, chosen, policy.version);
+      await setInAppTiers(organisationId, chosen.filter((t) => shown.includes(t)), policy.version);
       onSaved();
     } catch (e) {
       onError(e instanceof Error ? e.message : String(e));

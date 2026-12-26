@@ -12,7 +12,7 @@ import './ai.css';
 export const TIER_WORDS: Record<Tier, string> = {
   layout: 'Devices, ports, cables, racks, places, tags and spares on hand (never a serial number)',
   addresses: 'Addresses, VLANs and what pasted configs set',
-  notes: "Notes, and a spare's custom fields such as its price and supplier",
+  notes: "Notes and documents, and a spare's custom fields such as its price and supplier",
 };
 
 /** What each tick opens to the AI app, in the words `whoami` gives it (MOD-1, sign-off r-model-gaps): the server's

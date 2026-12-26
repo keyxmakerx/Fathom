@@ -9592,6 +9592,102 @@ async fn a_steward_chooses_what_fathoms_own_ai_reads_and_it_is_filed_shown_and_o
     assert!(a.contains(r#""tiers":["layout"]"#), "{a}");
 }
 
+/// ADR-0109 step 5, the director's check. (1) Lowering the ceiling takes the chosen tier away for good:
+/// raising it again later does not turn it back on, and the trim is on the chain. (2) A sheet left open
+/// while a Steward changed what is read cannot send at the old tiers: the question carries what the sheet
+/// showed, a mismatch sends nothing. (3) The tier is ticked off again from a box that shows only the tiers
+/// within the ceiling.
+#[tokio::test]
+async fn lowering_the_ceiling_takes_a_tier_away_for_good_and_a_stale_sheet_sends_nothing() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let asker = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "asker",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake), 50, 500, 1_000_000));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 81).await;
+    let asker_id = asker.account.to_string();
+    let policy = |ceiling: &'static [&'static str], v: i64| {
+        let steward = &steward;
+        let id = asker_id.clone();
+        let org = estate.organisation;
+        async move { set_policy(addr, steward, org, true, &[&id], ceiling, &[], v).await }
+    };
+    let (st, b) = policy(&["layout", "addresses"], 0).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let (st, _) = set_tiers(addr, &steward, estate.organisation, &["addresses"], 1).await;
+    assert_eq!(st, "200");
+    let asker_session = sign_in(addr, &asker).await;
+    let org = estate.organisation;
+    let design = place.design_a;
+
+    // (2) A sheet that showed layout alone cannot send once addresses were turned on.
+    let stale = ask_text_shown(
+        addr,
+        &asker_session,
+        org,
+        design,
+        "Which device?",
+        &["layout"],
+    )
+    .await;
+    assert!(
+        stale.contains(r#""ok":false"#)
+            && stale.contains("what is sent has changed; look again")
+            && stale.contains(r#""tiers":["layout","addresses"]"#),
+        "{stale}"
+    );
+    assert_eq!(fake.seen.lock().unwrap().len(), 0, "nothing was sent");
+    let fresh = ask_text(addr, &asker_session, org, design, "Which device?").await;
+    assert!(fresh.contains(r#""ok":true"#), "{fresh}");
+    assert!(String::from_utf8_lossy(&fake.seen.lock().unwrap()[0].body).contains("lab.example.org"));
+
+    // (1) The ceiling comes down to layout: the tier is gone, not hidden. Raising it again does not
+    // bring it back.
+    let (st, b) = policy(&["layout"], 2).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    let (st, b) = policy(&["layout", "addresses"], 3).await;
+    assert_eq!(st, "200", "{}", text(&b));
+    assert!(text(&b).contains(r#""inAppTiers":[]"#), "{}", text(&b));
+    let a = ask_text(addr, &asker_session, org, design, "Which device?").await;
+    assert!(a.contains(r#""tiers":["layout"]"#), "{a}");
+    {
+        let seen = fake.seen.lock().unwrap();
+        let sent = String::from_utf8_lossy(&seen[1].body).to_string();
+        assert!(
+            !sent.contains("lab.example.org"),
+            "raising the ceiling again must not give addresses back: {sent}"
+        );
+    }
+    // The trim is on the organisation chain: turned on, trimmed (the ceiling came down).
+    let su = support::superuser_client_on_test_database().await;
+    let filed: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_id = $1 \
+             AND entry_type = 'in_app_ai_tiers_changed'",
+            &[&org.to_string()],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(filed, 2, "on, then the trim when the ceiling came down");
+}
+
 async fn ask_text(
     addr: SocketAddr,
     who: &LiveSession,
@@ -9599,7 +9695,40 @@ async fn ask_text(
     design: DesignId,
     question: &str,
 ) -> String {
+    // What the sheet would have shown: the tiers the status names (layout where it names none).
     let path = format!("/organisations/{organisation}/designs/{design}/ai/ask");
-    let body = canon(vec![("question", Json::Str(question.to_string()))]);
+    let status = text(&browser(addr, who, "GET", &path, b"").await.1);
+    let shown: Vec<String> = ["layout", "addresses", "notes"]
+        .iter()
+        .filter(|t| {
+            status
+                .split(r#""tiers":["#)
+                .nth(1)
+                .and_then(|rest| rest.split(']').next())
+                .is_some_and(|list| list.contains(&format!("\"{t}\"")))
+        })
+        .map(|t| (*t).to_string())
+        .collect();
+    let shown: Vec<&str> = if shown.is_empty() {
+        vec!["layout"]
+    } else {
+        shown.iter().map(String::as_str).collect()
+    };
+    ask_text_shown(addr, who, organisation, design, question, &shown).await
+}
+
+async fn ask_text_shown(
+    addr: SocketAddr,
+    who: &LiveSession,
+    organisation: OrganisationId,
+    design: DesignId,
+    question: &str,
+    shown: &[&str],
+) -> String {
+    let path = format!("/organisations/{organisation}/designs/{design}/ai/ask");
+    let body = canon(vec![
+        ("question", Json::Str(question.to_string())),
+        ("shown", strs(shown)),
+    ]);
     text(&browser(addr, who, "POST", &path, &body).await.1)
 }

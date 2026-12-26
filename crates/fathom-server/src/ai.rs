@@ -630,6 +630,22 @@ pub(crate) async fn read_policy(
     organisation: &str,
     lock: bool,
 ) -> Result<Policy, AiError> {
+    read_policy_locked(
+        tx,
+        ring,
+        organisation,
+        if lock { " FOR UPDATE" } else { "" },
+    )
+    .await
+}
+
+/// [`read_policy`] with the row lock spelled out: `""`, `" FOR SHARE"` or `" FOR UPDATE"`.
+pub(crate) async fn read_policy_locked(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    organisation: &str,
+    lock: &str,
+) -> Result<Policy, AiError> {
     let row = tx
         .query_opt(
             &format!(
@@ -637,7 +653,7 @@ pub(crate) async fn read_policy(
                         extract(epoch FROM changed_at)::bigint, changed_seq, row_version, row_seal, may_change, \
                         work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, per_day, max_removals, in_app_tiers \
                  FROM ai_policies WHERE organisation_id = $1{}",
-                if lock { " FOR UPDATE" } else { "" }
+                lock
             ),
             &[&organisation],
         )
@@ -1465,6 +1481,18 @@ pub async fn set_policy(
         ),
     )
     .await?;
+    let kept_tiers: Vec<String> = current
+        .in_app_tiers
+        .iter()
+        .filter(|t| ceiling.contains(t))
+        .cloned()
+        .collect();
+    let trimmed: Vec<String> = current
+        .in_app_tiers
+        .iter()
+        .filter(|t| !kept_tiers.contains(t))
+        .cloned()
+        .collect();
     let next = Policy {
         allowed: input.allowed,
         makers,
@@ -1480,7 +1508,9 @@ pub async fn set_policy(
         per_minute,
         per_day,
         max_removals,
-        in_app_tiers: current.in_app_tiers.clone(),
+        // Lowering the ceiling takes the chosen tiers above it away, here and now: raising it later
+        // must not turn them back on.
+        in_app_tiers: kept_tiers.clone(),
         changed_by: Some(me.clone()),
         changed_unix: Some(now_unix()),
         changed_seq: appended.seq,
@@ -1524,7 +1554,8 @@ pub async fn set_policy(
                  second_person_scopes = $6, changed_by = $7, changed_at = now(), \
                  changed_seq = $8, row_version = $9, row_seal = $10, apps = $11, \
                  may_change = $12, work = $13, ideas_only_scopes = $14, no_ai_scopes = $15, \
-                 only_kinds = $16, per_minute = $17, per_day = $18, max_removals = $19 \
+                 only_kinds = $16, per_minute = $17, per_day = $18, max_removals = $19, \
+                 in_app_tiers = $20 \
              WHERE organisation_id = $1 AND row_version = $9 - 1",
             &[
                 &organisation,
@@ -1546,6 +1577,7 @@ pub async fn set_policy(
                 &next.per_minute,
                 &next.per_day,
                 &next.max_removals,
+                &next.in_app_tiers,
             ],
         )
         .await?
@@ -1554,6 +1586,19 @@ pub async fn set_policy(
         return Err(AiError::Conflict {
             version: current.version as i64,
         });
+    }
+    if !trimmed.is_empty() {
+        // The ceiling came down past a tier Fathom's own AI was given: it is taken away for good, and
+        // that is on the chain like any other change to what it reads.
+        chains::append_org(
+            tx,
+            auth.ring,
+            auth.ctx,
+            auth.tenant_key,
+            EntryType::InAppAiTiersChanged,
+            &tiers_changed_metadata(&me, &next.in_app_tiers, &[], &trimmed),
+        )
+        .await?;
     }
     Ok(next)
 }
@@ -2957,7 +3002,9 @@ pub async fn open_for_person(
     }
     let organisation = ctx.tenant().to_string();
     let person = ctx.actor().to_string();
-    let policy = read_policy(tx, ring, &organisation, false).await?;
+    // `FOR SHARE`: a Steward's change to what this AI reads (`FOR UPDATE`) waits for a question in
+    // flight, and a question that starts after it sees the change.
+    let policy = read_policy_locked(tx, ring, &organisation, " FOR SHARE").await?;
     if !policy.allowed || !policy.makers.contains(&person) {
         return Err(AiError::OrganisationOff);
     }

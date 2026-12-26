@@ -28,7 +28,7 @@ never kept, so turning a tier off, or narrowing the ceiling, is in force at the 
 ceiling is refused ("raise the most AI may see first"). Every change is on the organisation chain with who made it, the
 tiers now chosen and what was added or removed; every question's entries and reply name the tiers it went out at, and the
 sheet says so on the question and on the answer. The same `ai_reading` allowlist and strict text check apply as for connector
-keys. Tests: `a_steward_chooses_what_fathoms_own_ai_reads_and_it_is_filed_shown_and_off_at_once`,
+keys. After the director's check (`step5-check.md`): lowering the ceiling trims the chosen tiers in the same transaction (filed on the chain), so a later raise gives nothing back; a question carries the tiers its sheet showed and is refused, sending nothing, if they have changed; the ask reads the policy `FOR SHARE`; the lists on the sheet match `ai_reading` (documents are notes, MAC addresses are addresses, the IP plan is not sent). Migration 0334 was edited in place (the PR is unmerged): a database that ran 9cff6dec or 35333a6e must be reset. Tests: `lowering_the_ceiling_takes_a_tier_away_for_good_and_a_stale_sheet_sends_nothing`, `a_steward_chooses_what_fathoms_own_ai_reads_and_it_is_filed_shown_and_off_at_once`,
 `turning_a_tier_on_files_who_did_it_and_which_tier`.
 
 ## As built, step 4 (2026-12-26): a person's question about a design

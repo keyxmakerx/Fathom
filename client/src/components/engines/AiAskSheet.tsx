@@ -24,9 +24,9 @@ export interface AiAskViewProps {
 const LAYOUT_SENT =
   'names, hostnames, models, platforms, OS and firmware versions and why a device is held back, ports and cables, folder names and labels, maintenance plan titles, windows and steps, “It’s down” issue titles, and spares with their bins and levels';
 const ADDRESSES_SENT =
-  'IP addresses, VLANs, interface descriptions, management addresses and domain names, Wi-Fi network names, public hostnames, DNS servers and zones, and the organisation’s IP plan';
+  'IP addresses (including load-balancer addresses and published ports), MAC addresses, VLANs, interface descriptions, management addresses and domain names, container networks, overlay and Wi-Fi networks, public hostnames, and DNS servers and zones';
 const NOTES_SENT =
-  'shared notes, free-text labels, notes on ports, cables and premises, what plan steps say before and after, what was typed while doing a plan or answering an issue, and spares’ notes, prices and suppliers';
+  'documents (runbooks and device pages, in full), shared notes, free-text labels, notes on ports, cables, premises and stores, plan records and what plan steps say before and after, what was typed while doing a plan or answering an issue, and spares’ notes, prices and suppliers';
 
 /** The tiers as a person reads them: "layout", "layout and addresses", "layout, addresses and notes". */
 export function tierWords(tiers: string[]): string {
@@ -58,7 +58,7 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
             {state.tiers.includes('addresses') && <> A Steward also lets it read the addresses: {ADDRESSES_SENT}.</>}
             {state.tiers.includes('notes') && <> A Steward also lets it read the notes: {NOTES_SENT}.</>} Not sent:{' '}
             {state.tiers.includes('addresses') ? '' : 'IP addresses, '}
-            {state.tiers.includes('notes') ? '' : 'free-text notes, '}passwords, captured output, files, serial numbers or firewall and VPN settings.{' '}
+            {state.tiers.includes('notes') ? '' : 'free-text notes, '}passwords Fathom recognises, captured output, files, serial numbers or firewall and VPN settings.{' '}
             {state.left} of your questions left today.
           </p>
           <p className="reading-engines__who" data-testid="ai-ask-tiers">
@@ -138,9 +138,11 @@ export function AiAskSheet({ organisationId, designId, onClose }: AiAskSheetProp
     setBusy(true);
     setAnswered(null);
     try {
-      const a = await askAi(organisationId, designId, question);
+      const a = await askAi(organisationId, designId, question, state?.tiers ?? ['layout']);
       setAnswered(a);
       if (a.sentTo !== '') setState((s) => (s ? { ...s, left: a.left } : s));
+      // What is sent changed while the sheet was open: nothing went out; show what would now.
+      if (!a.ok && a.tiers.length > 0 && a.sentTo === '') await read();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {

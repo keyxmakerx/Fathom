@@ -211,8 +211,19 @@ async fn ask_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let design_id = parse_design(&design)?;
-    let mut m = object_body(&signed.body, &["question"])?;
+    let mut m = object_body(&signed.body, &["question", "shown"])?;
     let question = str_field(&mut m, "question")?.ok_or(SessionError::Malformed("question"))?;
+    // The tiers the sheet showed the person when they asked. A question goes out only at exactly these.
+    let shown: Vec<String> = match m.remove("shown") {
+        Some(Json::Arr(items)) => items
+            .into_iter()
+            .map(|j| match j {
+                Json::Str(t) => Ok(t),
+                _ => Err(SessionError::Malformed("shown")),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(SessionError::Malformed("shown").into()),
+    };
     let Some(rt) = state.in_app_ai.as_ref() else {
         return Ok(said(false, NO_AI, "", "", -1));
     };
@@ -262,6 +273,24 @@ async fn ask_handler(
                 };
             }
         };
+    // What goes out is what the sheet said would. If a Steward changed it since the sheet was read,
+    // nothing is sent and the person is told to look again (the reply carries the tiers now in force).
+    let tier_list = tier_names(&session);
+    let mut shown = shown;
+    shown.sort();
+    shown.dedup();
+    let mut now: Vec<String> = tier_list.iter().map(|t| (*t).to_string()).collect();
+    now.sort();
+    if shown != now {
+        return Ok(said_at(
+            false,
+            "what is sent has changed; look again",
+            "",
+            "",
+            -1,
+            &tier_list,
+        ));
+    }
     if reading.to_canonical_bytes().len() > ask::MAX_READING_BYTES {
         return Ok(said(
             false,
@@ -272,7 +301,6 @@ async fn ask_handler(
         ));
     }
     let prompt = ask::build_prompt(&reading, &question);
-    let tier_list = tier_names(&session);
     let tenant = auth.ctx.tenant().to_string();
     let person = auth.ctx.actor().to_string();
     // One organisation's questions are counted one at a time, so the cap holds.

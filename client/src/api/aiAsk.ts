@@ -43,6 +43,7 @@ export async function fetchAiAsk(organisationId: string, designId: string): Prom
   return parseAiAsk(await signedFetch("GET", path(organisationId, designId)));
 }
 
-export async function askAi(organisationId: string, designId: string, question: string): Promise<AiAsk> {
-  return parseAiAsk(await signedFetch("POST", path(organisationId, designId), body({ question })));
+/** `shown` is the tiers the sheet is showing: the server sends nothing if what it would send has changed since. */
+export async function askAi(organisationId: string, designId: string, question: string, shown: string[]): Promise<AiAsk> {
+  return parseAiAsk(await signedFetch("POST", path(organisationId, designId), body({ question, shown })));
 }

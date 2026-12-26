@@ -62,7 +62,7 @@ try {
     return text;
   };
   const ready = await shoot('ask-ready', 'ready');
-  check('before anything is sent it says who gets the question and what goes with it', /Anthropic at api\.anthropic\.com/.test(ready) && /OS and firmware versions/.test(ready) && /Not sent: IP addresses, free-text notes, passwords, captured output, files/.test(ready) && /Going out at: layout\./.test(ready) && /18 of your questions left today/.test(ready), ready);
+  check('before anything is sent it says who gets the question and what goes with it', /Anthropic at api\.anthropic\.com/.test(ready) && /OS and firmware versions/.test(ready) && /Not sent: IP addresses, free-text notes, passwords Fathom recognises, captured output, files/.test(ready) && /Going out at: layout\./.test(ready) && /18 of your questions left today/.test(ready), ready);
   const answered = await shoot('ask-answered', 'answered');
   check('an answer is shown with a reminder that AI can be wrong', /edge-sw3 has no link drawn/.test(answered) && /AI can be wrong/.test(answered), answered);
   check('the question box keeps a few rows of height beside an answer', (boxes['ask-answered'] ?? 0) >= 60, JSON.stringify(boxes));

@@ -16,7 +16,7 @@ describe('the ask-AI sheet', () => {
   it('says who the question goes to and what goes with it before anything is sent', () => {
     const out = html(on);
     expect(out).toContain('Anthropic at api.anthropic.com');
-    expect(out).toContain('Not sent: IP addresses, free-text notes, passwords, captured output, files');
+    expect(out).toContain('Not sent: IP addresses, free-text notes, passwords Fathom recognises, captured output, files');
     expect(out).toContain('Going out at: layout.');
     expect(out).toContain('18 of your questions left today');
     expect(out).toContain('OS and firmware versions');
@@ -29,6 +29,9 @@ describe('the ask-AI sheet', () => {
     expect(out).toContain('Going out at: layout, addresses and notes.');
     expect(out).toContain('also lets it read the addresses');
     expect(out).toContain('also lets it read the notes');
+    expect(out).toContain('documents (runbooks and device pages');
+    expect(out).toContain('MAC addresses');
+    expect(out).not.toContain('IP plan');
     expect(out).toContain('This question went out at: layout, addresses and notes.');
     expect(out).not.toContain('Not sent: IP addresses');
     const narrow = html({ ...on, tiers: ['layout', 'addresses'] });
