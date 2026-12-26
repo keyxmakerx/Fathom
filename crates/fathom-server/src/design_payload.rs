@@ -360,4 +360,75 @@ mod tests {
             );
         }
     }
+
+    /// Round 2: a word that is not a mode, protocol or provider, set and then overwritten inside
+    /// one batch, is still in the design's history and is still refused. The provider is checked too.
+    #[test]
+    fn an_unknown_word_set_then_overwritten_in_one_batch_is_still_refused() {
+        let wg_key = "2WF+k/FE9kbKAlAY1+B/UTfUyDHuo2ufDyiYu17aQ+U=";
+        let body_of = |build: &dyn Fn(&mut Graph)| {
+            let mut g = Graph::new();
+            g.begin_batch(BatchId(ulid(2)), "netbird").unwrap();
+            build(&mut g);
+            g.end_batch().unwrap();
+            let payload = fathom_workspace::write_plain(&g).expect("writes");
+            let minor: u32 = SCHEMA_VERSION.strip_prefix("0.").unwrap().parse().unwrap();
+            let mut body = minor.to_le_bytes().to_vec();
+            body.extend_from_slice(&payload);
+            body
+        };
+        let overwritten_mode = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayService, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayService.mode"),
+                OverlayServiceMode::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayService.mode"),
+                OverlayServiceMode::Http,
+                prov(13),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&overwritten_mode).is_err(), "mode");
+        let overwritten_protocol = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayPolicy, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayPolicy.protocol"),
+                OverlayPolicyProtocol::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayPolicy.protocol"),
+                OverlayPolicyProtocol::Tcp,
+                prov(13),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&overwritten_protocol).is_err(), "protocol");
+        let provider = body_of(&|g: &mut Graph| {
+            let n = g
+                .insert_node(NodeKind::OverlayNetwork, ulid(11), prov(11))
+                .unwrap();
+            g.set_field(
+                n.into(),
+                key("OverlayNetwork.provider"),
+                OverlayNetworkProvider::Unknown(wg_key.into()),
+                prov(12),
+            )
+            .unwrap();
+        });
+        assert!(validate_payload(&provider).is_err(), "provider");
+    }
 }

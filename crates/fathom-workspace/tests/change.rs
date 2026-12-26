@@ -1537,6 +1537,156 @@ fn a_uuid_in_an_ordinary_note_and_honest_netbird_text_are_not_refused() {
     }
 }
 
+/// Round 2 of the director's check of #576: every NetBird string field, listed, so a new one cannot
+/// slip past. A field is either text (and read for a setup key) or not (and named here as why not).
+#[test]
+fn every_netbird_field_is_text_that_is_read_or_named_as_not_text() {
+    use fathom_ir::generated::ir_types::FIELD_KEYS;
+    let not_text = [
+        "OverlayNetwork.provider", // enum; an unknown token is refused by the server (doc_rules)
+        "OverlayNetwork.range",    // IpPrefix
+        "OverlayPolicy.protocol",  // enum, same
+        "OverlayPolicy.bidirectional",
+        "OverlayService.mode", // enum, same
+        "OverlayService.sso_on",
+        "OverlayService.password_on",
+        "OverlayService.pin_on",
+        "OverlayMember.address", // IpAddr
+        "OverlayMember.exit_node",
+        "RoutedBy.metric",
+        "RoutedBy.masquerade",
+        "ServiceTarget.port",
+    ];
+    let text = [
+        "OverlayNetwork.name",
+        "OverlayNetwork.note",
+        "OverlayGroup.name",
+        "OverlayPolicy.name",
+        "OverlayPolicy.ports",
+        "OverlayResource.name",
+        "OverlayResource.address",
+        "OverlayService.name",
+        "OverlayService.domain",
+        "OverlayMember.routes",
+    ];
+    let all: Vec<&str> = FIELD_KEYS
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| {
+            [
+                "OverlayNetwork.",
+                "OverlayGroup.",
+                "OverlayPolicy.",
+                "OverlayResource.",
+                "OverlayService.",
+                "OverlayMember.",
+                "RoutedBy.",
+                "ServiceTarget.",
+            ]
+            .iter()
+            .any(|p| n.starts_with(p))
+        })
+        .collect();
+    for f in &all {
+        assert!(
+            not_text.contains(f) || text.contains(f),
+            "{f} is a NetBird or VPN field no test lists: say whether it is text"
+        );
+    }
+    for f in text {
+        assert!(all.contains(&f), "{f}");
+    }
+}
+
+fn netbird_text_hit(field: &str, value: &str, n: u128) -> bool {
+    use fathom_ir::generated::ir_types::FIELD_KEYS;
+    let key = |name: &str| {
+        let (_, k) = FIELD_KEYS.iter().find(|(f, _)| *f == name).unwrap();
+        fathom_ir::bag::FieldKey(*k)
+    };
+    let mut g = base();
+    g.begin_batch(batch_id(500 + n), "netbird").unwrap();
+    if field == "OverlayMember.routes" {
+        let net = g
+            .insert_node(NodeKind::OverlayNetwork, ulid(1500 + n), prov(1500 + n))
+            .unwrap();
+        let device = NodeId {
+            kind: NodeKind::Device,
+            ulid: ulid(DEVICE),
+        };
+        let e = g
+            .insert_edge(
+                EdgeKind::OverlayMember,
+                ulid(1600 + n),
+                net,
+                device,
+                prov(1600 + n),
+            )
+            .unwrap();
+        g.set_field(e.into(), key(field), Text(value.into()), prov(1700 + n))
+            .unwrap();
+    } else {
+        let kind = match field.split('.').next().unwrap() {
+            "OverlayNetwork" => NodeKind::OverlayNetwork,
+            "OverlayGroup" => NodeKind::OverlayGroup,
+            "OverlayPolicy" => NodeKind::OverlayPolicy,
+            "OverlayResource" => NodeKind::OverlayResource,
+            _ => NodeKind::OverlayService,
+        };
+        let node = g.insert_node(kind, ulid(1500 + n), prov(1500 + n)).unwrap();
+        g.set_field(node.into(), key(field), Text(value.into()), prov(1700 + n))
+            .unwrap();
+    }
+    g.end_batch().unwrap();
+    fathom_workspace::find_credential(&g).is_some()
+}
+
+#[test]
+fn a_setup_key_is_found_anywhere_in_any_netbird_text_field() {
+    let fields = [
+        "OverlayNetwork.name",
+        "OverlayNetwork.note",
+        "OverlayGroup.name",
+        "OverlayPolicy.name",
+        "OverlayPolicy.ports",
+        "OverlayResource.name",
+        "OverlayResource.address",
+        "OverlayService.name",
+        "OverlayService.domain",
+        "OverlayMember.routes",
+    ];
+    let split = format!("{}\u{200B}{}", &NB_SETUP_KEY[..18], &NB_SETUP_KEY[18..]);
+    let mut n = 0;
+    for f in fields {
+        for v in [
+            format!("({NB_SETUP_KEY})"),
+            format!("{NB_SETUP_KEY}."),
+            format!("[{NB_SETUP_KEY}]"),
+            format!("staff-{NB_SETUP_KEY}"),
+            format!("{NB_SETUP_KEY}-staff"),
+            format!("10.0.0.0/24 {NB_SETUP_KEY}"),
+            split.clone(),
+        ] {
+            n += 1;
+            assert!(netbird_text_hit(f, &v, n), "{f}: {v:?}");
+        }
+        n += 1;
+        assert!(
+            !netbird_text_hit(f, "10.0.10.0/24", n) || f == "OverlayNetwork.name",
+            "{f} refused an honest value"
+        );
+    }
+}
+
+#[test]
+fn a_setup_key_in_a_batch_label_or_comment_is_found() {
+    let mut g = base();
+    g.begin_batch(batch_id(700), &format!("add {NB_SETUP_KEY}"))
+        .unwrap();
+    g.end_batch().unwrap();
+    assert!(fathom_workspace::find_credential(&g).is_some());
+}
+
 /// Only a `Capture` has been through the ingest gate, so only a capture reads the gate's markers as
 /// filled values (2026-12-12). A typed field, read bare or as prose, reads a marker as text: a
 /// marker there is something a person typed.

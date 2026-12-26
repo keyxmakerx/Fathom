@@ -10,8 +10,8 @@
 
 use fathom_graph::{ElementId, Graph, Op};
 use fathom_ir::generated::ir_types::{
-    DocField, NodeKind, OverlayPolicyField, OverlayPolicyProtocol, OverlayServiceField,
-    OverlayServiceMode,
+    DocField, NodeKind, OverlayNetworkField, OverlayNetworkProvider, OverlayPolicyField,
+    OverlayPolicyProtocol, OverlayServiceField, OverlayServiceMode,
 };
 use fathom_ir::scalar::Text;
 use fathom_workspace::Change;
@@ -71,8 +71,11 @@ pub fn check_change(before: &Graph, after: &Graph, change: &Change) -> Result<()
         else {
             continue;
         };
-        if matches!(id.kind, NodeKind::OverlayService | NodeKind::OverlayPolicy) {
-            if let Some(why) = after.node(*id).and_then(|n| refuse_enum(id.kind, n)) {
+        if matches!(
+            id.kind,
+            NodeKind::OverlayService | NodeKind::OverlayPolicy | NodeKind::OverlayNetwork
+        ) {
+            if let Some(why) = refuse_enum(after, *id) {
                 return Err(why);
             }
             continue;
@@ -99,34 +102,70 @@ pub fn check_change(before: &Graph, after: &Graph, change: &Change) -> Result<()
     Ok(())
 }
 
-/// Why a NetBird service's mode or a policy's protocol is refused: an enum field stores whatever
-/// token it is sent (the generated `Unknown` arm keeps it for a newer client), and a token is text
-/// a key could be typed into (the director's check of #576, 2026-12-26). Only the four words each
-/// field has are held.
-fn refuse_enum(kind: NodeKind, node: &fathom_graph::Node) -> Option<String> {
-    match kind {
-        NodeKind::OverlayService => matches!(
-            fathom_ir::bag::typed::<OverlayServiceMode, _>(node, OverlayServiceField::Mode.key()),
-            Ok(OverlayServiceMode::Unknown(_))
-        )
-        .then(|| "A service's mode is one of http, tcp, udp or tls.".to_owned()),
-        NodeKind::OverlayPolicy => matches!(
-            fathom_ir::bag::typed::<OverlayPolicyProtocol, _>(
-                node,
-                OverlayPolicyField::Protocol.key()
-            ),
-            Ok(OverlayPolicyProtocol::Unknown(_))
+/// Whether any value `key` of `id` holds now, or held before in this batch or an earlier one, is an
+/// enum token this build does not know. An enum field stores whatever token it is sent (the generated
+/// `Unknown` arm keeps it for a newer client), and a token is text a key could be typed into; the
+/// history is read too, so a token set and then overwritten is still refused (the director's checks of
+/// #576, 2026-12-26 and round 2).
+fn holds_unknown<T: 'static>(
+    graph: &Graph,
+    id: fathom_graph::NodeId,
+    key: fathom_ir::bag::FieldKey,
+    unknown: fn(&T) -> bool,
+) -> bool {
+    let Some(node) = graph.node(id) else {
+        return false;
+    };
+    if fathom_ir::bag::typed::<T, _>(node, key).is_ok_and(unknown) {
+        return true;
+    }
+    graph.history(id.into(), key).is_some_and(|h| {
+        h.entries().iter().any(|e| {
+            e.value
+                .as_ref()
+                .and_then(|v| v.downcast_ref::<T>())
+                .is_some_and(unknown)
+        })
+    })
+}
+
+/// Why a NetBird record's enum field is refused: a service's mode, a policy's protocol, a network's
+/// provider. Only the words each field has are held.
+fn refuse_enum(graph: &Graph, id: fathom_graph::NodeId) -> Option<String> {
+    match id.kind {
+        NodeKind::OverlayService => {
+            holds_unknown::<OverlayServiceMode>(graph, id, OverlayServiceField::Mode.key(), |v| {
+                matches!(v, OverlayServiceMode::Unknown(_))
+            })
+            .then(|| "A service's mode is one of http, tcp, udp or tls.".to_owned())
+        }
+        NodeKind::OverlayPolicy => holds_unknown::<OverlayPolicyProtocol>(
+            graph,
+            id,
+            OverlayPolicyField::Protocol.key(),
+            |v| matches!(v, OverlayPolicyProtocol::Unknown(_)),
         )
         .then(|| "A policy's protocol is one of all, tcp, udp or icmp.".to_owned()),
+        NodeKind::OverlayNetwork => holds_unknown::<OverlayNetworkProvider>(
+            graph,
+            id,
+            OverlayNetworkField::Provider.key(),
+            |v| matches!(v, OverlayNetworkProvider::Unknown(_)),
+        )
+        .then(|| "A VPN's provider is one of the providers Fathom lists.".to_owned()),
         _ => None,
     }
 }
 
 /// A whole design: every doc's current title and text, and the count.
 pub fn check_graph(graph: &Graph) -> Result<(), String> {
-    for kind in [NodeKind::OverlayService, NodeKind::OverlayPolicy] {
+    for kind in [
+        NodeKind::OverlayService,
+        NodeKind::OverlayPolicy,
+        NodeKind::OverlayNetwork,
+    ] {
         for node in graph.nodes_of_kind(kind) {
-            if let Some(why) = refuse_enum(kind, node) {
+            if let Some(why) = refuse_enum(graph, node.id) {
                 return Err(why);
             }
         }

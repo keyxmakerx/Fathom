@@ -966,3 +966,56 @@ fn netbird_text_with_no_secret_in_it_is_left_alone() {
         );
     }
 }
+
+// Round 2 of the director's check of #576 (2026-12-26): the same secrets in the shapes round 1 missed.
+#[test]
+fn a_netbird_token_is_destroyed_with_punctuation_round_it_or_in_capitals() {
+    for secret in [NB_PAT, NB_PROXY, &NB_PAT.to_uppercase()] {
+        for line in [
+            format!("token \"{secret}\""),
+            format!("token '{secret}'"),
+            format!("token ({secret})"),
+            format!("token [{secret}]"),
+            format!("token `{secret}`"),
+            format!("token **{secret}**"),
+            format!("see https://nb.example.com/{secret}"),
+            format!("a:{secret},b"),
+        ] {
+            assert!(!survives(&line, secret), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_netbird_setup_key_is_destroyed_with_the_flag_run_into_it_or_in_backticks_or_continued() {
+    for line in [
+        format!("netbird up -k={NB_SETUP_KEY}"),
+        format!("netbird up -k{NB_SETUP_KEY}"),
+        format!("`netbird up -k {NB_SETUP_KEY}`"),
+        format!("run `sudo netbird up --setup-key {NB_SETUP_KEY}` now"),
+        format!("netbird up \\\n  -k {NB_SETUP_KEY}"),
+        format!("netbird up \\\n  --setup-key {NB_SETUP_KEY}"),
+        format!("{{\"id\":1,\"key\":\"{NB_SETUP_KEY}\",\"name\":\"x\"}}"),
+        format!("{{\"NB_SETUP_KEY\": \"{NB_SETUP_KEY}\"}}"),
+        format!("\"NB_SETUP_KEY\": \"{NB_SETUP_KEY}\""),
+    ] {
+        assert!(!survives(&line, NB_SETUP_KEY), "{line}");
+    }
+}
+
+#[test]
+fn k_outside_a_netbird_command_is_not_a_key() {
+    for line in [
+        "run netbird then tar -k file",
+        "tar -k -xf backup.tar",
+        "curl -k https://10.0.0.1/api",
+        "netbird status -k",
+    ] {
+        let out = ingest(format!("{line}\n").as_bytes(), &dict()).expect("within the caps");
+        assert!(
+            out.drops.entries.is_empty(),
+            "{line}: {:?}",
+            out.drops.entries
+        );
+    }
+}

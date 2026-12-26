@@ -769,7 +769,7 @@ fn gated_edge_fields() -> Vec<(EdgeKind, fathom_ir::bag::FieldKey, &'static str,
         EdgeKind::OverlayMember,
         OverlayMemberField::Routes.key(),
         "OverlayMember",
-        Read::Lines(true),
+        Read::NetBird(true),
     )]
 }
 
@@ -861,15 +861,15 @@ fn find_hit(graph: &Graph, line_of: &LineOf) -> Option<(&'static str, usize)> {
 /// A batch's own free text, its label and its "Why?" comment, read as prose. Both are stored
 /// and streamed with the change.
 fn batch_credential(batch: &fathom_graph::Batch) -> Option<(&'static str, usize)> {
-    batch_text_hit(batch, &|t, _| credential_line(t, false))
+    batch_text_hit(batch, &|t, _| netbird_line(t, false))
 }
 
 fn batch_text_hit(batch: &fathom_graph::Batch, line_of: &LineOf) -> Option<(&'static str, usize)> {
-    line_of(&batch.label, Read::Lines(false))
+    line_of(&batch.label, Read::NetBird(false))
         .map(|l| ("Batch label", l))
         .or_else(|| {
             let comment = batch.comment.as_ref()?;
-            line_of(&comment.0, Read::Lines(false)).map(|l| ("Batch comment", l))
+            line_of(&comment.0, Read::NetBird(false)).map(|l| ("Batch comment", l))
         })
 }
 
@@ -921,16 +921,11 @@ pub fn credential_line(text: &str, bare: bool) -> Option<usize> {
     })
 }
 
-/// [`credential_line`], and the first line holding a word shaped like a NetBird setup key.
+/// [`credential_line`], and the first line holding a NetBird setup key's shape anywhere in it
+/// (`(UUID)`, `UUID.`, `staff-UUID`, one a zero-width space was put into).
 fn netbird_line(text: &str, bare: bool) -> Option<usize> {
-    credential_line(text, bare).or_else(|| {
-        first_line(text, |line| {
-            line.split_whitespace().any(|w| {
-                let w = w.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';'));
-                fathom_ingest::redact::uuid_shape(w)
-            })
-        })
-    })
+    credential_line(text, bare)
+        .or_else(|| first_line(text, fathom_ingest::redact::contains_uuid_shape))
 }
 
 /// The longest line the checks read, in bytes. A longer one is refused unread (fail closed):
