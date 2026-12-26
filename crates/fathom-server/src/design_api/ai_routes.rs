@@ -26,6 +26,10 @@ pub(super) fn routes() -> Router<DesignApiState> {
             post(set_policy_handler),
         )
         .route(
+            "/organisations/{organisation}/ai/in-app-tiers",
+            post(set_in_app_tiers_handler),
+        )
+        .route(
             "/organisations/{organisation}/ai/keys",
             post(make_key_handler),
         )
@@ -247,6 +251,34 @@ async fn set_policy_handler(
         watch: &state.watch,
     };
     let policy = ai::set_policy(&tx, &auth, input, if_version).await?;
+    tx.commit().await.map_err(SessionError::Db)?;
+    Ok(json_response(policy.to_json()))
+}
+
+/// `POST /organisations/{o}/ai/in-app-tiers`: `{tiers, ifVersion}`, the tiers beyond layout (`addresses`,
+/// `notes`) that Fathom's own AI may read here. Steward. Answers the policy.
+async fn set_in_app_tiers_handler(
+    State(state): State<DesignApiState>,
+    PathExtractor(organisation): PathExtractor<String>,
+    signed: Signed,
+) -> Result<Response, RouteError> {
+    let mut m = object_body(&signed.body, &["tiers", "ifVersion"])?;
+    let tiers = take_strs(&mut m, "tiers")?.ok_or_else(|| malformed("request body"))?;
+    let if_version = i32::try_from(version(&mut m)?).map_err(|_| malformed("request body"))?;
+    let mut client = state
+        .sessions
+        .pool()
+        .get()
+        .await
+        .map_err(SessionError::Pool)?;
+    let (tx, ctx, tenant_key) = begin_org(&state, &signed, &mut client, &organisation).await?;
+    let auth = Authority {
+        ring: &state.ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &state.watch,
+    };
+    let policy = ai::set_in_app_tiers(&tx, &auth, &tiers, if_version).await?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(json_response(policy.to_json()))
 }

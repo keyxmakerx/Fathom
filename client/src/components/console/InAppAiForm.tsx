@@ -55,15 +55,18 @@ export function InAppAiView({
           <strong>Set up:</strong> {provider?.label ?? ai.provider} at <code>{ai.host}</code>, model <code>{ai.model}</code>
           {ai.keyOnFile ? ', key saved (never shown again)' : ''}.{' '}
           {ai.wouldRun
-            ? 'It would run. Only the connection test below calls it so far.'
+            ? 'It would run. It is called when someone asks about a design, and by the connection test below.'
             : ai.serverSwitchAllowed
               ? 'It would not run.'
               : 'It would not run: AI is turned off on this server above.'}
         </p>
       )}
       <p className="console__note">
-        When it is built, only the parts of a design a person’s own settings allow are sent to the provider you choose, and a person accepts
-        every change. Today the only thing ever sent is the connection test’s one fixed line, with no design text.
+        Nothing is sent to this provider until a person asks Fathom’s AI about a design, or an admin runs the connection test. A question sends
+        that design as the person is allowed to read it, at the layout level (names, models, ports, cables, versions, plan and issue
+        wording, spares) and, only where a Steward of that organisation ticked it, addresses and notes, and the question itself. It never
+        sends passwords, captured output or files, and never a design marked never to a model. The answer is shown as text; nothing in it
+        is acted on. The connection test sends one fixed line, with no design text.
       </p>
       {onTest && ai.wouldRun && (
         <div className="console-ai__test">

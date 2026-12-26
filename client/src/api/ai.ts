@@ -38,6 +38,8 @@ export interface AiPolicy {
   only: string[];
   perMinute: number;
   perDay: number;
+  /** The tiers beyond layout that Fathom's own AI may read here, as a Steward chose; cut to the ceiling when used. */
+  inAppTiers: Tier[];
   maxRemovals: number;
   changedBy: string | null;
   changedAt: number | null;
@@ -199,6 +201,7 @@ export function parsePolicy(raw: unknown): AiPolicy {
     ideasOnlyScopes: strs(o.ideasOnlyScopes),
     noAiScopes: strs(o.noAiScopes),
     only: strs(o.only),
+    inAppTiers: tiers(o.inAppTiers).filter((t) => t !== 'layout'),
     perMinute: num(o.perMinute) ?? MAX_PER_MINUTE,
     perDay: num(o.perDay) ?? MAX_PER_DAY,
     maxRemovals: num(o.maxRemovals) ?? MAX_REMOVALS,
@@ -351,6 +354,11 @@ export async function setPolicy(organisationId: string, policy: PolicyChoice, if
       ),
     ),
   );
+}
+
+/** Choose what Fathom's own AI may read beyond the layout (ADR-0109 step 5). Steward; applies at the next question. */
+export async function setInAppTiers(organisationId: string, tiers: Tier[], ifVersion: number): Promise<AiPolicy> {
+  return parsePolicy(parse(await signedFetch('POST', `${org(organisationId)}/in-app-tiers`, body({ tiers, ifVersion }))));
 }
 
 /** A Steward's typed list of kinds and fields, one per line or comma: blanks dropped, each once. */

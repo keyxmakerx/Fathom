@@ -103,7 +103,7 @@ try {
   // Saved.
   const set = await open('set');
   const status = await set.locator('[data-testid="in-app-ai-status"]').innerText();
-  check('a saved setting shows provider, host and model, the key saved, and that only the test calls it', /Anthropic/.test(status) && /api\.anthropic\.com/.test(status) && /claude-sonnet-5-6/.test(status) && /never shown again/.test(status) && /Only the connection test below calls it/.test(status), status);
+  check('a saved setting shows provider, host and model, the key saved, and that only the test calls it', /Anthropic/.test(status) && /api\.anthropic\.com/.test(status) && /claude-sonnet-5-6/.test(status) && /never shown again/.test(status) && /It is called when someone asks about a design/.test(status), status);
   const waiting = await form(set).locator('[data-testid="in-app-ai-pending"]').innerText();
   check('a change waiting to apply is listed in words, with who asked, when, and Cancel', /OpenAI at api\.openai\.com, model gpt-6-luna/.test(waiting) && /another admin/.test(waiting) && /cancel/i.test(waiting), waiting.replace(/\n/g, ' | '));
   check('Remove is offered once something is saved', (await form(set).getByRole('button', { name: 'Remove the setup and the key' }).count()) === 1);

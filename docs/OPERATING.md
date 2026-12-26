@@ -313,11 +313,11 @@ first thing to look at.
 
 Off by default; nothing is saved until an admin saves it on Admin › AI. Fathom calls the model for two things:
 the connection test (Admin › AI › Test connection: one fixed line, no design text) and **a person's question about
-a design** (command palette: Ask AI about this design). A question sends the provider the design's *layout reading*
-and the question, and nothing else. The layout reading is the plainest level and is more than names and links: hostnames,
+a design** (command palette: Ask AI about this design). A question sends the provider the design's reading
+and the question, and nothing else. By default that is the *layout* tier, the plainest level, and it is more than names and links: hostnames,
 models, platforms, OS and firmware versions, why a device is held back from a firmware, ports and cables, folder names
 and labels, maintenance plan titles, windows, stages and step wording, "It's down" issue titles, and spares with their
-bins and levels. It never holds IP addresses, free-text notes, passwords, captured output, files, serial numbers or
+bins and levels. A Steward may also let it read the **addresses** tier or the **notes** tier for the organisation (Steward AI rules > What Fathom's own AI reads), within the most any connection may see there; each choice is on the organisation chain with who made it and which tier, applies from the next question (nothing is kept between questions) and each question's sheet says which tiers it went out at. Without them it never holds IP addresses or free-text notes. At no tier does it hold passwords, captured output, files, serial numbers or
 street addresses, and every text in it passes the redaction gate's strict check first. It needs the organisation's AI
 setting on with that person among those allowed (the same people who may make connector keys), the person's own right
 to read the design, and the design not marked never-to-a-model or in a folder kept from AI. The model has no tools and

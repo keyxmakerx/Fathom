@@ -9409,6 +9409,189 @@ async fn questions_stop_at_the_organisation_cap_the_server_cap_and_under_concurr
     );
 }
 
+async fn set_tiers(
+    addr: SocketAddr,
+    steward: &LiveSession,
+    organisation: OrganisationId,
+    tiers: &[&str],
+    if_version: i64,
+) -> (String, Vec<u8>) {
+    browser(
+        addr,
+        steward,
+        "POST",
+        &format!("/organisations/{organisation}/ai/in-app-tiers"),
+        &canon(vec![
+            ("tiers", strs(tiers)),
+            ("ifVersion", Json::Int(if_version)),
+        ]),
+    )
+    .await
+}
+
+/// ADR-0109 step 5. Three conditions from the director, one test: (1) turning a tier on is filed on the
+/// organisation chain naming who did it and which tier; (2) every question's reply names the tiers it
+/// goes out at, which the sheet shows; (3) turning a tier off takes effect on the very next question.
+/// Also: only a Steward may choose, a tier above the organisation's ceiling is refused, and the extra
+/// tier really does add (and then stop adding) what is sent.
+#[tokio::test]
+async fn a_steward_chooses_what_fathoms_own_ai_reads_and_it_is_filed_shown_and_off_at_once() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let place = a_place(&pool, &estate).await;
+    let asker = a_member(
+        &pool,
+        &ring,
+        &estate,
+        "asker",
+        Some(place.building_a),
+        Capability::Read,
+    )
+    .await;
+    let fake = Arc::new(FakeAi {
+        seen: Default::default(),
+    });
+    let runtime: Arc<dyn fathom_server::in_app_ai_ask::Runtime> =
+        Arc::new(FakeRuntime(Arc::clone(&fake), 50, 500, 1_000_000));
+    let addr = serve(app_with_ai(&pool, Arc::clone(&ring), None, Some(runtime)).await).await;
+    let steward = sign_in(addr, &estate.steward).await;
+    saved(addr, &steward, estate.organisation, place.design_a, 71).await;
+    let asker_id = asker.account.to_string();
+    // The ceiling allows layout and addresses, not notes.
+    let (status, body) = set_policy(
+        addr,
+        &steward,
+        estate.organisation,
+        true,
+        &[&asker_id],
+        &["layout", "addresses"],
+        &[],
+        0,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let asker_session = sign_in(addr, &asker).await;
+    let path = format!(
+        "/organisations/{}/designs/{}/ai/ask",
+        estate.organisation, place.design_a
+    );
+    let ask = |q: &'static str| {
+        let asker_session = &asker_session;
+        let org = estate.organisation;
+        let design = place.design_a;
+        async move { ask_text(addr, asker_session, org, design, q).await }
+    };
+
+    // Before anything is chosen: layout alone, and every reply says so.
+    let (_, b) = browser(addr, &asker_session, "GET", &path, b"").await;
+    assert!(text(&b).contains(r#""tiers":["layout"]"#), "{}", text(&b));
+    let a = ask("Which device is here?").await;
+    assert!(
+        a.contains(r#""ok":true"#) && a.contains(r#""tiers":["layout"]"#),
+        "{a}"
+    );
+    {
+        let seen = fake.seen.lock().unwrap();
+        let sent = String::from_utf8_lossy(&seen[0].body).to_string();
+        assert!(!sent.contains("lab.example.org"), "{sent}");
+    }
+
+    // Only a Steward chooses; the asker (Read) cannot.
+    let (status, _) = set_tiers(addr, &asker_session, estate.organisation, &["addresses"], 1).await;
+    assert_ne!(status, "200");
+    // A tier above the ceiling, an unknown tier, and a stale version are refused in words.
+    let (status, body) = set_tiers(addr, &steward, estate.organisation, &["notes"], 1).await;
+    assert_ne!(status, "200", "{}", text(&body));
+    assert!(
+        text(&body).contains("raise the most AI may see"),
+        "{}",
+        text(&body)
+    );
+    let (status, _) = set_tiers(addr, &steward, estate.organisation, &["history"], 1).await;
+    assert_ne!(status, "200");
+    let (status, _) = set_tiers(addr, &steward, estate.organisation, &["addresses"], 7).await;
+    assert_ne!(status, "200");
+
+    // 1. Turning the addresses tier on is filed on the organisation chain: who, and which tier.
+    let (status, body) = set_tiers(addr, &steward, estate.organisation, &["addresses"], 1).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let su = support::superuser_client_on_test_database().await;
+    let rows = su
+        .query(
+            "SELECT metadata FROM chain_entries WHERE chain_id = $1 \
+             AND entry_type = 'in_app_ai_tiers_changed' ORDER BY seq",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("entries");
+    assert_eq!(rows.len(), 1, "one entry for the one change");
+    // What the entry holds (who, which tier) is tested on the metadata builder in `ai.rs`
+    // (`turning_a_tier_on_files_who_did_it_and_which_tier`); here, that the route files it.
+
+    // 2. Every question now names the tiers, and the addresses really go.
+    let (_, b) = browser(addr, &asker_session, "GET", &path, b"").await;
+    assert!(
+        text(&b).contains(r#""tiers":["layout","addresses"]"#),
+        "{}",
+        text(&b)
+    );
+    let a = ask("Which device is here?").await;
+    assert!(
+        a.contains(r#""ok":true"#) && a.contains(r#""tiers":["layout","addresses"]"#),
+        "{a}"
+    );
+    {
+        let seen = fake.seen.lock().unwrap();
+        let sent = String::from_utf8_lossy(&seen[1].body).to_string();
+        assert!(sent.contains("lab.example.org"), "{sent}");
+        assert!(
+            !sent.contains("blanking plate"),
+            "notes were not chosen: {sent}"
+        );
+    }
+
+    // 3. Turning it off takes effect on the next question: nothing kept.
+    let (status, body) = set_tiers(addr, &steward, estate.organisation, &[], 2).await;
+    assert_eq!(status, "200", "{}", text(&body));
+    let a = ask("Which device is here?").await;
+    assert!(a.contains(r#""tiers":["layout"]"#), "{a}");
+    {
+        let seen = fake.seen.lock().unwrap();
+        let sent = String::from_utf8_lossy(&seen[2].body).to_string();
+        assert!(!sent.contains("lab.example.org"), "off at once: {sent}");
+    }
+    let filed: i64 = su
+        .query_one(
+            "SELECT count(*) FROM chain_entries WHERE chain_id = $1 \
+             AND entry_type = 'in_app_ai_tiers_changed'",
+            &[&estate.organisation.to_string()],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(filed, 2, "turning it on and turning it off are both filed");
+
+    // Narrowing the ceiling below a chosen tier also takes it away at the next question.
+    let (status, _) = set_tiers(addr, &steward, estate.organisation, &["addresses"], 3).await;
+    assert_eq!(status, "200");
+    let (status, _) = set_policy(
+        addr,
+        &steward,
+        estate.organisation,
+        true,
+        &[&asker_id],
+        &["layout"],
+        &[],
+        4,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let a = ask("Which device is here?").await;
+    assert!(a.contains(r#""tiers":["layout"]"#), "{a}");
+}
+
 async fn ask_text(
     addr: SocketAddr,
     who: &LiveSession,

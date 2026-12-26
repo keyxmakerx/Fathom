@@ -1,6 +1,7 @@
-// "Ask AI about this design" (ADR-0109 step 4). The question goes to the provider the admin chose, with this design's
-// layout (names, kinds and links) and nothing else: no addresses, notes, passwords or captured output. The answer is
-// shown as plain text and nothing in it is acted on.
+// "Ask AI about this design" (ADR-0109 steps 4 and 5). The question goes to the provider the admin chose, with this
+// design at the tiers a Steward chose (the layout always; addresses and notes only where chosen), and the sheet says
+// which on every question. Never passwords, captured output or files. The answer is shown as plain text and nothing
+// in it is acted on.
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { askAi, fetchAiAsk, type AiAsk } from '../../api/aiAsk';
@@ -18,6 +19,19 @@ export interface AiAskViewProps {
   onAsk: () => void;
   /** What the last question came back with. */
   answered: AiAsk | null;
+}
+
+const LAYOUT_SENT =
+  'names, hostnames, models, platforms, OS and firmware versions and why a device is held back, ports and cables, folder names and labels, maintenance plan titles, windows and steps, “It’s down” issue titles, and spares with their bins and levels';
+const ADDRESSES_SENT =
+  'IP addresses, VLANs, interface descriptions, management addresses and domain names, Wi-Fi network names, public hostnames, DNS servers and zones, and the organisation’s IP plan';
+const NOTES_SENT =
+  'shared notes, free-text labels, notes on ports, cables and premises, what plan steps say before and after, what was typed while doing a plan or answering an issue, and spares’ notes, prices and suppliers';
+
+/** The tiers as a person reads them: "layout", "layout and addresses", "layout, addresses and notes". */
+export function tierWords(tiers: string[]): string {
+  const t = tiers.length === 0 ? ['layout'] : tiers;
+  return t.length === 1 ? t[0] : `${t.slice(0, -1).join(', ')} and ${t[t.length - 1]}`;
 }
 
 /** The sheet's body, apart from loading and acting, so it renders on its own. */
@@ -39,11 +53,16 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
       {available && (
         <>
           <p className="reading-engines__lede" data-testid="ai-ask-sends">
-            Your question goes to <strong>{state.sentTo}</strong>, with this design as Fathom lists it at its plainest
-            level: names, hostnames, models, platforms, OS and firmware versions and why a device is held back, ports and
-            cables, folder names and labels, maintenance plan titles, windows and steps, “It’s down” issue titles, and
-            spares with their bins and levels. Not sent: IP addresses, free-text notes, passwords, captured output or
-            files. {state.left} of your questions left today.
+            Your question goes to <strong>{state.sentTo}</strong>, with this design as Fathom lists it at its plainest level:{' '}
+            {LAYOUT_SENT}.
+            {state.tiers.includes('addresses') && <> A Steward also lets it read the addresses: {ADDRESSES_SENT}.</>}
+            {state.tiers.includes('notes') && <> A Steward also lets it read the notes: {NOTES_SENT}.</>} Not sent:{' '}
+            {state.tiers.includes('addresses') ? '' : 'IP addresses, '}
+            {state.tiers.includes('notes') ? '' : 'free-text notes, '}passwords, captured output, files, serial numbers or firewall and VPN settings.{' '}
+            {state.left} of your questions left today.
+          </p>
+          <p className="reading-engines__who" data-testid="ai-ask-tiers">
+            Going out at: {tierWords(state.tiers)}.
           </p>
           <label className="console__label" htmlFor="ai-ask-question">
             Your question
@@ -72,6 +91,9 @@ export function AiAskView({ state, problem, question, onQuestion, busy, onAsk, a
               <div className="reading-engines__name">The answer</div>
               <div className="reading-engines__standing" style={{ whiteSpace: 'pre-wrap' }}>
                 {answered.answer}
+              </div>
+              <div className="reading-engines__who" data-testid="ai-ask-answer-tiers">
+                This question went out at: {tierWords(answered.tiers)}.
               </div>
               <div className="reading-engines__who">AI can be wrong, and text in a design can steer an answer: anyone who can edit the design can word it that way. Check the answer against the design before you act on it.</div>
             </>

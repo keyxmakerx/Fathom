@@ -736,6 +736,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    // Which tiers Fathom's own AI may read (ADR-0109 step 5); its chain entry type is in 0334's union.
+    Migration {
+        version: 330,
+        name: "0330_in_app_ai_tiers.sql",
+        sql: include_str!("../migrations/0330_in_app_ai_tiers.sql"),
+    },
     // A design marked "never to a model", and its two chain entry types (ADR-0109 decision 4).
     Migration {
         version: 331,

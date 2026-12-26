@@ -5,7 +5,15 @@
   flex-direction: column;
   gap: var(--s3);
   padding: 0 var(--s4) var(--s4);
+  /* The sheet has a height cap: the body scrolls inside it, the header (Close) stays put, and nothing in
+     the body is squeezed to make room (a question box once collapsed to a line). */
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+}
+
+.reading-engines__body > * {
+  flex-shrink: 0;
 }
 
 .reading-engines__lede {

@@ -43,6 +43,19 @@ pub(super) fn routes() -> Router<DesignApiState> {
 }
 
 fn said(ok: bool, reason: &str, answer: &str, sent_to: &str, left: i64) -> Response {
+    said_at(ok, reason, answer, sent_to, left, &[])
+}
+
+/// [`said`], naming the tiers the question went (or would go) out at, so the sheet can show them on
+/// every question. A refusal names none.
+fn said_at(
+    ok: bool,
+    reason: &str,
+    answer: &str,
+    sent_to: &str,
+    left: i64,
+    tiers: &[&str],
+) -> Response {
     let mut m = std::collections::BTreeMap::new();
     m.insert("ok".to_string(), Json::Bool(ok));
     m.insert("reason".to_string(), Json::Str(reason.to_string()));
@@ -53,7 +66,19 @@ fn said(ok: bool, reason: &str, answer: &str, sent_to: &str, left: i64) -> Respo
     if left >= 0 {
         m.insert("left".to_string(), Json::Int(left));
     }
+    m.insert(
+        "tiers".to_string(),
+        Json::Arr(tiers.iter().map(|t| Json::Str((*t).to_string())).collect()),
+    );
     json_response(Json::Obj(m))
+}
+
+/// The tiers in effect for a question, in a fixed order.
+fn tier_names(session: &ai::AiSession) -> Vec<&'static str> {
+    ai::tiers(&session.key, &session.policy)
+        .into_iter()
+        .map(|t| t.as_str())
+        .collect()
 }
 
 const CANNOT_READ: &str = "AI cannot read that design";
@@ -84,6 +109,7 @@ fn meta(
     auth: &Authority<'_>,
     design: &str,
     s: &crate::in_app_ai::AiSettings,
+    tiers: &[&str],
     outcome: &str,
     input: u64,
     output: u64,
@@ -102,6 +128,10 @@ fn meta(
     put("provider", Json::Str(s.provider.word().to_string()));
     put("host", Json::Str(s.host.clone()));
     put("model", Json::Str(s.model.clone()));
+    put(
+        "tiers",
+        Json::Arr(tiers.iter().map(|t| Json::Str((*t).to_string())).collect()),
+    );
     put("outcome", Json::Str(outcome.to_string()));
     put("input_tokens", Json::Int(input.min(TOKEN_CLAMP) as i64));
     put("output_tokens", Json::Int(output.min(TOKEN_CLAMP) as i64));
@@ -165,7 +195,14 @@ async fn status_handler(
         .map_err(SessionError::Db)?
         .map_or(0, |r| i64::from(r.get::<_, i32>(0)));
     let left = (i64::from(person_cap) - used).max(0);
-    Ok(said(true, "", "", &sent_to(&settings), left))
+    Ok(said_at(
+        true,
+        "",
+        "",
+        &sent_to(&settings),
+        left,
+        &tier_names(&session),
+    ))
 }
 
 async fn ask_handler(
@@ -235,6 +272,7 @@ async fn ask_handler(
         ));
     }
     let prompt = ask::build_prompt(&reading, &question);
+    let tier_list = tier_names(&session);
     let tenant = auth.ctx.tenant().to_string();
     let person = auth.ctx.actor().to_string();
     // One organisation's questions are counted one at a time, so the cap holds.
@@ -304,7 +342,15 @@ async fn ask_handler(
         auth.ctx,
         auth.tenant_key,
         EntryType::InAppAiAsked,
-        &meta(&auth, &design_id.to_string(), &settings, "attempted", 0, 0),
+        &meta(
+            &auth,
+            &design_id.to_string(),
+            &settings,
+            &tier_list,
+            "attempted",
+            0,
+            0,
+        ),
     )
     .await
     .map_err(crate::grants::AuthorityError::Chain)
@@ -361,6 +407,7 @@ async fn ask_handler(
             &auth,
             &design_id.to_string(),
             &settings,
+            &tier_list,
             &outcome,
             input,
             output,
@@ -371,7 +418,7 @@ async fn ask_handler(
     .map_err(|e| RouteError::Ai(AiError::Authority(e)))?;
     tx.commit().await.map_err(SessionError::Db)?;
     Ok(match result {
-        Ok(r) => said(true, "", &ask::shown(&r.text), &to, left),
-        Err(f) => said(false, &f.0, "", &to, left),
+        Ok(r) => said_at(true, "", &ask::shown(&r.text), &to, left, &tier_list),
+        Err(f) => said_at(false, &f.0, "", &to, left, &tier_list),
     })
 }

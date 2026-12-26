@@ -9,6 +9,7 @@ import { AiIdeasPanel, aiIdeasTab } from './AiIdeas';
 import { MAX_BATCH, planIdeaDetails, planIdeaDiff, planIdeaHeadline, type PlanIdea } from '../../api/aiPlanIdeas';
 import { acceptWords, doneWords, groupIdeas, selectableIdeas, Uses } from './PlanIdeas';
 import { keyAppName, rulesInWords, stateWords } from './AiPanel';
+import { InAppTiers } from './InAppTiers';
 import { HowToConnect, whyCannotConnect } from './HowToConnect';
 import { Info, until } from './parts';
 
@@ -247,6 +248,7 @@ describe('Connect an AI app', () => {
     policy: {
       allowed: true,
       makers: [],
+      inAppTiers: [],
       ceiling: ['layout', 'addresses'],
       apps: ['claude'],
       maxDays: 90,
@@ -333,6 +335,7 @@ describe('the line at the top of the AI page', () => {
   const policy = {
     allowed: true,
     makers: ['A1', 'A2'],
+    inAppTiers: [] as ('addresses' | 'notes')[],
     ceiling: ['layout', 'addresses'] as const,
     maxDays: 90,
     secondPersonScopes: [],
@@ -349,6 +352,17 @@ describe('the line at the top of the AI page', () => {
     changedAt: null,
     version: 1,
   };
+
+  it('offers Fathom’s own AI the addresses and notes only within the ceiling', () => {
+    const pol = { ...policy, ceiling: [...policy.ceiling], apps: [...policy.apps], inAppTiers: ['addresses' as const] };
+    const out = renderToStaticMarkup(createElement(InAppTiers, { organisationId: 'o', policy: pol, onSaved: () => {}, onError: () => {} }));
+    expect(out).toContain('What Fathom’s own AI reads');
+    expect(out).toContain('Turning one off applies to the next question');
+    // Notes is above the ceiling here: shown, disabled, and says why.
+    expect(out).toMatch(/disabled[^>]*><span>[^<]*Notes[\s\S]*raise that first/);
+    // Addresses is within it and chosen.
+    expect(out).toMatch(/checked=""[^>]*><span>Addresses/);
+  });
 
   it('says in one sentence what the rules allow', () => {
     expect(rulesInWords({ ...policy, ceiling: [...policy.ceiling], apps: [...policy.apps] }, true)).toBe(

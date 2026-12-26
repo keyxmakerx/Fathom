@@ -673,6 +673,8 @@ pub enum EntryType {
     /// the `design`, the `person`, the `provider`, `host`, `model`, the `outcome` and the tokens the
     /// provider counted. Never the question, the answer or the key.
     InAppAiAsked,
+    /// A Steward chose which tiers Fathom's own AI may read (ADR-0109 step 5).
+    InAppAiTiersChanged,
     /// A Steward added or removed a monitoring system Fathom reads (migration `0180`, ADR-0089
     /// §9.3): the `source` id, the `system`, `action` (`added` or `removed`), the `actor`. Never
     /// its address or login.
@@ -842,6 +844,7 @@ impl EntryType {
             Self::DesignAiUnblocked => "design_ai_unblocked",
             Self::InAppAiCalled => "in_app_ai_called",
             Self::InAppAiAsked => "in_app_ai_asked",
+            Self::InAppAiTiersChanged => "in_app_ai_tiers_changed",
             Self::DeviceReadSourceSet => "device_read_source_set",
             Self::DeviceReadSwept => "device_read_swept",
             Self::ViewLinksAllowed => "view_links_allowed",
@@ -984,6 +987,7 @@ impl EntryType {
             "design_ai_unblocked" => Some(Self::DesignAiUnblocked),
             "in_app_ai_called" => Some(Self::InAppAiCalled),
             "in_app_ai_asked" => Some(Self::InAppAiAsked),
+            "in_app_ai_tiers_changed" => Some(Self::InAppAiTiersChanged),
             "device_read_source_set" => Some(Self::DeviceReadSourceSet),
             "device_read_swept" => Some(Self::DeviceReadSwept),
             "view_links_allowed" => Some(Self::ViewLinksAllowed),
@@ -1134,6 +1138,7 @@ impl EntryType {
             | Self::DesignAiBlocked
             | Self::DesignAiUnblocked
             | Self::InAppAiAsked
+            | Self::InAppAiTiersChanged
             | Self::DeviceReadSourceSet
             | Self::DeviceReadSwept
             | Self::ViewLinksAllowed

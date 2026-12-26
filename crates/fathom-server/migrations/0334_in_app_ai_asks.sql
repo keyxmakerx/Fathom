@@ -164,7 +164,7 @@ ALTER TABLE chain_entries
                                 -- 0331, a design marked never to a model.
                                 'design_ai_blocked', 'design_ai_unblocked',
                                 -- 0334, a question put to the server's own AI about a design.
-                                'in_app_ai_asked'))
+                                'in_app_ai_asked', 'in_app_ai_tiers_changed'))
     );
 
 ALTER TABLE chain_entries FORCE ROW LEVEL SECURITY;

@@ -1,9 +1,10 @@
 //! **A person's question about a design, for Fathom's own AI** (ADR-0109 step 4): the pure parts.
 //! The route is `design_api/ai_ask_routes.rs`.
 //!
-//! What goes to the provider is exactly one message: a fixed instruction, the design's *layout
-//! reading* (the same reading a connected app gets at its lowest tier: names, kinds and links, with
-//! no addresses, notes, secrets, captured output or files), and the question. The model has no
+//! What goes to the provider is exactly one message: a fixed instruction, the design's reading (the
+//! same reading a connected app gets: the layout tier, and the addresses and notes tiers only where a
+//! Steward chose them for Fathom's own AI, ADR-0109 step 5; never secrets, captured output or files),
+//! and the question. The model has no
 //! tools. Its answer is shown as plain text and is never run, rendered as markup or acted on.
 
 use std::future::Future;

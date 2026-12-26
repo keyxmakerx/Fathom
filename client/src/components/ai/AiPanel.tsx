@@ -8,6 +8,7 @@
 
 import { PageHeader } from '../ui/PageHeader';
 import { useCallback, useEffect, useState } from "react";
+import { InAppTiers } from "./InAppTiers";
 
 import {
   APPS,
@@ -446,6 +447,15 @@ function PolicyForm({
           Narrowing this narrows every connection at its next request.
         </p>
       </section>
+
+      {policy.version > 0 && (
+        <InAppTiers
+          organisationId={organisationId}
+          policy={policy}
+          onSaved={onSaved}
+          onError={setError}
+        />
+      )}
 
       <section className="ai-rule">
         <h3 className="ai-rule__head">Longest a connection lasts</h3>

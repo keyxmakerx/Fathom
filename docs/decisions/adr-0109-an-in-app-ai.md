@@ -18,6 +18,19 @@ shapes, TLS and SSRF, in `/mnt/project-files/briefs/in-app-ai/lookups-2026-12-25
 regional, pricing or terms behaviour is marked *not established* and must be looked up, with source and date, before
 this is accepted (CLAUDE.md rule 1). Only repo records are cited as fact.
 
+## As built, step 5 (2026-12-26): a higher tier, chosen per organisation
+
+Fathom's own AI reads the layout tier always. A Steward may add the addresses tier and/or the notes tier for the
+organisation (`POST /organisations/{o}/ai/in-app-tiers`; migration `0330` adds `in_app_tiers` to the sealed `ai_policies`
+row, so a change behind the application's back fails the seal; the entry type `in_app_ai_tiers_changed` is in 0334's
+union). What a question reads is the choice cut to the organisation's ceiling, read in the question's own transaction and
+never kept, so turning a tier off, or narrowing the ceiling, is in force at the next question. Choosing a tier above the
+ceiling is refused ("raise the most AI may see first"). Every change is on the organisation chain with who made it, the
+tiers now chosen and what was added or removed; every question's entries and reply name the tiers it went out at, and the
+sheet says so on the question and on the answer. The same `ai_reading` allowlist and strict text check apply as for connector
+keys. Tests: `a_steward_chooses_what_fathoms_own_ai_reads_and_it_is_filed_shown_and_off_at_once`,
+`turning_a_tier_on_files_who_did_it_and_which_tier`.
+
 ## As built, step 4 (2026-12-26): a person's question about a design
 
 The model is sent one message: a fixed instruction, the design's layout reading (the connector's lowest tier, built by the

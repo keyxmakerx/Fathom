@@ -42,7 +42,10 @@ describe("Admin › AI: Fathom's own AI", () => {
     expect(out).toContain('Anthropic');
     expect(out).toContain('claude-sonnet-5-6');
     expect(out).toContain('never shown again');
-    expect(out).toContain('Only the connection test below calls it');
+    expect(out).toContain('It is called when someone asks about a design, and by the connection test below');
+    expect(out).toContain('Nothing is sent to this provider until a person asks');
+    expect(out).not.toContain('Only the connection test');
+    expect(out).not.toContain('When it is built');
   });
 
   it('names the server switch when it is what stops it', () => {

@@ -482,6 +482,9 @@ pub struct Policy {
     pub per_minute: i32,
     pub per_day: i32,
     pub max_removals: i32,
+    /// The tiers beyond layout that Fathom's own AI may read (`addresses`, `notes`), as chosen; what it
+    /// reads is these cut to `ceiling`.
+    pub in_app_tiers: Vec<String>,
     pub changed_by: Option<String>,
     pub changed_unix: Option<i64>,
     changed_seq: i64,
@@ -506,6 +509,7 @@ impl Policy {
             per_minute: ai_work::MAX_PER_MINUTE,
             per_day: ai_work::MAX_PER_DAY,
             max_removals: ai_work::MAX_REMOVALS,
+            in_app_tiers: Vec::new(),
             changed_by: None,
             changed_unix: None,
             changed_seq: 0,
@@ -560,6 +564,7 @@ impl Policy {
             ("ideas_only_scopes", &self.ideas_only_scopes),
             ("no_ai_scopes", &self.no_ai_scopes),
             ("only_kinds", &self.only_kinds),
+            ("in_app_tiers", &self.in_app_tiers),
         ] {
             if !list.is_empty() {
                 m.insert(name.into(), strs(list));
@@ -611,6 +616,7 @@ impl Policy {
         m.insert("perMinute".into(), Json::Int(self.per_minute as i64));
         m.insert("perDay".into(), Json::Int(self.per_day as i64));
         m.insert("maxRemovals".into(), Json::Int(self.max_removals as i64));
+        m.insert("inAppTiers".into(), strs(&self.in_app_tiers));
         m.insert("changedBy".into(), str_or_null(self.changed_by.as_deref()));
         m.insert("changedAt".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(self.version as i64));
@@ -629,7 +635,7 @@ pub(crate) async fn read_policy(
             &format!(
                 "SELECT allowed, makers, ceiling, max_days, second_person_scopes, apps, changed_by, \
                         extract(epoch FROM changed_at)::bigint, changed_seq, row_version, row_seal, may_change, \
-                        work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, per_day, max_removals \
+                        work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, per_day, max_removals, in_app_tiers \
                  FROM ai_policies WHERE organisation_id = $1{}",
                 if lock { " FOR UPDATE" } else { "" }
             ),
@@ -658,12 +664,124 @@ pub(crate) async fn read_policy(
         per_minute: row.get(16),
         per_day: row.get(17),
         max_removals: row.get(18),
+        in_app_tiers: row.get(19),
     };
     let stored: Vec<u8> = row.get(10);
     if !crypto::ct_eq(&p.seal(ring, organisation), &stored) {
         return Err(AiError::Unverifiable("ai_policies row seal"));
     }
     Ok(p)
+}
+
+/// What the organisation chain records when a Steward changes what Fathom's own AI reads: who did it,
+/// the tiers now chosen, and which were added or removed. Never any text.
+pub(crate) fn tiers_changed_metadata(
+    by: &str,
+    tiers: &[String],
+    added: &[String],
+    removed: &[String],
+) -> Vec<u8> {
+    metadata(
+        EntryType::InAppAiTiersChanged,
+        &[
+            ("tiers", strs(tiers)),
+            ("added", strs(added)),
+            ("removed", strs(removed)),
+            ("by", Json::Str(by.to_string())),
+        ],
+    )
+}
+
+/// Choose which tiers beyond layout Fathom's own AI may read here (ADR-0109 step 5). A Steward only. The
+/// tiers must be `addresses` and/or `notes` and sit within the organisation's ceiling, and AI must already
+/// be set up for the organisation (a policy row exists). Filed on the organisation chain with who did it,
+/// the tiers now chosen and which were added or removed. It takes effect at the next question: nothing is
+/// kept between questions.
+pub async fn set_in_app_tiers(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    chosen: &[String],
+    if_version: i32,
+) -> Result<Policy, AiError> {
+    grants::authorise_account(tx, auth, None, Capability::Steward).await?;
+    let organisation = auth.ctx.tenant().to_string();
+    let me = auth.ctx.actor().to_string();
+    let mut tiers: Vec<String> = Vec::new();
+    for t in chosen {
+        if t != "addresses" && t != "notes" {
+            return Err(AiError::Malformed(
+                "Fathom's own AI reads the layout always, and may also read addresses or notes",
+            ));
+        }
+        if !tiers.contains(t) {
+            tiers.push(t.clone());
+        }
+    }
+    tiers.sort();
+    let current = read_policy(tx, auth.ring, &organisation, true).await?;
+    if current.version == 0 {
+        return Err(AiError::Malformed(
+            "set up AI for this organisation before choosing what Fathom's own AI reads",
+        ));
+    }
+    if current.version != if_version {
+        return Err(AiError::Conflict {
+            version: current.version as i64,
+        });
+    }
+    if tiers.iter().any(|t| !current.ceiling.contains(t)) {
+        return Err(AiError::Malformed(
+            "raise the most AI may see here first: Fathom's own AI cannot read more than that",
+        ));
+    }
+    let added: Vec<String> = tiers
+        .iter()
+        .filter(|t| !current.in_app_tiers.contains(t))
+        .cloned()
+        .collect();
+    let removed: Vec<String> = current
+        .in_app_tiers
+        .iter()
+        .filter(|t| !tiers.contains(t))
+        .cloned()
+        .collect();
+    let appended = chains::append_org(
+        tx,
+        auth.ring,
+        auth.ctx,
+        auth.tenant_key,
+        EntryType::InAppAiTiersChanged,
+        &tiers_changed_metadata(&me, &tiers, &added, &removed),
+    )
+    .await?;
+    let mut next = current.clone();
+    next.in_app_tiers = tiers;
+    next.changed_by = Some(me.clone());
+    next.changed_unix = Some(now_unix());
+    next.changed_seq = appended.seq;
+    next.version = current.version + 1;
+    let seal = next.seal(auth.ring, &organisation).to_vec();
+    let changed = tx
+        .execute(
+            "UPDATE ai_policies SET in_app_tiers = $2, changed_by = $3, changed_at = now(), \
+                 changed_seq = $4, row_version = $5, row_seal = $6 \
+             WHERE organisation_id = $1 AND row_version = $5 - 1",
+            &[
+                &organisation,
+                &next.in_app_tiers,
+                &me,
+                &next.changed_seq,
+                &next.version,
+                &seal,
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(AiError::Conflict {
+            version: current.version as i64,
+        });
+    }
+    Ok(next)
 }
 
 /// The server switch. No row means allowed.
@@ -1362,6 +1480,7 @@ pub async fn set_policy(
         per_minute,
         per_day,
         max_removals,
+        in_app_tiers: current.in_app_tiers.clone(),
         changed_by: Some(me.clone()),
         changed_unix: Some(now_unix()),
         changed_seq: appended.seq,
@@ -2852,7 +2971,11 @@ pub async fn open_for_person(
         client_id: None,
         label: "Fathom's own AI".to_string(),
         scopes: Vec::new(),
-        sees: vec!["layout".to_string()],
+        // Layout, and what a Steward chose beyond it; `tiers()` cuts these to the ceiling. Read in this
+        // transaction on every question, never kept.
+        sees: std::iter::once("layout".to_string())
+            .chain(policy.in_app_tiers.iter().cloned())
+            .collect(),
         may_recommend: false,
         created_unix: 0,
         created_seq: 0,
@@ -4191,6 +4314,25 @@ pub async fn decide_idea(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn turning_a_tier_on_files_who_did_it_and_which_tier() {
+        let on = super::tiers_changed_metadata(
+            "acct-steward-1",
+            &["addresses".to_string()],
+            &["addresses".to_string()],
+            &[],
+        );
+        let text = String::from_utf8(on).expect("canonical JSON is text");
+        assert!(text.contains("in_app_ai_tiers_changed"), "{text}");
+        assert!(text.contains(r#""by":"acct-steward-1""#), "{text}");
+        assert!(text.contains(r#""added":["addresses"]"#), "{text}");
+        assert!(text.contains(r#""tiers":["addresses"]"#), "{text}");
+        let off =
+            super::tiers_changed_metadata("acct-steward-1", &[], &[], &["addresses".to_string()]);
+        let text = String::from_utf8(off).expect("text");
+        assert!(text.contains(r#""removed":["addresses"]"#), "{text}");
+    }
+
     #[test]
     fn order_jobs_need_every_folder_and_the_notes_level() {
         let notes: BTreeSet<Tier> = [Tier::Layout, Tier::Notes].into_iter().collect();

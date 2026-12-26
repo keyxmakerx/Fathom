@@ -47,27 +47,37 @@ try {
   if (!up) throw new Error('dev server did not come up');
 
   browser = await chromium.launch();
+  const boxes = {};
   const shoot = async (name, scene, opts = {}) => {
-    const context = await browser.newContext({ viewport: opts.viewport ?? { width: 760, height: 640 }, deviceScaleFactor: 2, colorScheme: opts.dark ? 'dark' : 'light' });
+    const context = await browser.newContext({ viewport: opts.viewport ?? { width: 760, height: 980 }, deviceScaleFactor: 2, colorScheme: opts.dark ? 'dark' : 'light' });
     const page = await context.newPage();
     await page.goto(`${base}/${files.page}?s=${scene}`);
-    await page.waitForSelector('[data-testid="ai-ask"]', { timeout: 30_000 });
+    await page.waitForSelector('[data-testid="ai-ask"], [data-testid="in-app-tiers"]', { timeout: 30_000 });
     await page.waitForTimeout(300);
+    const box = await page.locator('textarea').first().boundingBox().catch(() => null);
+    if (box) boxes[name] = box.height;
     const text = await page.locator('[data-testid="shot"]').innerText();
     await page.screenshot({ path: `${SHOTS}${name}.png` });
     await context.close();
     return text;
   };
   const ready = await shoot('ask-ready', 'ready');
-  check('before anything is sent it says who gets the question and what goes with it', /Anthropic at api\.anthropic\.com/.test(ready) && /OS and firmware versions/.test(ready) && /Not sent: IP addresses, free-text notes, passwords, captured output or files/.test(ready) && /18 of your questions left today/.test(ready), ready);
+  check('before anything is sent it says who gets the question and what goes with it', /Anthropic at api\.anthropic\.com/.test(ready) && /OS and firmware versions/.test(ready) && /Not sent: IP addresses, free-text notes, passwords, captured output, files/.test(ready) && /Going out at: layout\./.test(ready) && /18 of your questions left today/.test(ready), ready);
   const answered = await shoot('ask-answered', 'answered');
   check('an answer is shown with a reminder that AI can be wrong', /edge-sw3 has no link drawn/.test(answered) && /AI can be wrong/.test(answered), answered);
+  check('the question box keeps a few rows of height beside an answer', (boxes['ask-answered'] ?? 0) >= 60, JSON.stringify(boxes));
   const refused = await shoot('ask-refused', 'refused');
   check('a refusal says why, in words', /does not send those/.test(refused), refused);
   const off = await shoot('ask-off', 'off');
   check('with AI off it says so and offers no box', /AI is stopped on this server/.test(off) && !/Your question/i.test(off), off);
+  const addresses = await shoot('ask-ready-addresses', 'addresses');
+  check('with addresses chosen the sheet says so on the question', /Going out at: layout and addresses\./.test(addresses) && /also lets it read the addresses/.test(addresses) && !/Not sent: IP addresses/.test(addresses), addresses);
+  const wide = await shoot('ask-answered-wide', 'wide');
+  check('an answer says which tiers its question went out at', /This question went out at: layout, addresses and notes\./.test(wide), wide);
+  const steward = await shoot('steward-tiers', 'steward', { viewport: { width: 760, height: 520 } });
+  check('a Steward sees what Fathom’s own AI reads, with notes above the ceiling disabled', /What Fathom’s own AI reads/.test(steward) && /raise that first/.test(steward), steward);
   await shoot('ask-answered-dark', 'answered', { dark: true });
-  await shoot('ask-ready-phone', 'ready', { viewport: { width: 390, height: 820 } });
+  await shoot('ask-ready-phone', 'ready', { viewport: { width: 390, height: 980 } });
 } finally {
   if (browser) await browser.close();
   if (vite) vite.kill('SIGTERM');
