@@ -283,3 +283,25 @@ A Steward of the whole organisation does this, in the browser that holds their s
 
 Someone added to a team later is not covered until a Steward presses **Sign again to include them**. **Take away**
 ends access at once, also what a team would give that person.
+
+## 18. Print an order, a packing slip or a write-off record
+
+1. For an order, open the purchase and press **Print the order**. You need **Read** or **Edit**.
+2. For a packing slip, open the purchase and press **Print the slip** on that slip. It shows no price, so
+   **Receive** is enough.
+3. For a write-off record, open the written-off item on **Parts › On hand** and press **Print the write-off record**.
+4. In the preview choose the paper, press **Print**, and choose **Save as PDF** in the browser's dialog if you
+   want a file.
+
+## 19. Record when a warranty ends, and be reminded
+
+1. Open a spare on **Parts › On hand**, or a device's page, and set **Warranty ends** to the last day covered.
+   A card's date is beside its serial, and so is a power supply's, on the device's **Ports** tab. An ended or
+   close date is said in words.
+2. Fit the spare, or take the part out again: the date goes with it. A fitted optic has nowhere to keep one.
+3. If you kept these dates in a field of your own called "Warranty end", the lists offer **Copy dates into
+   Warranty ends**. It fills only the empty ones, keeps your field, and **Undo** takes it back.
+4. Home › **Work** lists what ends in the next 90 days and what ended in the last 30. Press a name to open it.
+5. Under **Your account › Mail**, choose **At once**, **Daily** or **Off** for **A warranty is ending**. The
+   mail comes 30 and 7 days before, to people who can draw in the design, and says only how many items. Your
+   server needs mail set up; the list does not.
