@@ -9910,3 +9910,141 @@ async fn a_sponsor_may_not_second_the_seat_they_asked_for() {
         "and the console offers no Sign button"
     );
 }
+
+/// A relay on loopback that accepts every mail, one connection at a time.
+async fn a_relay_that_takes_everything() -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a relay");
+    let port = relay.local_addr().expect("its port").port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = relay.accept().await {
+            let (r, mut w) = s.into_split();
+            let mut lines = BufReader::new(r).lines();
+            let _ = w.write_all(b"220 relay.test ESMTP\r\n").await;
+            let mut in_data = false;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let answer: &[u8] = if in_data {
+                    if line != "." {
+                        continue;
+                    }
+                    in_data = false;
+                    b"250 2.0.0 Ok: queued\r\n"
+                } else if line.starts_with("EHLO") {
+                    b"250-relay.test\r\n250 8BITMIME\r\n"
+                } else if line == "DATA" {
+                    in_data = true;
+                    b"354 go ahead\r\n"
+                } else if line == "QUIT" {
+                    let _ = w.write_all(b"221 bye\r\n").await;
+                    break;
+                } else {
+                    b"250 ok\r\n"
+                };
+                if w.write_all(answer).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    port
+}
+
+/// ADR-0110: the daily passes can take a while on a large estate. A password reset queued while
+/// the warranty pass is stuck still goes.
+#[tokio::test]
+async fn a_queued_mail_is_sent_while_the_warranty_pass_is_held_up() {
+    const TAG: &str = "ops_mail_beside_passes";
+    let (pool, operators, sessions_store, ring) =
+        a_fresh_deployment(TAG, Duration::from_secs(1)).await;
+    let operator = a_lone_operator(TAG, &operators, &sessions_store).await;
+    let port = a_relay_that_takes_everything().await;
+    let smtp = fathom_server::placement::smtp_value_bytes(
+        "127.0.0.1",
+        port,
+        fathom_server::placement::TlsMode::None,
+        "",
+        "",
+        "fathom@example.test",
+    );
+    request_and_expect_applied(&operators, &operator, "smtp", &smtp).await;
+
+    // One organisation for the warranty pass to walk; its "due tomorrow" pass is already done.
+    let (org, _) = support::a_stewarded_organisation(&pool, &ring, "Quillfeather").await;
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    fathom_server::mail::notices::note_organisation(&tx, &org.to_string())
+        .await
+        .expect("listed");
+    tx.commit().await.expect("commit");
+    let su = support::superuser_on_isolated(TAG).await;
+    su.execute(
+        "UPDATE mail_organisations SET due_checked_on = (now() AT TIME ZONE 'UTC')::date",
+        &[],
+    )
+    .await
+    .expect("due tomorrow done");
+
+    // The warranty pass reads the index's terms and waits here.
+    let holder = support::superuser_on_isolated(TAG).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE estate_terms IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("hold the index");
+    let held = || async {
+        su.query_one(
+            "SELECT count(*) FROM pg_locks WHERE relation = 'estate_terms'::regclass \
+               AND NOT granted",
+            &[],
+        )
+        .await
+        .expect("locks")
+        .get::<_, i64>(0)
+            > 0
+    };
+    let worker = tokio::spawn(fathom_server::mail::run_every(
+        Duration::from_millis(50),
+        pool.clone(),
+        Arc::clone(&ring),
+        Arc::new(operators),
+        fathom_server::mail::tls(),
+    ));
+    let started = std::time::Instant::now();
+    while !held().await {
+        assert!(started.elapsed() < Duration::from_secs(30), "no pass began");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let tx = client.transaction().await.expect("begin");
+    let draft = fathom_server::mail::reset_draft(
+        "pat@example.org",
+        "https://f.example/#reset=00",
+        now_unix() + 3600,
+        24,
+    );
+    let id = fathom_server::mail::outbox::enqueue(&tx, &ring, &draft)
+        .await
+        .expect("enqueue");
+    tx.commit().await.expect("commit");
+    let started = std::time::Instant::now();
+    loop {
+        let state: String = su
+            .query_one("SELECT state FROM mail_outbox WHERE id = $1", &[&id])
+            .await
+            .expect("row")
+            .get(0);
+        if state == "sent" {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "still {state} behind the warranty pass"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(held().await, "the pass was held the whole time");
+
+    worker.abort();
+    holder.batch_execute("ROLLBACK").await.expect("let go");
+}

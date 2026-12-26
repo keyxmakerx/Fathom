@@ -8,7 +8,7 @@
 //! One organisation is one transaction: its notices and its checked day commit together, so
 //! a pass that fails part way writes nothing and is tried again, with nothing sent twice.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use deadpool_postgres::{Pool, Transaction};
 
@@ -168,6 +168,12 @@ async fn organisation_pass(
             .map(|r| r.get(0))
             .collect();
         let watch = EpochWatch::new();
+        let folders: Vec<ScopeId> = items
+            .iter()
+            .map(|i| i.scope)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         for member in members {
             tx.batch_execute("SAVEPOINT warranty_person").await?;
             let person = Person {
@@ -177,7 +183,7 @@ async fn organisation_pass(
                 watch: &watch,
                 account: &member,
             };
-            match tell(&tx, &person, &items, today).await {
+            match tell(&tx, &person, &folders, &items, today).await {
                 Ok(()) => {
                     tx.batch_execute("RELEASE SAVEPOINT warranty_person")
                         .await?
@@ -225,6 +231,7 @@ struct Person<'a> {
 async fn tell(
     tx: &Transaction<'_>,
     p: &Person<'_>,
+    folders: &[ScopeId],
     items: &[Ending],
     today: i64,
 ) -> Result<(), MailError> {
@@ -247,19 +254,12 @@ async fn tell(
         watch: p.watch,
     };
     let week_end = date_of(today + WEEK);
-    let mut may_draw: HashMap<ScopeId, bool> = HashMap::new();
+    // All the folders in one walk: asked one at a time, every ask verified the whole of the
+    // organisation's authority again.
+    let may_draw = crate::grants::holding(tx, &auth, folders, Capability::Draw).await?;
     let (mut month, mut week, mut news) = (0, 0, false);
     for item in items {
-        let may = match may_draw.get(&item.scope) {
-            Some(known) => *known,
-            None => {
-                let may =
-                    crate::grants::holds(tx, &auth, Some(item.scope), Capability::Draw).await?;
-                may_draw.insert(item.scope, may);
-                may
-            }
-        };
-        if !may {
+        if !may_draw.contains(&item.scope) {
             continue;
         }
         month += 1;

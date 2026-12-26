@@ -720,6 +720,44 @@ async fn only_what_a_person_can_draw_in_is_counted_and_only_they_are_told() {
 }
 
 #[tokio::test]
+async fn access_from_a_folder_above_counts_and_from_one_below_does_not_reach_up() {
+    let _serial = SERIAL.lock().await;
+    let org = org().await;
+    let network = org.folder("network").await;
+    let mut buildings = Vec::new();
+    for name in ["east", "west"] {
+        let building = repo::create_scope(
+            &org.pool,
+            org.id,
+            org.steward,
+            Some(network),
+            ScopeKind::Building,
+            name,
+        )
+        .await
+        .expect("building")
+        .id;
+        buildings.push(building);
+    }
+    let t = today();
+    org.design(network, &spares(35, 1, t + 30)).await;
+    org.design(buildings[0], &spares(36, 2, t + 30)).await;
+    org.design(buildings[1], &spares(37, 4, t + 30)).await;
+    let above = org.drawer(network).await;
+    let east = org.drawer(buildings[0]).await;
+    warranty::pass(&org.pool, &org.ring, t).await.expect("pass");
+    let mails = org.queued().await;
+    assert_eq!(
+        to(&mails, &above),
+        ["7 items have a warranty ending in the next 30 days."]
+    );
+    assert_eq!(
+        to(&mails, &east),
+        ["2 items have a warranty ending in the next 30 days."]
+    );
+}
+
+#[tokio::test]
 async fn a_person_in_two_organisations_has_a_line_for_each() {
     let _serial = SERIAL.lock().await;
     let (a, b) = (org().await, org().await);
