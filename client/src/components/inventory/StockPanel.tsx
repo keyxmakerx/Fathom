@@ -317,7 +317,11 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
           </select>
         </Field>
         <div className="stock__field">
-          <label htmlFor={warrantyId}>Warranty ends</label>
+          {/* Beside the label, so the date stays level with the fields in its row. */}
+          <span className="stock__date-head">
+            <label htmlFor={warrantyId}>Warranty ends</label>
+            <WarrantySoon end={item.warrantyEnd} />
+          </span>
           <span className="stock__date">
             <input id={warrantyId} className="stock__input" type="date" value={warranty} onChange={(e) => setTypedWarranty(e.target.value)} />
             {warranty ? (
@@ -326,7 +330,6 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: D
               </button>
             ) : null}
           </span>
-          <WarrantySoon end={item.warrantyEnd} />
         </div>
         <Field label="Firmware">
           <input className="stock__input stock__input--mono" value={form.version} onChange={(e) => set('version', e.target.value)} placeholder="21.4R3-S5" />

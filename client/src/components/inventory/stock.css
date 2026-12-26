@@ -187,6 +187,12 @@
   flex: 1 1 240px;
 }
 
+.stock__date-head {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--s2);
+}
+
 .stock__date {
   display: flex;
   flex-wrap: wrap;

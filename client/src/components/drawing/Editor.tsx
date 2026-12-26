@@ -1762,7 +1762,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
           compact
           action={actions.onAddFieldDef && !adding ? { label: 'Add a field', onClick: () => setAdding(true) } : undefined}
         >
-          Fields are your own details for this thing, like a warranty date.
+          Fields are your own details for this thing, like an asset number.
         </EmptyState>
       ) : null}
       {rows.map(({ def, value, removed }) => (
@@ -1817,7 +1817,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
               <input
                 aria-label="Field name"
                 value={name}
-                placeholder="Warranty ends"
+                placeholder="Asset number"
                 onChange={(e) => setName(e.currentTarget.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submit();

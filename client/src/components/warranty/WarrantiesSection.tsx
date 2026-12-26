@@ -17,6 +17,12 @@ export function warrantyTitle(item: Pick<WarrantyItem, 'kind' | 'name' | 'model'
   return item.name || item.model || KIND_WORD[item.kind];
 }
 
+/** The line under it: what it is and its model, neither said twice. */
+function aboutWords(item: WarrantyItem): string {
+  const title = warrantyTitle(item);
+  return [title.startsWith(KIND_WORD[item.kind]) ? '' : KIND_WORD[item.kind], item.model === title ? '' : item.model].filter(Boolean).join(' · ');
+}
+
 /** Opens the thing where it is: a spare in its design's stock, the rest on their device. */
 function open(item: WarrantyItem): void {
   openElsewhere(item.design, item.kind === 'spare' ? item.element : item.open);
@@ -43,7 +49,7 @@ export function WarrantyList({ page, on = today(), more, busy }: { page: Warrant
                 <button type="button" className="btn-link" onClick={() => open(i)}>
                   {warrantyTitle(i)}
                 </button>
-                <span className="warranty-list__what">{[KIND_WORD[i.kind], i.model === warrantyTitle(i) ? '' : i.model].filter(Boolean).join(' · ')}</span>
+                <span className="warranty-list__what">{aboutWords(i)}</span>
               </span>
               <span>{i.place}</span>
               <span>{i.designName ?? 'Unnamed design'}</span>
