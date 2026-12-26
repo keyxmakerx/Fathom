@@ -1233,12 +1233,8 @@ async fn check_whole_version(
     current: i64,
     payload: &[u8],
 ) -> Result<Placed, DesignError> {
-    // A graph is not `Send`: each is built, read and dropped before the next await. A payload
-    // that is no graph holds no nodes; every request's payload was read as one before here.
-    let nodes: Vec<String> = match fathom_workspace::read_plain(payload) {
-        Ok(graph) => graph.nodes().map(|n| n.id.to_string()).collect(),
-        Err(_) => return Ok(Placed::default()),
-    };
+    // A graph is not `Send`: each is built, read and dropped before the next await.
+    let nodes = node_ids_of(payload, auth.is_some())?;
     let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
     let tenant = ctx.tenant().to_string();
     let given = purchase_placing::given_out(tx, &tenant, &nodes).await?;
@@ -1265,6 +1261,17 @@ async fn check_whole_version(
         purchase_placing::arrivals(&before, &after)
     };
     purchase_placing::decide(tx, ctx, auth, &design.to_string(), &arrived, given).await
+}
+
+/// The ids of the nodes in a whole version. A payload that is no graph is refused when there is
+/// an authority to place by. The path without one ([`write_version_under`]) stores it as holding
+/// none: nothing is placed there.
+fn node_ids_of(payload: &[u8], has_authority: bool) -> Result<Vec<String>, DesignError> {
+    match fathom_workspace::read_plain(payload) {
+        Ok(graph) => Ok(graph.nodes().map(|n| n.id.to_string()).collect()),
+        Err(e) if has_authority => Err(DesignError::InvalidPlainPayload(e)),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3671,5 +3678,24 @@ mod file_sniff_tests {
         assert_eq!(sniff_file(b"text with a nul\x00inside"), None);
         assert_eq!(sniff_file(&[0xc3, 0x28]), None); // invalid UTF-8
         assert_eq!(sniff_file(b"escape \x1b[31m"), None);
+    }
+}
+
+#[cfg(test)]
+mod whole_version_tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_version_that_is_no_graph_is_refused_when_someone_could_place_by_it() {
+        for junk in [&b""[..], b"one", b"{}"] {
+            assert!(matches!(
+                node_ids_of(junk, true),
+                Err(DesignError::InvalidPlainPayload(_))
+            ));
+            // The library's own path, which places nothing, still stores it.
+            assert!(node_ids_of(junk, false).unwrap().is_empty());
+        }
+        let empty = fathom_workspace::write_plain(&fathom_graph::Graph::new()).unwrap();
+        assert!(node_ids_of(&empty, true).unwrap().is_empty());
     }
 }
