@@ -236,7 +236,8 @@ switches it.
    or purchase, or corrected away, cannot be claimed or offered; one unit has one running claim; and an offered unit is claimed only
    through its entry. Claiming for a design needs Draw on it and either Receive or Edit, or, for a unit
    offered to an entry in that design, Draw alone: sending it there handed the choice to whoever draws there.
-   A claim is for a stock item or a chassis; a placed device's home is its chassis.
+   A claim is for a stock item or a chassis; a placed device's home is its chassis. One person may make
+   10,000 claims in 24 hours, released and lapsed ones included, since every id given out is kept.
 3. **The check, in one place.** Every write to an existing design runs it, in the write's own transaction,
    under the design's lock, after the lookup that answers a retry: a change, an undo, a redo, a restore, a
    sort, a whole-design save, an AI's change and the server's own. It compares the design before and after,
@@ -266,7 +267,7 @@ switches it.
    purchases key, and the chain holds a keyed digest of it. The same is true of the "record another
    delivery" reason of 8.2, which also covers a corrected number and a join (8.4), Edit only.
    **That node id is then spent.** It is in the table and is neither a home nor a running claim, so 7.3
-   refuses it in its own design for ever, whoever revives it and however.
+   refuses it in its unit's own design for ever, whoever revives it and however. A copy may hold it (7.7).
    - The screen asks "Was it fitted, or thrown away? Then leave it as it is." After an Undo of a placing,
      the notice offers this act in one press. Until it is pressed, Redo works.
    - An undo, a redo or "Restore this version" can hold a spent id among other things. A refusal names every

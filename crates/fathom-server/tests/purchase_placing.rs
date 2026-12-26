@@ -12,7 +12,7 @@ mod purchase_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deadpool_postgres::{Pool, Transaction};
@@ -72,6 +72,8 @@ struct Site {
     supplier: String,
     heads: HeadStore,
     numbers: AtomicU64,
+    /// The Draw grants of the receiver and the drawer in force, by account. Both also hold Read.
+    draws: Mutex<BTreeMap<AccountId, (String, Vec<u8>)>>,
     /// One superuser connection, for reading the plain columns and for lapsing claims.
     su: tokio_postgres::Client,
 }
@@ -281,15 +283,34 @@ impl Site {
             supplier,
             heads: HeadStore::new(1, 64 * 1024 * 1024),
             numbers: AtomicU64::new(0),
+            draws: Mutex::default(),
             su: support::superuser_client_on_test_database().await,
         };
         site.purchases_level(&site.receiver, &[Level::Receive])
             .await;
         for who in [&site.receiver, &site.drawer] {
-            site.folder_grant(who, site.folder, Capability::Draw, 30 * 24 * 3600)
+            site.folder_grant(who, site.folder, Capability::Read, 30 * 24 * 3600)
                 .await;
+            site.allow_draw(who).await;
         }
         site
+    }
+
+    async fn allow_draw(&self, who: &Person) {
+        let grant = self
+            .folder_grant(who, self.folder, Capability::Draw, 30 * 24 * 3600)
+            .await;
+        self.draws.lock().unwrap().insert(who.account, grant);
+    }
+
+    /// The Steward's signed revocation of `who`'s Draw. They can still read.
+    async fn end_draw(&self, who: &Person) {
+        let grant = self.draws.lock().unwrap().remove(&who.account);
+        self.revoke(&grant.expect("a Draw grant")).await;
+    }
+
+    fn may_draw(&self, who: AccountId) -> bool {
+        who == self.steward() || self.draws.lock().unwrap().contains_key(&who)
     }
 
     fn steward(&self) -> AccountId {
@@ -810,6 +831,59 @@ impl Site {
         .map(|_| ())
     }
 
+    async fn void_purchase(&self, stock: &Stock) -> Result<(), PurchaseError> {
+        let version = self.version_of(&stock.purchase).await;
+        run!(
+            &self.pool,
+            &self.ring,
+            self.org.id,
+            self.steward(),
+            |tx, auth| { purchases::turn(&tx, &auth, &stock.purchase, version, Turn::Void) }
+        )
+        .map(|_| ())
+    }
+
+    /// Correct `slip`: the unit `drop` away, and one more in its place.
+    async fn correct(&self, stock: &Stock, slip: &str, drop: &str) -> Result<(), PurchaseError> {
+        let version = self.version_of(&stock.purchase).await;
+        let n = self.numbers.fetch_add(1, Ordering::Relaxed);
+        let mut units: Vec<UnitEdit> = self
+            .slip(self.steward(), &stock.purchase, slip)
+            .await
+            .units
+            .into_iter()
+            .filter(|u| u.id != drop)
+            .map(|u| UnitEdit {
+                id: Some(u.id),
+                line: u.line,
+                serial: u.serial,
+            })
+            .collect();
+        units.push(UnitEdit {
+            id: None,
+            line: stock.line.clone(),
+            serial: format!("ZZQ{n:06}C00"),
+        });
+        run!(
+            &self.pool,
+            &self.ring,
+            self.org.id,
+            self.steward(),
+            |tx, auth| {
+                purchase_slips::correct_units(
+                    &tx,
+                    &auth,
+                    &stock.purchase,
+                    slip,
+                    version,
+                    &units,
+                    &[],
+                )
+            }
+        )
+        .map(|_| ())
+    }
+
     async fn rows(&self, units: &[String]) -> BTreeMap<String, Row> {
         self.su
             .query(
@@ -987,6 +1061,10 @@ struct Tally {
     offers: u64,
     put_backs: u64,
     voids: u64,
+    purchase_voids: u64,
+    corrections: u64,
+    draws_ended: u64,
+    writes_without_draw: u64,
     claims: u64,
     discards: u64,
     take_backs: u64,
@@ -1105,6 +1183,20 @@ impl Seq<'_> {
         graph: Graph,
     ) -> bool {
         let id = self.designs[design];
+        if !self.site.may_draw(writer) {
+            let homes = self.homes().await;
+            let out = self
+                .site
+                .put(writer, way, self.site.folder, id, version, &graph)
+                .await;
+            assert!(
+                matches!(out, Err(DesignError::Authority(_))),
+                "a write without Draw: {out:?}"
+            );
+            assert_eq!(homes, self.homes().await, "it placed something");
+            tally.writes_without_draw += 1;
+            return false;
+        }
         let before = self.graph(design);
         let expected = self.must_refuse(writer, id, &before, &graph).await;
         let homes = self.homes().await;
@@ -1229,7 +1321,7 @@ impl Seq<'_> {
         let row = self.site.row(&unit).await;
         let design = self.rng.below(self.designs.len());
         let who = self.who();
-        let roll = self.rng.below(100);
+        let roll = self.rng.below(107);
         match roll {
             // Claim, for a unit or through an entry.
             0..=19 => {
@@ -1260,6 +1352,7 @@ impl Seq<'_> {
                 trace
                     .steps
                     .push(format!("claim {from:?} in {design} as {who}: {out:?}"));
+                let expected = expected && self.site.may_draw(who);
                 assert_eq!(out.is_ok(), expected, "claim");
                 if let Err(e) = &out {
                     expected_kind(e);
@@ -1433,7 +1526,9 @@ impl Seq<'_> {
                         .steps
                         .push(format!("old sort of {entry}: {}", out.is_ok()));
                     assert!(
-                        matches!(out, Err(DesignError::NoSuchUnsorted)),
+                        matches!(out, Err(DesignError::NoSuchUnsorted))
+                            || (!self.site.may_draw(who)
+                                && matches!(out, Err(DesignError::Authority(_)))),
                         "the older route took an entry made from a unit: {out:?}"
                     );
                     return;
@@ -1445,6 +1540,7 @@ impl Seq<'_> {
                     .into_values()
                     .find(|r| r.offer.as_ref() == Some(&entry));
                 let expected = waiting
+                    && self.site.may_draw(who)
                     && held.is_none_or(|r| !r.running || r.claim_by == Some(who.to_string()));
                 let out = self.site.discard(who, design, &entry).await;
                 trace
@@ -1566,6 +1662,77 @@ impl Seq<'_> {
                     .steps
                     .push(format!("receiver holds Receive: {}", self.receiver_holds));
                 self.site.purchases_level(&self.site.receiver, level).await;
+            }
+            // Correct a slip: one unit away, another in its place.
+            99..=101 => {
+                let slip = self.rng.pick(&self.slips).clone();
+                let detail = self
+                    .site
+                    .slip(self.site.steward(), &self.stock.purchase, &slip)
+                    .await;
+                let ids: Vec<String> = detail.units.iter().map(|u| u.id.clone()).collect();
+                let away = self.rng.pick(&ids).clone();
+                let rows = self.site.rows(&ids).await;
+                // A slip whose unit is placed, offered or being claimed stays as it is.
+                let expected = rows
+                    .values()
+                    .all(|r| !r.gone && r.home.is_none() && r.offer.is_none() && !r.running);
+                let out = self.site.correct(&self.stock, &slip, &away).await;
+                trace
+                    .steps
+                    .push(format!("correct {away} off {slip}: {out:?}"));
+                assert_eq!(out.is_ok(), expected, "correct");
+                match out {
+                    Ok(()) => {
+                        tally.corrections += 1;
+                        let now = self
+                            .site
+                            .slip(self.site.steward(), &self.stock.purchase, &slip)
+                            .await;
+                        let new = now.units.into_iter().map(|u| u.id);
+                        self.stock.units.extend(new.filter(|id| !ids.contains(id)));
+                        assert!(self.site.row(&away).await.gone);
+                    }
+                    Err(e) => expected_kind(&e),
+                }
+            }
+            // End or give back someone's Draw.
+            102..=104 => {
+                let who = if self.rng.one_in(2) {
+                    &self.site.receiver
+                } else {
+                    &self.site.drawer
+                };
+                let had = self.site.may_draw(who.account);
+                trace
+                    .steps
+                    .push(format!("Draw of {}: {}", who.account, !had));
+                if had {
+                    self.site.end_draw(who).await;
+                    tally.draws_ended += 1;
+                } else {
+                    self.site.allow_draw(who).await;
+                }
+            }
+            // Void the whole purchase; another takes its place.
+            105 => {
+                let rows = self.site.rows(&self.stock.units).await;
+                let expected = rows.values().all(|r| r.home.is_none());
+                let out = self.site.void_purchase(&self.stock).await;
+                trace.steps.push(format!("void the purchase: {out:?}"));
+                assert_eq!(out.is_ok(), expected, "void the purchase");
+                match out {
+                    Ok(()) => {
+                        tally.purchase_voids += 1;
+                        let rows = self.site.rows(&self.stock.units).await;
+                        assert!(rows.values().all(|r| r.gone), "a unit outlived it");
+                        let mut next = self.site.stock(3).await;
+                        self.slips = vec![next.slip.clone()];
+                        next.units.splice(0..0, self.stock.units.drain(..));
+                        self.stock = next;
+                    }
+                    Err(e) => expected_kind(&e),
+                }
             }
             // Copy design A.
             _ => {
@@ -1769,6 +1936,11 @@ async fn sequence(site: &Site, seed: u64, tally: &mut Tally) -> Vec<String> {
         site.purchases_level(&site.receiver, &[Level::Receive])
             .await;
     }
+    for who in [&site.receiver, &site.drawer] {
+        if !site.may_draw(who.account) {
+            site.allow_draw(who).await;
+        }
+    }
     seq.bring_every_unit_back(tally).await;
     // Once more against what is stored.
     for design in 0..seq.designs.len() {
@@ -1801,7 +1973,8 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
     }
     println!(
         "sequences {} steps {} writes stored {} writes refused {} placings {} (from Unsorted {}) \
-         claims {} offers {} discards {} take-backs {} put-backs {} restores {} voids {} copies {}",
+         claims {} offers {} discards {} take-backs {} put-backs {} restores {} voids {} copies {} \
+         corrections {} purchase voids {} Draw ended {} writes without Draw {}",
         tally.sequences,
         tally.steps,
         tally.writes,
@@ -1816,6 +1989,10 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
         tally.restores,
         tally.voids,
         tally.copies,
+        tally.corrections,
+        tally.purchase_voids,
+        tally.draws_ended,
+        tally.writes_without_draw,
     );
     if only.is_none() && sequences >= SEQUENCES {
         // The run is worth nothing if the sequences never get anywhere.
@@ -1830,6 +2007,10 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
             ("voids", tally.voids),
             ("placings from Unsorted", tally.sorts),
             ("copies", tally.copies),
+            ("corrections", tally.corrections),
+            ("purchase voids", tally.purchase_voids),
+            ("ends of Draw", tally.draws_ended),
+            ("writes without Draw", tally.writes_without_draw),
         ] {
             assert!(count >= sequences / 30, "only {count} {what}");
         }
@@ -2467,6 +2648,126 @@ async fn voiding_and_placing_at_the_same_moment_never_leave_a_voided_slip_with_a
     state(out, "placed");
     let row = site.row(&unit).await;
     assert!(!row.gone && row.home == Some(node));
+}
+
+#[tokio::test]
+async fn voiding_the_purchase_and_placing_at_the_same_moment_never_leave_it_void_with_a_home() {
+    let site = Site::new().await;
+    let (a, steward) = (site.design().await, site.steward());
+
+    // The void first, for a unit claimed itself and for one claimed through its entry.
+    for offered in [false, true] {
+        let stock = site.stock(1).await;
+        let unit = stock.units[0].clone();
+        let from = if offered {
+            ClaimFrom::Entry(site.offer(steward, a, &unit).await.expect("offered"))
+        } else {
+            ClaimFrom::Unit(unit.clone())
+        };
+        let node = site
+            .claim(steward, a, from, NodeChoice::StockItem)
+            .await
+            .expect("claimed");
+        let version = site.version_of(&stock.purchase).await;
+        begin!(site, steward, client, watch, ctx, key, tx, auth);
+        purchases::turn(&tx, &auth, &stock.purchase, version, Turn::Void)
+            .await
+            .expect("voided");
+        let out = write_behind(&site, tx, steward, Way::Change, a, &Edit::add(&node)).await;
+        assert_eq!(refused_nodes(out), BTreeSet::from([node.clone()]));
+        let row = site.row(&unit).await;
+        assert!(row.gone && row.home.is_none() && row.offer.is_none());
+        assert!(!holds_node(&site.head(a).await.1, &node));
+    }
+
+    // The placing first.
+    let stock = site.stock(1).await;
+    let unit = stock.units[0].clone();
+    let node = site.claim_unit(steward, a, &unit).await;
+    let version = site.version_of(&stock.purchase).await;
+    let out = behind_write!(&site, steward, a, &Edit::add(&node), steward, |tx, auth| {
+        purchases::turn(tx, &auth, &stock.purchase, version, Turn::Void)
+    });
+    state(out, "placed");
+    let row = site.row(&unit).await;
+    assert!(!row.gone && row.home == Some(node));
+}
+
+/// A design may hold units of hundreds of purchases. A save that adds none waits for none.
+#[tokio::test]
+async fn a_whole_save_that_adds_no_unit_waits_for_no_purchase_whose_units_it_holds() {
+    let site = Site::new().await;
+    let (a, steward) = (site.design().await, site.steward());
+    let (old, new) = (site.stock(1).await, site.stock(1).await);
+    site.placed(a, &old.units[0]).await;
+    let node = site.claim_unit(steward, a, &new.units[0]).await;
+    let mut other = support::superuser_client_on_test_database().await;
+    let (_, holder) = hold_purchase(&mut other, &old.purchase).await;
+    // One adds nothing of Purchases', one places a unit of another purchase.
+    let plain = format!("chassis:{}", new_ulid());
+    for added in [&plain, &node] {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            site.write(steward, Way::Whole, a, &Edit::add(added)),
+        )
+        .await
+        .expect("it waited for a purchase it does not touch")
+        .expect("saved");
+    }
+    holder.rollback().await.unwrap();
+    assert_eq!(site.row(&new.units[0]).await.home, Some(node));
+}
+
+#[tokio::test]
+async fn one_person_claims_10000_times_in_24_hours_and_no_more_however_many_they_release() {
+    let site = Site::new().await;
+    let stock = site.stock(2).await;
+    let (a, b, steward) = (site.design().await, site.design().await, site.steward());
+    let node = site.claim_unit(steward, a, &stock.units[0]).await;
+    site.release(steward, a, &node).await;
+    // 9,998 more ids of theirs from today, and one from yesterday.
+    for (tag, count, hours) in [("A", 9_998i32, 1i32), ("B", 1, 25)] {
+        superuser(
+            "INSERT INTO purchase_node_ids \
+                 (organisation_id, node_id, design_id, unit_id, claimed_by, claimed_at) \
+             SELECT organisation_id, 'stock-item:01JQ' || $2::text || lpad(i::text, 21, '0'), \
+                    design_id, unit_id, claimed_by, clock_timestamp() - make_interval(hours => $4) \
+               FROM (SELECT * FROM purchase_node_ids WHERE node_id = $1) one, \
+                    generate_series(1, $3::int) i",
+            &[&node, &tag, &count, &hours],
+        )
+        .await;
+    }
+    // Two at once in two designs: the last place goes to one of them.
+    let (one, two) = tokio::join!(
+        site.claim(
+            steward,
+            a,
+            ClaimFrom::Unit(stock.units[0].clone()),
+            NodeChoice::StockItem
+        ),
+        site.claim(
+            steward,
+            b,
+            ClaimFrom::Unit(stock.units[1].clone()),
+            NodeChoice::StockItem
+        ),
+    );
+    let refused = match (one, two) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => e,
+        other => panic!("expected one of the two, got {other:?}"),
+    };
+    assert!(
+        matches!(&refused, PurchaseError::Full(why) if why.contains("10,000")),
+        "{refused:?}"
+    );
+    // Another person has their own.
+    let free = if site.row(&stock.units[0]).await.running {
+        &stock.units[1]
+    } else {
+        &stock.units[0]
+    };
+    site.claim_unit(site.receiver.account, b, free).await;
 }
 
 /// Hold the purchase's row, as any act on the purchase does.

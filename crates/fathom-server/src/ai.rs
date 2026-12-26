@@ -4038,7 +4038,10 @@ pub async fn decide_idea(
         }
     }
     // The design's lock before the organisation's chain, the order every write takes them in
-    // (ADR-0111 7.3): the change below takes it again.
+    // (ADR-0111 7.3): the change below takes it again. A write that places a unit locks its
+    // purchase before that chain, and this one has the chain first. It cannot matter: an AI's
+    // operations only set, add and remove, and what they add gets a new id from the server. So
+    // its change never revives a node or adds an id Purchases gave out, and locks no purchase.
     if accept && idea.change.is_some() {
         designs::lock_design(tx, &design.to_string(), &organisation)
             .await

@@ -137,6 +137,9 @@ CREATE TABLE IF NOT EXISTS purchase_node_ids (
     FOREIGN KEY (organisation_id, unit_id)
         REFERENCES purchase_units (organisation_id, id) ON DELETE RESTRICT
 );
+-- One person's claims in a day are counted.
+CREATE INDEX IF NOT EXISTS purchase_node_ids_day_idx
+    ON purchase_node_ids (organisation_id, claimed_by, claimed_at);
 CREATE TRIGGER purchase_node_ids_append_only
     BEFORE UPDATE OR DELETE ON purchase_node_ids
     FOR EACH ROW EXECUTE FUNCTION fathom_authority_is_append_only();

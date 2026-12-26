@@ -44,6 +44,8 @@ use crate::unsorted;
 pub const CLAIM_MINUTES: i32 = 15;
 /// Units claimed, released or offered in one call.
 pub const MAX_PER_CALL: usize = 100;
+/// Claims one person may make in 24 hours, released and lapsed ones included.
+pub const MAX_DAY_CLAIMS: i64 = 10_000;
 /// Designs opened to answer one slip (7.1).
 pub const MAX_DESIGNS_OPENED: usize = 10;
 
@@ -418,6 +420,33 @@ async fn record(
 // Claims (7.2)
 // ---------------------------------------------------------------------------
 
+/// Room for `adding` more claims in this person's 24 hours, whatever they hold. An id given out is
+/// kept for good, so claiming and releasing in a loop would grow the table without end. Under a
+/// lock of the person's own, which only a claim takes: two designs cannot both take the last.
+async fn within_day_claims(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    me: &str,
+    adding: usize,
+) -> Result<(), PurchaseError> {
+    counts::lock_list(tx, "purchase-claims", tenant, me).await?;
+    let made: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM purchase_node_ids \
+              WHERE organisation_id = $1 AND claimed_by = $2 \
+                AND claimed_at > clock_timestamp() - interval '24 hours'",
+            &[&tenant, &me],
+        )
+        .await?
+        .get(0);
+    if made + adding as i64 > MAX_DAY_CLAIMS {
+        return Err(PurchaseError::Full(
+            "you can start placing up to 10,000 items in a day",
+        ));
+    }
+    Ok(())
+}
+
 /// Claim units for `design`, all or none. Draw on it, and Receive or Edit; for a unit offered
 /// to an entry in that design, claimed by naming the entry, Draw alone.
 pub async fn claim(
@@ -435,6 +464,7 @@ pub async fn claim(
     if items.iter().any(|i| matches!(i.from, ClaimFrom::Unit(_))) {
         purchase_access::require(tx, auth, Need::Receive).await?;
     }
+    within_day_claims(tx, &tenant, &me, items.len()).await?;
 
     // Entries in id order, then the units they stand for.
     let mut entries = BTreeMap::new();

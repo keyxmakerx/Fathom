@@ -13,6 +13,10 @@
 //!   ordinary drawing of a copy (7.7);
 //! - anything else refuses the whole write, naming every such item.
 //!
+//! So an id that was a home or a claim and is neither now is spent: it never comes alive again in
+//! the design it was given out for. A copy of that design may hold it, as the ordinary drawing of
+//! 7.7.
+//!
 //! Nothing here reads `reverses` or anything else a change says about itself. The units, the
 //! claims and the clock are read after the purchases are locked.
 //!
@@ -195,14 +199,19 @@ pub(crate) async fn check(
 /// Decide on `arrived`, of which `given` were given out, and give a placed unit its home.
 /// `writer` is the actor the design is stored as; a claim is only taken by the account that
 /// holds it, and only where `auth` is that account's.
+///
+/// `given` may name every such id a whole version holds. Only those that arrive are looked at, so
+/// a save does not lock the purchase of every unit ever placed in the design.
 pub(crate) async fn decide(
     tx: &Transaction<'_>,
     writer: &TenantContext,
     auth: Option<&Authority<'_>>,
     design: &str,
     arrived: &[Arrival],
-    given: Vec<Given>,
+    mut given: Vec<Given>,
 ) -> Result<Placed, DesignError> {
+    let arriving: BTreeSet<&str> = arrived.iter().map(|a| a.node.as_str()).collect();
+    given.retain(|g| arriving.contains(g.node.as_str()));
     if given.is_empty() {
         return Ok(Placed::default());
     }
