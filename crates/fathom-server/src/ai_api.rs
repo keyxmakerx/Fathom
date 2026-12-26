@@ -159,9 +159,9 @@ async fn api_headers(mut response: Response) -> Response {
     response
 }
 
-/// The OpenAPI description of v1 (`docs/api/openapi-v1.json`), the source of truth for the contract. It
+/// The OpenAPI description of v1 (`crates/fathom-server/api-openapi-v1.json`), the source of truth for the contract. It
 /// describes no data, so it needs no key.
-pub const OPENAPI_V1: &str = include_str!("../../../docs/api/openapi-v1.json");
+pub const OPENAPI_V1: &str = include_str!("../api-openapi-v1.json");
 
 async fn openapi_handler() -> Response {
     (

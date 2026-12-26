@@ -2,7 +2,7 @@
 
 Read what a key may read, and send ideas and changes a person accepts. It is the same signed key, folders, levels, hides and limits as the AI connection, on a second door. Nothing here changes a design by itself, and passwords, device secrets and the vault are never in a reading.
 
-The description is `docs/api/openapi-v1.json`, also served at `GET /api/v1/openapi.json` (no key needed). `GET /api/v1/server` says which server and version you are talking to.
+The description is `crates/fathom-server/api-openapi-v1.json`, also served at `GET /api/v1/openapi.json` (no key needed). `GET /api/v1/server` says which server and version you are talking to.
 
 ## Getting a key
 A Steward turns the API on for the organisation (Organisation › AI rules) and the server's operator turns it on for the server (Admin › AI); both are off until then. Then, in *Connect an AI app*, make a key and tick **API**. A key made for AI only is refused at `/api/v1`, and an API key is refused at `/ai/v1` and `/mcp`.
