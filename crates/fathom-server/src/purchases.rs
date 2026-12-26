@@ -1011,7 +1011,7 @@ pub(crate) struct Row {
     pub(crate) version: i64,
     revision: i64,
     pub(crate) state: State,
-    created_by: String,
+    pub(crate) created_by: String,
     created_at: i64,
     updated_by: String,
     updated_at: i64,

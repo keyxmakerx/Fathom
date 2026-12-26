@@ -14,11 +14,11 @@ use std::sync::Arc;
 use deadpool_postgres::Pool;
 
 use fathom_canon::Json;
-use fathom_server::authority::{self, Capability, SoftwareKey};
+use fathom_server::authority::{self, SoftwareKey};
 use fathom_server::chain::{self, ChainRef, EntryType};
 use fathom_server::chains;
 use fathom_server::crypto::{now_unix, Key32};
-use fathom_server::grants::{self, Authority, AuthorityError, EpochWatch};
+use fathom_server::grants::{Authority, AuthorityError, EpochWatch};
 use fathom_server::keys::KeyRing;
 use fathom_server::purchase_grants::{self, Level};
 use fathom_server::purchases::{self, Clash, Header, LineText, Price, PurchaseError, Turn};
@@ -207,7 +207,7 @@ async fn each_cell_of_the_access_table_is_allowed_or_refused_as_it_says() {
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
-    let org = an_org(&pool, &ring, 1).await;
+    let org = an_org(&pool, &ring, 2).await;
     let steward = &org.stewards[0];
 
     let receiver = a_member(&pool, &ring, &org, "receiver").await;
@@ -283,33 +283,7 @@ async fn each_cell_of_the_access_table_is_allowed_or_refused_as_it_says() {
     )
     .await
     .expect("a folder");
-    let mut client = pool.get().await.unwrap();
-    let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, steward.account).await;
-    let watch = EpochWatch::new();
-    let auth = Authority {
-        ring: &ring,
-        ctx: &ctx,
-        tenant_key: &tenant_key,
-        watch: &watch,
-    };
-    let proposal = grants::propose_grant(
-        &tx,
-        &auth,
-        &grants::GrantRequest {
-            scope: Some(scope.id),
-            subject: folder.account,
-            capability: Capability::Steward,
-            expires_at_unix: now_unix() + 30 * 24 * 3600,
-        },
-    )
-    .await
-    .expect("a folder grant proposed");
-    let signature = steward.key.sign(&proposal.bytes);
-    grants::sign_grant(&tx, &auth, &proposal, &signature)
-        .await
-        .expect("a folder grant signed");
-    tx.commit().await.unwrap();
-    drop(client);
+    folder_steward(&pool, &ring, &org, scope.id, &folder).await;
 
     let addr = serve(&pool, Arc::clone(&ring)).await;
     let steward_browser = sign_in(addr, steward).await;

@@ -602,23 +602,8 @@ pub async fn add(
             return Err(PurchaseError::Full("you can add up to 500 MB in a day"));
         }
     }
-    // Numbered among the files added as this kind, so another kind's never shows in a name.
     let name = if name.is_empty() {
-        let before: i64 = tx
-            .query_one(
-                "SELECT count(*) FROM purchase_files \
-                  WHERE organisation_id = $1 AND purchase_id = $2 AND first_kind = $3",
-                &[&tenant, &purchase, &kind.as_str()],
-            )
-            .await?
-            .get(0);
-        // No name says "price": an Edit holder may later show the file to receivers.
-        let what = match (kind, media) {
-            (Kind::Order, _) => "Order file",
-            (_, FileMedia::Image) => "Slip photo",
-            _ => "Slip file",
-        };
-        format!("{what} {}.{ends}", before + 1)
+        made_name(tx, &tenant, purchase, kind, media, ends).await?
     } else {
         name
     };
@@ -657,6 +642,43 @@ pub async fn add(
             file: opens.then_some(id),
         },
     ))
+}
+
+/// The next name in `kind`'s own series, numbered among the files added as this kind, so another
+/// kind's never shows in a name. A file moved to `slip` and named here counts as a slip's. No
+/// name says "price": an Edit holder may later show the file to receivers.
+async fn made_name(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    purchase: &str,
+    kind: Kind,
+    media: FileMedia,
+    ends: &str,
+) -> Result<String, PurchaseError> {
+    let before: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM purchase_files \
+              WHERE organisation_id = $1 AND purchase_id = $2 \
+                AND (first_kind = $3 OR ($3 = 'slip' AND named_as_slip))",
+            &[&tenant, &purchase, &kind.as_str()],
+        )
+        .await?
+        .get(0);
+    let what = match (kind, media) {
+        (Kind::Order, _) => MADE_ORDER,
+        (_, FileMedia::Image) => "Slip photo ",
+        _ => "Slip file ",
+    };
+    Ok(format!("{what}{}.{ends}", before + 1))
+}
+
+/// How a name [`made_name`] gives an order file begins; its number and extension follow.
+const MADE_ORDER: &str = "Order file ";
+
+/// The extension of a name [`made_name`] gave an order file, or `None` for any other name.
+fn made_for_an_order(name: &str) -> Option<&str> {
+    let (number, ends) = name.strip_prefix(MADE_ORDER)?.split_once('.')?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(ends)
 }
 
 /// One file's row, locked.
@@ -755,6 +777,15 @@ pub async fn change_kind(
         "pdf" => FileMedia::Pdf,
         _ => FileMedia::Image,
     };
+    // "Order file 2" would tell a receiver there are order files, so it takes a slip's name.
+    let renamed = match made_for_an_order(&name) {
+        Some(ends) if to == Kind::Slip => {
+            Some(made_name(tx, &tenant, purchase, to, media, ends).await?)
+        }
+        _ => None,
+    };
+    let named_as_slip = renamed.is_some();
+    let name = renamed.unwrap_or(name);
     let bytes = open_part(tx, auth, &bound, AAD_FILE, &held.nonce, &held.ciphertext).await?;
     let revision = held.revision + 1;
     let sealed = seal_file(tx, auth, purchase, file, to, revision, &name, media, &bytes).await?;
@@ -762,7 +793,7 @@ pub async fn change_kind(
         "UPDATE purchase_files \
             SET kind = $3, revision = $4, updated_by = $5, updated_at = clock_timestamp(), \
                 key_epoch = $6, name_nonce = $7, name_ciphertext = $8, nonce = $9, \
-                ciphertext = $10 \
+                ciphertext = $10, named_as_slip = named_as_slip OR $11 \
           WHERE organisation_id = $1 AND id = $2",
         &[
             &tenant,
@@ -775,6 +806,7 @@ pub async fn change_kind(
             &sealed.name_ciphertext,
             &sealed.nonce,
             &sealed.ciphertext,
+            &named_as_slip,
         ],
     )
     .await?;

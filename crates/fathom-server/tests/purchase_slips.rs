@@ -554,7 +554,7 @@ async fn each_cell_of_the_access_table_for_slips_and_files_is_allowed_or_refused
     let _site = support::lock_the_site_chain().await;
     let pool = support::migrated_pool().await;
     let ring = ring();
-    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 2).await).await;
     let (org, steward) = (&f.org, &f.org.stewards[0]);
 
     let receiver = member_with(&pool, &ring, org, "receiver", &[Level::Receive]).await;
@@ -595,34 +595,7 @@ async fn each_cell_of_the_access_table_for_slips_and_files_is_allowed_or_refused
     )
     .await
     .expect("a folder");
-    {
-        let mut client = pool.get().await.unwrap();
-        let (tx, ctx, tenant_key) = acting(&mut client, &ring, org.id, steward.account).await;
-        let watch = EpochWatch::new();
-        let auth = Authority {
-            ring: &ring,
-            ctx: &ctx,
-            tenant_key: &tenant_key,
-            watch: &watch,
-        };
-        let proposal = fathom_server::grants::propose_grant(
-            &tx,
-            &auth,
-            &fathom_server::grants::GrantRequest {
-                scope: Some(scope.id),
-                subject: folder.account,
-                capability: fathom_server::authority::Capability::Steward,
-                expires_at_unix: fathom_server::crypto::now_unix() + 30 * 24 * 3600,
-            },
-        )
-        .await
-        .expect("a folder grant proposed");
-        let signature = steward.key.sign(&proposal.bytes);
-        fathom_server::grants::sign_grant(&tx, &auth, &proposal, &signature)
-            .await
-            .expect("a folder grant signed");
-        tx.commit().await.unwrap();
-    }
+    folder_steward(&pool, &ring, org, scope.id, &folder).await;
 
     let addr = serve(&pool, Arc::clone(&ring)).await;
     let steward_browser = sign_in(addr, steward).await;
@@ -1859,7 +1832,7 @@ async fn twenty_slip_started_purchases_wait_from_one_person_and_two_hundred_in_a
         purchase_slips::start_from_slip(tx, &auth, &two)
     );
     first.expect("the twentieth");
-    full(second, "20 purchases you started");
+    full(second, "20 purchases started");
     // Another person has their own twenty, up to the organisation's two hundred.
     superuser(
         "INSERT INTO purchases (organisation_id, id, typed_name_hash, created_by, updated_by, \
@@ -2550,7 +2523,7 @@ async fn a_voided_slip_started_purchase_stops_counting_as_waiting_24_hours_after
             })
         }
     };
-    let waits = "20 purchases you started";
+    let waits = "20 purchases started";
     let mut made = Vec::new();
     for i in 0..20 {
         let one = begin(format!("PS-{i}")).await.expect("under the cap").body;
@@ -2600,6 +2573,78 @@ async fn a_voided_slip_started_purchase_stops_counting_as_waiting_24_hours_after
     })
     .expect("voided");
     full(begin("PS-27".to_string()).await, waits);
+}
+
+#[tokio::test]
+async fn a_slip_on_a_purchase_that_stopped_waiting_needs_the_room_a_new_one_would() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 2).await).await;
+    let (a, b) = (f.org.stewards[0].account, f.org.stewards[1].account);
+    let org = f.org.id;
+    let mut made = Vec::new();
+    for i in 0..20 {
+        let mine = start("Typed Supplier", &format!("PS-{i}"));
+        let one = run!(&pool, &ring, org, a, |tx, auth| {
+            purchase_slips::start_from_slip(&tx, &auth, &mine)
+        })
+        .expect("under the cap")
+        .body;
+        let line = one.purchase.seen().lines[0].id.clone();
+        made.push((one.purchase.seen().id.clone(), one.slip, line));
+    }
+    // Two whose only slip was voided a day ago make room for one more, and then there are 19.
+    for (purchase, slip, _) in &made[..2] {
+        run!(&pool, &ring, org, a, |tx, auth| {
+            purchase_slips::void(&tx, &auth, purchase, slip, 1)
+        })
+        .expect("voided");
+        superuser(
+            "UPDATE purchase_slips SET voided_at = voided_at - interval '25 hours' \
+              WHERE purchase_id = $1 AND voided_at IS NOT NULL",
+            &[purchase],
+        )
+        .await;
+    }
+    let more = start("Typed Supplier", "PS-20");
+    run!(&pool, &ring, org, a, |tx, auth| {
+        purchase_slips::start_from_slip(&tx, &auth, &more)
+    })
+    .expect("room again");
+
+    // The first takes the last place, the second is refused, whoever records it: the place is
+    // in the twenty of the person who started it.
+    let (first, _, line) = &made[0];
+    let r = receive(line, "PS-30", version_of(&pool, &ring, &f.org, first).await);
+    recorded!(&pool, &ring, org, a, first, r);
+    let (second, _, line) = &made[1];
+    let now = version_of(&pool, &ring, &f.org, second).await;
+    for who in [a, b] {
+        let r = receive(line, "PS-31", now);
+        let answer = run!(&pool, &ring, org, who, |tx, auth| {
+            purchase_slips::record(&tx, &auth, second, &r)
+        });
+        full(answer, "20 purchases started");
+    }
+    // One that is already waiting takes no more room, and nor does one with a supplier.
+    let now = version_of(&pool, &ring, &f.org, first).await;
+    recorded!(
+        &pool,
+        &ring,
+        org,
+        b,
+        first,
+        receive(&made[0].2, "PS-32", now)
+    );
+    let now = version_of(&pool, &ring, &f.org, &f.purchase).await;
+    recorded!(
+        &pool,
+        &ring,
+        org,
+        a,
+        &f.purchase,
+        receive(&f.line, "PS-33", now)
+    );
 }
 
 /// `count` more removed unit rows like one of `slip`'s, made by its maker now. `tag` keeps
@@ -3154,6 +3199,69 @@ async fn a_deleted_file_is_not_listed_to_someone_with_receive_alone_and_no_numbe
             );
         }
     }
+}
+
+/// "Order file 2" in a receiver's list would say that there are order files.
+#[tokio::test]
+async fn an_order_file_the_server_named_takes_a_slips_name_when_it_is_moved_to_slip() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let org = f.org.id;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let path = format!("/organisations/{org}/purchases/{}", f.purchase);
+    let file = |answer: Json| text_at(&answer, &["added", "file"]);
+
+    parsed(upload(&theirs, &path, "slip", "", &png("a")).await);
+    let made = file(parsed(
+        upload(&editor, &path, "order", "", &pdf("one")).await,
+    ));
+    let photo = file(parsed(
+        upload(&editor, &path, "order", "", &png("two")).await,
+    ));
+    let typed = file(parsed(
+        upload(
+            &editor,
+            &path,
+            "order",
+            "Order file for May.pdf",
+            &pdf("three"),
+        )
+        .await,
+    ));
+    // By way of `slip_priced`, which receivers never see, the name is still caught.
+    for (id, revision, to) in [
+        (&made, 1, "slip_priced"),
+        (&made, 2, "slip"),
+        (&photo, 1, "slip"),
+        (&typed, 1, "slip"),
+    ] {
+        editor
+            .made(
+                &format!("{path}/files/{id}/kind"),
+                obj(&[("ifRevision", n(revision)), ("kind", s(to))]),
+            )
+            .await;
+    }
+    parsed(upload(&theirs, &path, "slip", "", &png("b")).await);
+    assert_eq!(
+        names(&read_json(&theirs, &path).await, &["purchase", "files"]),
+        [
+            "Slip photo 1.png",
+            "Slip file 2.pdf",
+            "Slip photo 3.png",
+            "Order file for May.pdf",
+            "Slip photo 4.png"
+        ]
+    );
+    // The order files' own numbers go on: none is given twice.
+    let after = parsed(upload(&editor, &path, "order", "", &pdf("four")).await);
+    assert!(
+        names(&after, &["added", "purchase", "files"]).contains(&"Order file 4.pdf".to_string())
+    );
 }
 
 /// `body` with `field` added to the object at `path`.

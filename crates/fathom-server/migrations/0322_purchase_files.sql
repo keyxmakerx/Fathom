@@ -10,10 +10,12 @@ CREATE TABLE IF NOT EXISTS purchase_files (
     id              text        NOT NULL CHECK (char_length(id) = 26),
     purchase_id     text        NOT NULL,
     kind            text        NOT NULL CHECK (kind IN ('order', 'slip', 'slip_priced')),
-    -- Neither changes after the insert. `first_kind`: the kind it was added as, which the
+    -- `first_kind` and `without_edit` never change after the insert. `first_kind`: the kind it was added as, which the
     -- server numbers its names by, so no other kind moves a receiver's numbers.
     -- `without_edit`: added by someone without Edit, which is what the day's allowance counts.
     first_kind      text        NOT NULL CHECK (first_kind IN ('order', 'slip', 'slip_priced')),
+    -- Moved to `slip` and given a slip's name by the server, so it counts in that series.
+    named_as_slip   boolean     NOT NULL DEFAULT false,
     without_edit    boolean     NOT NULL,
     size_bytes      bigint      NOT NULL CHECK (size_bytes >= 0),
     revision        bigint      NOT NULL DEFAULT 1 CHECK (revision >= 1),
@@ -55,6 +57,6 @@ CREATE POLICY purchase_files_updatable ON purchase_files
             WITH CHECK (organisation_id = current_setting('app.tenant_id', true));
 
 REVOKE UPDATE, DELETE ON purchase_files FROM fathom_app;
-GRANT UPDATE (kind, revision, updated_by, updated_at, deleted_by, deleted_at, key_epoch,
+GRANT UPDATE (kind, named_as_slip, revision, updated_by, updated_at, deleted_by, deleted_at, key_epoch,
               name_nonce, name_ciphertext, nonce, ciphertext)
     ON purchase_files TO fathom_app;

@@ -33,8 +33,8 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    ordered and no price. A price sent with it is refused, and only Edit prices it.
 4. **What the database can read without a key:** ids, which record belongs to which, versions, who and
    when (so whether a thing is closed, voided, corrected away or deleted), every node id given out and for
-   which design, a file's kind and size, the kind it was added as and whether someone without Edit added
-   it, whether a line has a price row, how many units arrived (each is a row) and each one's place on its
+   which design, a file's kind and size, the kind it was added as, whether it was later given a slip's name and
+   whether someone without Edit added it, whether a line has a price row, how many units arrived (each is a row) and each one's place on its
    slip, a unit's home, claim and Unsorted entry, which entries were made from a unit, whether a slip
    started a purchase, each phone's receive id and a keyed digest of what it sent, how many writes each
    purchases key has made, which keyed hashes are equal, and the whole grants table.
@@ -142,7 +142,8 @@ Nothing here is built. It becomes accepted when its security review is closed (t
 7. **Text is where a price can still slip through**, since receivers read descriptions, notes and the names
    of `slip` files. What the paste reader cannot place is dropped and said, never put in a description or
    a note. Text that looks like money in anything receivers read, a file's name included, is pointed out
-   to the person typing. A picture a receiver adds is named by the server ("Slip photo 2"). A price
+   to the person typing. A picture a receiver adds is named by the server ("Slip photo 2"), and
+   a file moved to `slip` that the server had named "Order file 2" is given a slip's name. A price
    someone types there anyway is shown: Fathom cannot promise otherwise.
 
 ### 4. Files

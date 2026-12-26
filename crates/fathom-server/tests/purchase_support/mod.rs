@@ -24,7 +24,7 @@ use fathom_server::grants::{self, Authority, AuthorityError, EpochWatch};
 use fathom_server::keys::{self, DataKey, KeyRing};
 use fathom_server::purchase_access::{self, Need};
 use fathom_server::purchase_grants::{self, GrantRequest, Level, Sort};
-use fathom_server::repo::{self, AccountId, OrganisationId};
+use fathom_server::repo::{self, AccountId, OrganisationId, ScopeId};
 use fathom_server::sessions::{self, SessionStore, SignInLimits};
 use fathom_server::teams::{self, NewTeam, TeamActRequest};
 
@@ -352,6 +352,44 @@ impl<'a> Give<'a> {
             covers: self.covers.clone(),
         }
     }
+}
+
+/// Steward of folder `scope` and of nothing above it. With two root Stewards it takes both: one
+/// signs, the other seconds, and until then it gives nothing.
+pub async fn folder_steward(pool: &Pool, ring: &KeyRing, org: &Org, scope: ScopeId, who: &Person) {
+    let [first, second, ..] = &org.stewards[..] else {
+        panic!("a folder Steward's grant takes two Stewards")
+    };
+    let proposal = run!(pool, ring, org.id, first.account, |tx, auth| {
+        async {
+            let proposal = grants::propose_grant(
+                &tx,
+                &auth,
+                &grants::GrantRequest {
+                    scope: Some(scope),
+                    subject: who.account,
+                    capability: Capability::Steward,
+                    expires_at_unix: now_unix() + 30 * 24 * 3600,
+                },
+            )
+            .await?;
+            let signature = first.key.sign(&proposal.bytes);
+            let id = grants::sign_grant(&tx, &auth, &proposal, &signature).await?;
+            Ok::<_, AuthorityError>((id, proposal.bytes))
+        }
+    });
+    let (grant, bytes) = proposal.expect("a folder grant signed");
+    let granter = authority::key_fingerprint(&first.key.public_key());
+    let signature = second.key.sign(&authority::second_bytes(&bytes, &granter));
+    run!(pool, ring, org.id, second.account, |tx, auth| {
+        grants::second_grant(&tx, &auth, &grant, &signature)
+    })
+    .expect("seconded");
+    // It counts now, or a refusal to them would prove nothing.
+    run!(pool, ring, org.id, who.account, |tx, auth| {
+        grants::authorise_account(&tx, &auth, Some(scope), Capability::Steward)
+    })
+    .expect("a Steward of the folder");
 }
 
 /// Propose, sign with `by`'s key and commit a purchase grant.

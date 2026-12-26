@@ -1376,6 +1376,11 @@ pub async fn record(
     if held >= MAX_SLIPS {
         return Err(PurchaseError::Full("a purchase takes up to 200 slips"));
     }
+    // A purchase that had stopped waiting for a supplier waits again once it has a live slip, so
+    // it needs the room a new one would, in its starter's twenty too.
+    if row.supplier.is_none() && !waits(tx, &tenant, purchase).await? {
+        room_to_wait(tx, &tenant, &row.created_by).await?;
+    }
     within_day_units(tx, auth, &access, units.len()).await?;
     let words: Vec<LineText> = new_lines.iter().map(|(w, _)| w.clone()).collect();
     let new_ids = purchases::insert_lines(tx, auth, purchase, &words).await?;
@@ -1415,6 +1420,62 @@ pub async fn record(
     of.extend(anyway.as_deref().map(|d| ("reasonDigest", d)));
     purchases::record_as(tx, auth, EntryType::PurchaseReceived, &of).await?;
     received(tx, auth, &access, purchase, slip).await
+}
+
+/// A purchase `p` is waiting: no supplier joined yet, not closed, and either not voided with a
+/// slip that is not voided, or voided (or all its slips voided) within the last 24 hours, so
+/// that voiding does not make room at once.
+const WAITING: &str = "p.supplier_id IS NULL AND p.closed_at IS NULL \
+     AND ((p.voided_at IS NULL \
+           AND EXISTS (SELECT 1 FROM purchase_slips sl \
+                        WHERE sl.organisation_id = p.organisation_id \
+                          AND sl.purchase_id = p.id AND sl.voided_at IS NULL)) \
+          OR greatest(p.voided_at, \
+                      (SELECT max(sl.voided_at) FROM purchase_slips sl \
+                        WHERE sl.organisation_id = p.organisation_id \
+                          AND sl.purchase_id = p.id)) \
+             > clock_timestamp() - interval '24 hours')";
+
+async fn waits(tx: &Transaction<'_>, tenant: &str, purchase: &str) -> Result<bool, PurchaseError> {
+    Ok(tx
+        .query_one(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM purchases p \
+                                 WHERE p.organisation_id = $1 AND p.id = $2 AND {WAITING})"
+            ),
+            &[&tenant, &purchase],
+        )
+        .await?
+        .get(0))
+}
+
+/// Room for one more waiting purchase, in all and among those `person` started. Under the
+/// list lock.
+async fn room_to_wait(
+    tx: &Transaction<'_>,
+    tenant: &str,
+    person: &str,
+) -> Result<(), PurchaseError> {
+    let waiting = tx
+        .query_one(
+            &format!(
+                "SELECT count(*), count(*) FILTER (WHERE p.created_by = $2) FROM purchases p \
+                  WHERE p.organisation_id = $1 AND {WAITING}"
+            ),
+            &[&tenant, &person],
+        )
+        .await?;
+    if waiting.get::<_, i64>(0) >= MAX_WAITING {
+        return Err(PurchaseError::Full(
+            "200 purchases started from a slip are already waiting for a supplier",
+        ));
+    }
+    if waiting.get::<_, i64>(1) >= MAX_WAITING_PER_PERSON {
+        return Err(PurchaseError::Full(
+            "20 purchases started from a slip by one person are already waiting for a supplier",
+        ));
+    }
+    Ok(())
 }
 
 /// Start a purchase from a slip (decision 1.2). Receive or Edit.
@@ -1482,35 +1543,7 @@ pub async fn start_from_slip(
     let number_hash = number_hash(auth, &number);
     let name = purchases::supplier_hash(auth, &supplier);
     let overridden = refuse_duplicates(tx, auth, &number_hash, &name, &reason, &shown).await?;
-    // Waiting: no supplier joined yet, not closed, and either not voided with a slip that is
-    // not voided, or voided (or all its slips voided) within the last 24 hours, so that voiding
-    // does not make room at once. Under the list lock.
-    let waiting = tx
-        .query_one(
-            "SELECT count(*), count(*) FILTER (WHERE p.created_by = $2) FROM purchases p \
-              WHERE p.organisation_id = $1 AND p.supplier_id IS NULL AND p.closed_at IS NULL \
-                AND ((p.voided_at IS NULL \
-                      AND EXISTS (SELECT 1 FROM purchase_slips sl \
-                                   WHERE sl.organisation_id = p.organisation_id \
-                                     AND sl.purchase_id = p.id AND sl.voided_at IS NULL)) \
-                     OR greatest(p.voided_at, \
-                                 (SELECT max(sl.voided_at) FROM purchase_slips sl \
-                                   WHERE sl.organisation_id = p.organisation_id \
-                                     AND sl.purchase_id = p.id)) \
-                        > clock_timestamp() - interval '24 hours')",
-            &[&tenant, &actor(auth)],
-        )
-        .await?;
-    if waiting.get::<_, i64>(0) >= MAX_WAITING {
-        return Err(PurchaseError::Full(
-            "200 purchases started from a slip are already waiting for a supplier",
-        ));
-    }
-    if waiting.get::<_, i64>(1) >= MAX_WAITING_PER_PERSON {
-        return Err(PurchaseError::Full(
-            "20 purchases you started from a slip are already waiting for a supplier",
-        ));
-    }
+    room_to_wait(tx, &tenant, &actor(auth)).await?;
     if !access.levels.contains(&Level::Edit) {
         let today: i64 = tx
             .query_one(
