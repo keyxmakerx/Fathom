@@ -3230,7 +3230,7 @@ async fn read_payload_facts(
 /// The design key at a given epoch — the active one, or a retired one for an
 /// older version. **Retired data keys are kept forever** (§12.6), or old
 /// versions become unreadable.
-async fn design_key_at_epoch(
+pub(crate) async fn design_key_at_epoch(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     ctx: &TenantContext,
@@ -3489,7 +3489,7 @@ pub fn sniff_file(bytes: &[u8]) -> Option<FileMedia> {
     clean.then_some(FileMedia::Text)
 }
 
-fn file_aad(tenant: &str, design: &str, file: &str, key_epoch: i32) -> Vec<u8> {
+pub(crate) fn file_aad(tenant: &str, design: &str, file: &str, key_epoch: i32) -> Vec<u8> {
     let mut aad = Vec::new();
     crypto::lp(&mut aad, AAD_FILE);
     crypto::lp(&mut aad, tenant.as_bytes());

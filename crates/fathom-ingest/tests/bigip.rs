@@ -662,6 +662,45 @@ fn a_repeated_self_block_keeps_no_second_traffic_group() {
     }
 }
 
+/// #560, from the director's security round on #559: three hand-made shapes that still kept a
+/// second traffic group. A repeat on the same line, a first line destroyed as a long line's
+/// wrapped rest, and an object named once quoted and once not each count as the key said again.
+#[test]
+fn issue_560s_second_lines_are_destroyed() {
+    let secret = "Pw9Z.k2vXq7";
+    let long = "x".repeat(120);
+    let pastes = [
+        // 1. Both on one line.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{ }} traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{ address 10.0.0.2/24 traffic-group traffic-group-local-only traffic-group {secret} }}\n"),
+        // 2. A long password line, whose next line is destroyed as its wrapped rest.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {long}\n    traffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    description \"{long}\"\ntraffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        // 3. The object named quoted, then not.
+        format!("net self \"/Common/f\" {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self /Common/f {{\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/f {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self \"/Common/f\" {{\n    traffic-group {secret}\n}}\n"),
+    ];
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, secret), "{paste}---\n{}", out.capture.text());
+    }
+    // A device's own print still reads: one traffic group per self, its block on its own lines.
+    let out = read("cm traffic-group /Common/tg1 {\n    unit-id 1\n}\nnet self /Common/s1 {\n    address 10.0.0.2/24\n    traffic-group /Common/tg1\n}\nnet self /Common/s2 {\n    address 10.0.0.3/24\n    traffic-group /Common/tg1\n}\n");
+    let text = out.capture.text();
+    assert_eq!(
+        text.matches("    traffic-group /Common/tg1").count(),
+        2,
+        "{text}"
+    );
+    // A wrapped rest of any length is read in one pass: only its first words are kept to
+    // compare, so 200,000 of them cost what a few do.
+    let many = "w ".repeat(200_000);
+    let out = read(&format!(
+        "net self /Common/s1 {{\n    password {long}\n    {many}\n    traffic-group {secret}\n}}\n"
+    ));
+    assert!(!holds(&out, secret));
+}
+
 /// #540's final check: three second lines kept a secret on main, before and after #557. A line is
 /// kept now only when the binder used it, and a key that takes one value, said again on a later
 /// line of the same object, is destroyed whatever the first line said.
@@ -2222,4 +2261,129 @@ fn past_a_million_words_nothing_more_is_read() {
             "{at}: took {took:?}"
         );
     }
+}
+
+/// #566's security round 1 (2026-12-25): four inputs that kept a second value, or took
+/// quadratic time, on 752f8b4f. Each is the round's own.
+#[test]
+fn round_one_of_566_keeps_no_second_value() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    let mut pastes = Vec::new();
+    // 1. A list or quote marker in front of every line: the wrapped rest is read past it.
+    for mark in ["> ", "- ", "| ", "1. "] {
+        for (key, first) in [
+            ("traffic-group", "/Common/traffic-group-local-only"),
+            ("vlan", "/Common/internal"),
+        ] {
+            pastes.push(format!(
+                "{mark}net self /Common/s1 {{\n{mark}    address 10.0.0.2/24\n{mark}    description {x}\n{mark}    {key} {first}\n{mark}    {key} {s}\n{mark}}}\n"
+            ));
+        }
+        pastes.push(format!(
+            "{mark}sys global-settings {{\n{mark}    description {x}\n{mark}    hostname bigip1.example.com\n{mark}    hostname {s}\n{mark}}}\n"
+        ));
+    }
+    // 2. An escape code or a control byte where a space was: the words split there.
+    for gap in ["\x1b[7m", "\x01", "\x08", "\0", "\x7f"] {
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    {gap}traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    traffic-group{gap}traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+    }
+    // 3. A key said after other words on its line.
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24\n    password {x}\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, s), "{paste:?}---\n{}", out.capture.text());
+    }
+}
+
+/// #566's round 1, item 4: a block path of thousands of words under which hundreds of lines
+/// wrap, or are read, took 35 s (34 s on main for read lines): every line copied the whole path
+/// as each of its prefixes. Four times the path now costs about four times the time, not
+/// sixteen.
+#[test]
+fn a_long_block_path_costs_linear_time_per_line() {
+    let time = |words: usize, wrapped: bool| {
+        let mut p = format!(
+            "net self {}{{\n    d {}\n",
+            "a ".repeat(words),
+            "x".repeat(90)
+        );
+        let line = "y".repeat(80);
+        for _ in 0..400 {
+            if wrapped {
+                p.push_str(&line);
+            } else {
+                p.push_str("    ");
+                p.push_str(&line);
+            }
+            p.push('\n');
+        }
+        p.push_str("}\n");
+        let t = std::time::Instant::now();
+        read(&p);
+        t.elapsed().as_secs_f64()
+    };
+    for wrapped in [true, false] {
+        time(250, wrapped);
+        let small = time(500, wrapped);
+        let big = time(2000, wrapped);
+        assert!(
+            big / small < 7.0,
+            "wrapped {wrapped}: {big:.3} s at 2,000 words against {small:.3} s at 500"
+        );
+    }
+}
+
+/// #566's security round 2 (2026-12-25): four shapes where a second value stands. In each, the
+/// value kept is the one value the binder read, bound as the field (the self's traffic group,
+/// the device's hostname, the virtual's SNAT pool), and no earlier value reached the design: the
+/// earlier one was destroyed unread. That is the class README-bigip.md names, a paste no worse
+/// than one holding the single line. None is a value kept as unread text.
+#[test]
+fn round_two_of_566_keeps_only_a_value_it_read() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    // (the paste, the line kept, an earlier value that must not be in the design, where it had one)
+    let read_once = [
+        // 1. A key after other words that opens braces.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), None),
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ traffic-group-local-only }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        (format!("sys global-settings {{\n    gui-setup disabled hostname {{ }}\n    hostname {s}\n}}\n"), format!("    hostname {s}"), None),
+        // 2. The nested SNAT pool, after other words or as a wrapped rest.
+        (format!("ltm virtual /Common/v {{\n    destination 10.0.0.9:80\n    mirror disabled source-address-translation {{ pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        (format!("ltm virtual /Common/v {{\n    description {x}\nsource-address-translation {{ type snat pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        // 3. A key inside a credential's destroyed tail.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password x traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        // 4. A block holding only a comment.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{\n    # c\n    }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("# c")),
+    ];
+    for (paste, kept, earlier) in &read_once {
+        let out = read(paste);
+        let text = out.capture.text();
+        let design = format!("{:?}", out.fragment);
+        assert!(text.lines().any(|l| l == kept), "{paste:?}---\n{text}");
+        assert!(
+            design.contains(&format!("Identifier(\"{s}\")")),
+            "{paste:?}: not read as a field"
+        );
+        assert!(
+            earlier.is_none_or(|e| !design.contains(e)),
+            "{paste:?}: an earlier value was read too"
+        );
+    }
+    // The braces form said twice on one line is a value said again, and destroyed.
+    let out = read(&format!(
+        "net self /Common/s1 {{ address 10.0.0.2/24 traffic-group {{ }} traffic-group {s} }}\n"
+    ));
+    assert!(!holds(&out, s));
 }
