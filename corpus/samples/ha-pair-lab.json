@@ -1,0 +1,337 @@
+{
+  "id": "ha-pair-lab",
+  "name": "Sample HA pair",
+  "summary": "Two BIG-IP units in one sync-failover pair in front of two web servers, on one switch. The HA pairs lesson runs in a copy of it.",
+  "sources": [
+    {
+      "claim": "Every inside address in this sample is private address space (10.0.0.0/8).",
+      "cite": "IETF, RFC 1918, Address Allocation for Private Internets, section 3 (February 1996)",
+      "url": "https://www.rfc-editor.org/rfc/rfc1918",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "The units' configs use tmsh's cm device-group, cm traffic-group, net self, ltm pool and ltm virtual forms, the forms Fathom's BIG-IP dictionary reads (corpus/dict/bigip, each file citing its own page); the names are made up.",
+      "cite": "corpus/dict/README-bigip.md",
+      "url": "",
+      "read_on": "2026-12-26"
+    }
+  ],
+  "rack": {
+    "label": "Server rack",
+    "heightU": 12,
+    "numbering": "ascending"
+  },
+  "shelves": [
+    {
+      "key": "shelf",
+      "label": "Shelf",
+      "positionU": 2
+    }
+  ],
+  "surfaces": [],
+  "devices": [
+    {
+      "hostname": "switch-1",
+      "role": "switch",
+      "place": {
+        "rack": 10
+      },
+      "ports": [
+        {
+          "label": "1",
+          "connector": "rj45"
+        },
+        {
+          "label": "2",
+          "connector": "rj45"
+        },
+        {
+          "label": "3",
+          "connector": "rj45"
+        },
+        {
+          "label": "4",
+          "connector": "rj45"
+        },
+        {
+          "label": "5",
+          "connector": "rj45"
+        },
+        {
+          "label": "6",
+          "connector": "rj45"
+        },
+        {
+          "label": "7",
+          "connector": "rj45"
+        },
+        {
+          "label": "8",
+          "connector": "rj45"
+        }
+      ],
+      "face": "front"
+    },
+    {
+      "hostname": "bigip-a.example.net",
+      "role": "load_balancer",
+      "place": {
+        "rack": 8
+      },
+      "ports": [
+        {
+          "label": "1.1",
+          "connector": "rj45"
+        },
+        {
+          "label": "1.2",
+          "connector": "rj45"
+        }
+      ],
+      "face": "front"
+    },
+    {
+      "hostname": "web-1",
+      "role": "server",
+      "place": {
+        "rack": 5
+      },
+      "ports": [
+        {
+          "label": "eth0",
+          "connector": "rj45"
+        }
+      ],
+      "face": "front"
+    },
+    {
+      "hostname": "web-2",
+      "role": "server",
+      "place": {
+        "rack": 4
+      },
+      "ports": [
+        {
+          "label": "eth0",
+          "connector": "rj45"
+        }
+      ],
+      "face": "front"
+    },
+    {
+      "hostname": "desktop-1",
+      "role": "other",
+      "place": {
+        "shelf": "shelf",
+        "slot": 1
+      },
+      "ports": [
+        {
+          "label": "eth0",
+          "connector": "rj45"
+        }
+      ],
+      "face": "front"
+    }
+  ],
+  "cables": [
+    {
+      "a": "bigip-a.example.net:1.1",
+      "b": "switch-1:1",
+      "sheath": "blue",
+      "label": "LB external"
+    },
+    {
+      "a": "bigip-a.example.net:1.2",
+      "b": "switch-1:2",
+      "sheath": "green",
+      "label": "LB internal"
+    },
+    {
+      "a": "web-1:eth0",
+      "b": "switch-1:3",
+      "sheath": "green"
+    },
+    {
+      "a": "web-2:eth0",
+      "b": "switch-1:4",
+      "sheath": "green"
+    },
+    {
+      "a": "desktop-1:eth0",
+      "b": "switch-1:5",
+      "sheath": "grey"
+    }
+  ],
+  "vlans": [
+    {
+      "id": 10,
+      "name": "external",
+      "description": "In front of the load balancer",
+      "access": [
+        "switch-1:1"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "internal",
+      "description": "The load balancer, the web servers and the admin desk",
+      "access": [
+        "switch-1:2",
+        "switch-1:3",
+        "switch-1:4",
+        "switch-1:5"
+      ]
+    }
+  ],
+  "subnets": [
+    {
+      "prefix": "10.20.0.0/24",
+      "hosts": [
+        {
+          "port": "web-1:eth0",
+          "address": "10.20.0.21/24"
+        },
+        {
+          "port": "web-2:eth0",
+          "address": "10.20.0.22/24"
+        },
+        {
+          "port": "desktop-1:eth0",
+          "address": "10.20.0.50/24"
+        }
+      ]
+    }
+  ],
+  "configs": [
+    {
+      "device": "bigip-a.example.net",
+      "platform": "bigip",
+      "ties": {
+        "1.1": "1.1",
+        "1.2": "1.2"
+      },
+      "lines": [
+        "sys global-settings {",
+        "    hostname bigip-a.example.net",
+        "}",
+        "cm device-group /Common/lb-pair1 {",
+        "    devices {",
+        "        /Common/bigip-a.example.net { }",
+        "        /Common/bigip-b.example.net { }",
+        "    }",
+        "    network-failover enabled",
+        "    type sync-failover",
+        "}",
+        "cm traffic-group /Common/traffic-group-1 {",
+        "    auto-failback-enabled disabled",
+        "    unit-id 1",
+        "}",
+        "net interface 1.1 { }",
+        "net interface 1.2 { }",
+        "net vlan /Common/external {",
+        "    interfaces {",
+        "        1.1 { }",
+        "    }",
+        "    tag 10",
+        "}",
+        "net vlan /Common/internal {",
+        "    interfaces {",
+        "        1.2 { }",
+        "    }",
+        "    tag 20",
+        "}",
+        "net self /Common/self_bigip-a {",
+        "    address 10.20.0.11/24",
+        "    traffic-group /Common/traffic-group-local-only",
+        "    vlan internal",
+        "}",
+        "net self /Common/self_float {",
+        "    address 10.20.0.10/24",
+        "    traffic-group /Common/traffic-group-1",
+        "    vlan internal",
+        "}",
+        "ltm pool /Common/web_pool {",
+        "    members {",
+        "        /Common/web-1:80 {",
+        "            address 10.20.0.21",
+        "        }",
+        "        /Common/web-2:80 {",
+        "            address 10.20.0.22",
+        "        }",
+        "    }",
+        "}",
+        "ltm virtual /Common/vs_web {",
+        "    destination /Common/203.0.113.10:80",
+        "    ip-protocol tcp",
+        "    pool /Common/web_pool",
+        "}"
+      ]
+    },
+    {
+      "device": "bigip-a.example.net",
+      "platform": "bigip",
+      "ties": {},
+      "lines": [
+        "sys global-settings {",
+        "    hostname bigip-b.example.net",
+        "}",
+        "cm device-group /Common/lb-pair1 {",
+        "    devices {",
+        "        /Common/bigip-a.example.net { }",
+        "        /Common/bigip-b.example.net { }",
+        "    }",
+        "    network-failover enabled",
+        "    type sync-failover",
+        "}",
+        "cm traffic-group /Common/traffic-group-1 {",
+        "    auto-failback-enabled disabled",
+        "    unit-id 1",
+        "}",
+        "net interface 1.1 { }",
+        "net interface 1.2 { }",
+        "net vlan /Common/external {",
+        "    interfaces {",
+        "        1.1 { }",
+        "    }",
+        "    tag 10",
+        "}",
+        "net vlan /Common/internal {",
+        "    interfaces {",
+        "        1.2 { }",
+        "    }",
+        "    tag 20",
+        "}",
+        "net self /Common/self_bigip-b {",
+        "    address 10.20.0.12/24",
+        "    traffic-group /Common/traffic-group-local-only",
+        "    vlan internal",
+        "}",
+        "net self /Common/self_float {",
+        "    address 10.20.0.10/24",
+        "    traffic-group /Common/traffic-group-1",
+        "    vlan internal",
+        "}",
+        "ltm pool /Common/web_pool {",
+        "    members {",
+        "        /Common/web-1:80 {",
+        "            address 10.20.0.21",
+        "        }",
+        "        /Common/web-2:80 {",
+        "            address 10.20.0.22",
+        "        }",
+        "    }",
+        "}",
+        "ltm virtual /Common/vs_web {",
+        "    destination /Common/203.0.113.10:80",
+        "    ip-protocol tcp",
+        "    pool /Common/web_pool",
+        "}"
+      ]
+    }
+  ],
+  "trace": {
+    "from": "desktop-1",
+    "to": "web-1"
+  }
+}

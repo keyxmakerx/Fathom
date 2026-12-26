@@ -1,0 +1,76 @@
+{
+  "id": "ha-pairs",
+  "title": "HA pairs: two boxes, one job",
+  "summary": "Read an F5 BIG-IP pair the way Fathom keeps it, find the unit that is not placed yet, see what moves when a unit fails, trace from the pair, and meet VRRP, the same idea on routers.",
+  "sample": "ha-pair-lab",
+  "sources": [
+    {
+      "claim": "A Sync-Failover device group contains devices that synchronize their configuration data and fail over to one another when a device becomes unavailable, and supports a maximum of eight devices. In an active-standby group, only one device processes an application's traffic before failover.",
+      "cite": "F5, BIG-IP Device Service Clustering: Administration 14.1.0, Working with Device Groups (page updated 07/07/2026)",
+      "url": "https://techdocs.f5.com/en-us/bigip-14-1-0/big-ip-device-service-clustering-administration-14-1-0/working-with-device-groups.html",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "A traffic group is a collection of related configuration objects, such as a floating self IP address, that fails over to another device in the device group when its device goes offline. traffic-group-local-only holds the static self IPs and never fails over. With auto-failback on, a traffic group that failed over returns to a preferred device.",
+      "cite": "F5, BIG-IP Device Service Clustering: Administration 14.1.0, Managing Failover (page updated 07/07/2026)",
+      "url": "https://techdocs.f5.com/en-us/bigip-14-1-0/big-ip-device-service-clustering-administration-14-1-0/managing-failover.html",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "A VRRP virtual router acts as the default router for hosts on a shared LAN; its address is used as the hosts' first-hop router; if the Active Router becomes unavailable the highest-priority Backup Router takes over; the router that owns the address has priority 255; the IPv4 virtual MAC is 00-00-5E-00-01-{VRID}; the default advertisement interval is 1 second.",
+      "cite": "IETF, RFC 9568, Virtual Router Redundancy Protocol (VRRP) Version 3 for IPv4 and IPv6, sections 1.3, 1.7, 3, 5.2.4, 6.1 and 7.3 (April 2024)",
+      "url": "https://www.rfc-editor.org/rfc/rfc9568.html",
+      "read_on": "2026-12-26"
+    }
+  ],
+  "steps": [
+    {
+      "kind": "read",
+      "title": "Two boxes, one job",
+      "body": "A load balancer in front of web servers is a single point of failure, so it is usually bought in twos. On F5 BIG-IP the two units join a sync-failover device group: they keep their configuration in step and take over from each other when one becomes unavailable. In an active-standby pair only one unit handles the traffic until it fails. This sample's pair is lb-pair1: bigip-a and bigip-b in front of web-1 and web-2."
+    },
+    {
+      "kind": "read",
+      "title": "What moves when a unit fails",
+      "body": "Each unit keeps an address of its own, its static self IP: bigip-a is 10.20.0.11 and bigip-b is 10.20.0.12. Those sit in traffic-group-local-only and never move. The address the servers and clients rely on, 10.20.0.10, is a floating self IP in traffic-group-1. When the unit holding traffic-group-1 goes offline, the traffic group, and its floating address with it, moves to the other unit. With auto-failback on, it moves back once the preferred unit returns; this pair has it off."
+    },
+    {
+      "kind": "click",
+      "title": "One device, two units",
+      "prompt": "Fathom keeps a pair as one device with a unit for each box, and a trace names the pair. Click the pair's unit in the rack.",
+      "answer": {
+        "device": "bigip-a.example.net"
+      },
+      "hint": "It is bigip-a.example.net, at U8 under switch-1.",
+      "after": "That is bigip-a, the unit whose config was pasted first. Pasting bigip-b's config into the same device joined it as the second unit, because both configs name the same sync-failover group. You won't find bigip-b in the rack, though."
+    },
+    {
+      "kind": "read",
+      "title": "Not placed yet",
+      "body": "Fathom read bigip-b from its config, so it knows the unit exists, its name and its addresses. Nobody has said where it is, so it has no place in the rack. Open Inventory, then Devices, then the Not placed view: bigip-b.example.net is listed there. A design learns where a box is from a person, never from its config. Put bigip-b in the rack once you know where it sits. Where a pair's first unit is drawn as a box on the canvas rather than racked, Fathom draws the other unit beside it, marked Not placed yet, with a band round both labelled HA pair."
+    },
+    {
+      "kind": "trace",
+      "title": "Trace from the pair",
+      "prompt": "Trace from the pair to web-1.",
+      "from": {
+        "device": "bigip-a.example.net"
+      },
+      "to": {
+        "device": "web-1"
+      },
+      "expect": {
+        "reaches": true,
+        "crosses": [
+          "switch-1"
+        ]
+      },
+      "after": "The first step is lb-pair1, tagged HA pair, and it says from this pair rather than naming a unit. Which unit sends the traffic depends on which one holds traffic-group-1 at the time, and a design does not record that, so the trace names the pair."
+    },
+    {
+      "kind": "read",
+      "title": "The same idea on routers: VRRP",
+      "body": "Routers and firewalls do this with VRRP. Two or more routers on a LAN form a virtual router with an address of its own, and the hosts use that address as their default gateway. One router is Active and answers for it, with the MAC 00-00-5E-00-01 and the virtual router's number. The others are Backups listening for its advertisements, every second by default. If the Active Router stops, the Backup with the highest priority takes over; a router that owns the address outright has priority 255. The virtual address does for a gateway what the floating self IP does here."
+    }
+  ]
+}
