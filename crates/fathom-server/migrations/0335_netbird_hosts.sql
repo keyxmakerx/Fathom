@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS netbird_hosts (
     confirmed        text        NOT NULL DEFAULT '' CHECK (char_length(confirmed) <= 400),
     learned          text        NULL CHECK (char_length(learned) <= 4000),
     routes           boolean     NOT NULL DEFAULT false,
-    login            text        NOT NULL CHECK (char_length(login) = 26),
+    login            text        NOT NULL CHECK (login ~ '^cred_[0-9A-HJKMNP-TV-Z]{26}$'),
     added_by         text        NOT NULL REFERENCES accounts(id),
     added_at         timestamptz NOT NULL DEFAULT now(),
     row_version      integer     NOT NULL DEFAULT 1,

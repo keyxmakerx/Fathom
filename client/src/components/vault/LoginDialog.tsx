@@ -355,14 +355,15 @@ export function LoginDialog({ organisation, overview, place, entry, secret, used
         {kind === 'snmp' && (
           <p className="vault-small">Fathom reads SNMPv3 with authentication and AES privacy only. MD5 and DES are not offered. Left empty, the privacy password is the authentication password.</p>
         )}
-        {(kind === 'login' || kind === 'snmp') && (
+        {(kind === 'login' || kind === 'snmp' || kind === 'api') && (
           <div className="vault-field">
             <label className="vault-check">
               <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} data-testid="vault-read-only" /> This is a read-only account
             </label>
             <p className="vault-small">
-              Tick it only if the device itself lets this account read and not change anything, such as an SNMPv3 user with no write view or
-              a read-only role. Fathom can’t check that, so it reads a device only with a login that carries this tick.
+              {kind === 'api'
+                ? 'Tick it only if the token’s role reads and cannot change anything, such as a NetBird service user with the Auditor role or a Proxmox token with a read-only role. Fathom can’t check that, so it reads a system only with a token that carries this tick.'
+                : 'Tick it only if the device itself lets this account read and not change anything, such as an SNMPv3 user with no write view or a read-only role. Fathom can’t check that, so it reads a device only with a login that carries this tick.'}
             </p>
           </div>
         )}

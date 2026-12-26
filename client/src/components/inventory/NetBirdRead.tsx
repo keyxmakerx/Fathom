@@ -76,7 +76,7 @@ export function NetBirdReviewView(p: NetBirdReviewViewProps): JSX.Element {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.key} className={`pve-row pve-row--${r.state === 'unmatched' ? 'gone' : r.state}`} data-testid={`nb-row-${r.key}`}>
+                  <tr key={r.key} className={`pve-row pve-row--${r.state}`} data-testid={`nb-row-${r.key}`}>
                     <td>
                       {r.writes ? (
                         <input type="checkbox" checked={p.ticked.has(r.key)} disabled={!p.canDraw} onChange={() => p.onFlip(r.key)} aria-label={r.state === 'gone' ? `Remove ${r.thing} from the design` : `Accept ${r.thing}`} />
@@ -90,7 +90,7 @@ export function NetBirdReviewView(p: NetBirdReviewViewProps): JSX.Element {
                     <td>{r.says}</td>
                     <td className="muted">{r.design}</td>
                     <td>
-                      <span className={`pve-chip pve-chip--${r.state === 'unmatched' ? 'gone' : r.state}`}>{CHIP[r.state]}</span>
+                      <span className={`pve-chip pve-chip--${r.state}`}>{CHIP[r.state]}</span>
                     </td>
                   </tr>
                 ))}

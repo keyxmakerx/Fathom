@@ -42,10 +42,6 @@ fn s(v: &str) -> Json {
     Json::Str(v.to_string())
 }
 
-fn is_ulid(v: &str) -> bool {
-    fathom_id::Ulid::decode(v).map(|u| u.to_string()).as_deref() == Ok(v)
-}
-
 /// A SHA-256 fingerprint as the reader writes one: 32 colon-separated upper-case hex pairs.
 pub fn fingerprint_ok(f: &str) -> bool {
     f.len() == 95
@@ -174,8 +170,8 @@ impl Host {
             Some(_) => return Err("routes is true or false"),
         };
         let login = text("login").ok_or("choose the vault login that holds the token")?;
-        if !is_ulid(&login) {
-            return Err("the login is a vault login's id");
+        if crate::vault::clean_credential_id(&login).is_err() {
+            return Err("the login is a vault login's id, cred_ and a ULID");
         }
         Ok(Host {
             id: String::new(),
@@ -1070,7 +1066,7 @@ mod tests {
 
     #[test]
     fn a_host_is_a_dns_name_and_a_vault_login() {
-        let login = crate::ids::new_ulid().to_string();
+        let login = format!("cred_{}", crate::ids::new_ulid());
         let good = obj(vec![
             ("name", s("NetBird Cloud")),
             ("host", s("API.NetBird.io")),
@@ -1122,7 +1118,7 @@ mod tests {
 
     #[test]
     fn a_first_contact_job_names_no_key_and_no_routes() {
-        let login = crate::ids::new_ulid().to_string();
+        let login = format!("cred_{}", crate::ids::new_ulid());
         let mut h = Host::from_json(&obj(vec![
             ("name", s("c")),
             ("host", s("api.netbird.io")),
@@ -1146,7 +1142,7 @@ mod tests {
 
     #[test]
     fn only_a_key_the_reader_showed_can_be_matched() {
-        let login = crate::ids::new_ulid().to_string();
+        let login = format!("cred_{}", crate::ids::new_ulid());
         let mut h = Host::from_json(&obj(vec![
             ("name", s("c")),
             ("host", s("api.netbird.io")),

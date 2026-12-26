@@ -14309,7 +14309,7 @@ async fn netbird_hosts_are_a_stewards_a_public_name_needs_the_setting_and_only_a
 
     let base = format!("/organisations/{org}/netbird");
     let hosts = format!("{base}/hosts");
-    let login = fathom_server::ids::new_ulid().to_string();
+    let login = format!("cred_{}", fathom_server::ids::new_ulid());
     let cloud = format!(r#"{{"host":"api.netbird.io","login":"{login}","name":"NetBird Cloud"}}"#);
 
     // Nobody but the organisation's Steward lists, sees or sets anything.
@@ -14482,7 +14482,7 @@ async fn a_netbird_host_edited_in_the_database_fails_closed_and_nothing_is_sent(
     )
     .await;
     assert_eq!(status, "200");
-    let login = fathom_server::ids::new_ulid().to_string();
+    let login = format!("cred_{}", fathom_server::ids::new_ulid());
     let (status, body) = post(
         addr,
         steward,
@@ -14521,7 +14521,7 @@ async fn a_netbird_host_edited_in_the_database_fails_closed_and_nothing_is_sent(
         ("confirmed", attacker_key),
         ("host", "evil.example.net"),
         ("address", "10.20.0.66"),
-        ("login", "01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        ("login", "cred_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
     ];
     for (column, value) in edits {
         let old: String = db
