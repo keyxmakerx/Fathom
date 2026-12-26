@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { slipDocument, slipSource, type DocumentSheet } from '../../print/documents';
 import { DocumentPrint } from '../../print/DocumentPrint';
+import { readThenPrint } from '../../print/latestPress';
 import { getSession } from '../../state/sessionState';
 import type { PlaceWays } from './PlaceItems';
 import { SlipItems } from './SlipItems';
@@ -110,10 +111,14 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
     setReading(true);
     setWords(null);
     try {
-      const held = await fetchSlipUnits(acts.organisation, p.id, slip.id);
-      // A name is known here only for the person signed in.
-      const by = slip.createdBy === acts.me ? (getSession()?.address ?? null) : null;
-      setPrinting(slipDocument(slipSource(p), slip, held, acts.organisationName, by));
+      await readThenPrint(
+        () => fetchSlipUnits(acts.organisation, p.id, slip.id),
+        (held) => {
+          // A name is known here only for the person signed in.
+          const by = slip.createdBy === acts.me ? (getSession()?.address ?? null) : null;
+          setPrinting(slipDocument(slipSource(p), slip, held, acts.organisationName, by));
+        },
+      );
     } catch (error) {
       setWords(refusalWords(error));
     }

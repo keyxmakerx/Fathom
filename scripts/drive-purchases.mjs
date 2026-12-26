@@ -500,6 +500,7 @@ async function runProof(browser, ctxA) {
   }
   check('no answer on the wire to Rob holds a price, a total, a file kind or the order file', answers.length >= 6 && leaks.length === 0, `${answers.length} answers; ${leaks.join('; ')}`);
   check('Rob’s browser never asked for the grants', wire.every((w) => !w.url.includes('purchase-grants')));
+  await printPressedAgain(A);
 
   // ---- Tia, through her team -----------------------------------------------------------------
   const ctxT = await browser.newContext({ viewport: DESK, deviceScaleFactor: 2 });
@@ -1151,6 +1152,55 @@ async function shots3(page, name) {
 }
 
 /** Rob, who can only receive. */
+/** Print pressed again while a slip is still being read: one preview, the last one pressed, and none after
+ * leaving the page. The answers are held here until the next press has been made. */
+async function printPressedAgain(A) {
+  const slips = /\/purchases\/[0-9A-Z]+\/slips\/[0-9A-Z]+$/;
+  const held = [];
+  await A.route(slips, async (route) => {
+    const response = await route.fetch();
+    await new Promise((answer) => held.push(answer));
+    await route.fulfill({ response });
+  });
+  const answerAll = async () => {
+    const answered = A.waitForResponse((r) => slips.test(r.url()) && r.status() === 200);
+    held.splice(0).forEach((answer) => answer());
+    await answered;
+    await A.waitForTimeout(500);
+  };
+  const asked = () => A.waitForFunction(() => document.querySelector('[aria-busy="true"]') !== null).then(() => A.waitForTimeout(500));
+  const previews = A.getByTestId('print-preview');
+  const slip = A.getByRole('button', { name: 'Print the slip: Slip 77500' });
+
+  await back(A);
+  await openPurchase(A, 'PO-2050');
+  await slip.click();
+  await slip.click();
+  await asked();
+  const reads = held.length;
+  await answerAll();
+  check('pressed twice, the slip is read once and opens once', reads === 1 && (await previews.count()) === 1, `${reads} reads, ${await previews.count()} previews`);
+  await shut(A);
+
+  await slip.click();
+  await asked();
+  await A.getByRole('button', { name: 'Print the order' }).click();
+  await previews.first().waitFor();
+  await answerAll();
+  const shown = await A.locator('.print-preview__pages').allInnerTexts();
+  check('the order pressed after the slip is the only preview', shown.length === 1 && /Purchase order PO-2050/.test(shown[0]), JSON.stringify(shown.map((t) => t.slice(0, 60))));
+  while ((await previews.count()) > 0) await shut(A);
+
+  await slip.click();
+  await asked();
+  await back(A);
+  await answerAll();
+  check('nothing opens once the page has been left', (await previews.count()) === 0);
+
+  await A.unroute(slips);
+  await openPurchase(A, 'PO-2050');
+}
+
 async function printSlips(R, seen) {
   await openPurchase(R, 'PO-2050');
   check('Rob has no order to print', (await R.getByRole('button', { name: 'Print the order' }).count()) === 0);

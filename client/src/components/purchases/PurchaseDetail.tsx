@@ -6,6 +6,7 @@ import { useState, type ReactNode } from 'react';
 import { mayEdit, type FullPurchase, type PricedLine, type Purchase, type ReceiverLine, type Level } from '../../api/purchases';
 import { orderDocument, type DocumentSheet } from '../../print/documents';
 import { DocumentPrint } from '../../print/DocumentPrint';
+import { pressPrint } from '../../print/latestPress';
 import { BackButton } from '../ui/NavButtons';
 import { CONDITION_WORDS, dayWords, fromPurchase, moneyWords, purchaseName, standing, standingWords, supplierWords, timesQuantity } from './model';
 import { Slips, type SlipActs } from './Slips';
@@ -62,7 +63,7 @@ export function PurchaseDetail({ purchase: p, organisationName, levels, busy, on
           </h2>
           <div className="page-head__actions">
             {priced && (
-              <button type="button" className="btn" onClick={() => setOrder(orderDocument(priced, organisationName))}>
+              <button type="button" className="btn" onClick={() => (pressPrint(), setOrder(orderDocument(priced, organisationName)))}>
                 Print the order
               </button>
             )}
