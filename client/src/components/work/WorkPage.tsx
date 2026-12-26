@@ -6,6 +6,7 @@ import { clashName, unseenWords } from '../../api/workClashes';
 import { ticketHref } from '../../document/work';
 import { coverageSentence } from '../inventory/EverywherePanel';
 import { OrdersSection } from '../orders/OrdersSection';
+import { WarrantiesSection } from '../warranty/WarrantiesSection';
 import {
   KIND_FILTERS,
   KIND_WORD,
@@ -199,6 +200,9 @@ export function WorkPage({
           <WorkSection title="Coming up and waiting" rows={coming} answer={answer} today={today} currentDesign={currentDesign} empty="Nothing planned or waiting." />
         </>
       )}
+
+      {/* ADR-0110: Home's list only; a design's own Work view is about that design's work. */}
+      {scoped ? null : <WarrantiesSection organisationId={organisationId} />}
 
       {!done.open ? (
         <button type="button" className="btn-quiet" onClick={showDone}>

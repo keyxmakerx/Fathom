@@ -99,6 +99,22 @@ describe('planSort', () => {
     expect(findNode(back, deviceId)?.absentSince).toBeDefined();
   });
 
+  it('a warranty date typed on what was drawn as coming goes to the bought unit that ends it (ADR-0110)', () => {
+    const by = { actor: 'acct-draw' };
+    const ordered = addStock(c.doc, { part: 'device', state: 'on_order', model: 'EX4300-48P', count: 2, warrantyEnd: '2027-03-19' }, by);
+    const unit = (node: string, r: SortRow): SortRow => ({ ...r, purchase: { node, model: 'EX4300-48P', part: '', condition: null, ordered: ordered.ids[0]! } });
+    const made = planSort(
+      ordered.doc,
+      targets(),
+      [unit('chassis:01ARZ3NDEKTSV4RRFFQ69G5FC1', row('e1', 'ORD-1', [], '', 'device')), unit('stock-item:01ARZ3NDEKTSV4RRFFQ69G5FC2', row('e2', 'ORD-2', []))],
+      c.premises,
+      by,
+    );
+    const chassis = findNode(made.doc, 'chassis:01ARZ3NDEKTSV4RRFFQ69G5FC1')!;
+    expect(chassis.fields['Chassis.warranty_end']).toMatchObject({ value: '2027-03-19' });
+    expect(stockItem(made.doc, made.became.get('e2')!)!.warrantyEnd).toBe('2027-03-19');
+  });
+
   it('a box whose order has already all arrived is made as any other box', () => {
     const by = { actor: 'acct-draw' };
     const ordered = addStock(c.doc, { part: 'optic', state: 'on_order', model: 'SFP-10G-SR' }, by);

@@ -21,3 +21,10 @@
 .account-mail__hour {
   max-width: 10rem;
 }
+
+.account-mail__what {
+  display: block;
+  max-width: 26em;
+  color: var(--muted);
+  font-size: var(--t-small);
+}
