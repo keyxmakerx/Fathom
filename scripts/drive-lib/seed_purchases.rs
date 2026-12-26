@@ -2,7 +2,10 @@
 //! (her key comes from her browser, as in `seed_people.rs`), two members who have a password and
 //! no grant (Rob, who will receive, and Tia, who will be on a team), and three made-up purchases
 //! with slips, recorded by the server's own functions because the screen that records a slip is a
-//! later step. The drive makes the fourth purchase, and every grant, in the browser.
+//! later step. There is one folder, for the design row the drive writes by hand when it claims a
+//! unit, since no screen places one yet (a design made here would open itself at sign-in). The
+//! drive makes the fourth purchase, and every grant, in the
+//! browser.
 //!
 //! Written and deleted by the drive.
 
@@ -20,7 +23,7 @@ use fathom_server::purchase_slips::{
     self, Delivery, NewUnit, Receive, Start, StartLine, StartUnit,
 };
 use fathom_server::purchases::{self, Header, LineText, Price};
-use fathom_server::repo::{self, AccountId, OrganisationId};
+use fathom_server::repo::{self, AccountId, OrganisationId, ScopeKind};
 
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
@@ -154,6 +157,17 @@ async fn seed_for_the_purchases_drive() {
     }
 
     purchases_of(&pool, &ring, organisation, steward_account).await;
+
+    repo::create_scope(
+        &pool,
+        organisation,
+        steward_account,
+        None,
+        ScopeKind::Network,
+        "Head office",
+    )
+    .await
+    .expect("a folder");
 
     let json = format!(
         "{{\"steward\": \"{steward_address}\", \"receiver\": \"{}\", \"teamMember\": \"{}\", \"organisation\": \"{organisation}\"}}\n",

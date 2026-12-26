@@ -19,8 +19,12 @@
 // from a slip; "Not on the box"; a form changed after a lost answer; a correction and a void of his
 // own slips; a refusal and a change made meanwhile; and, at phone width, a line read with the
 // camera (Chromium's fake one, shown a Code 128 barcode). Every page and answer is searched for a
-// price. Ann corrects one of his slips onto a number already there. Then she takes Rob's access
-// away and his tab goes.
+// price. Ann corrects one of his slips onto a number already there. Rob pastes a supplier's rows,
+// with prices, a licence key and a configuration line in them, looks at what it comes to and fills
+// in the slip; on a phone too. He then corrects the counts and serials of that slip: Ann changes it
+// while he types, a unit on it is claimed (written into the database, as no screen places one
+// yet), and the ids of the units that stay are compared. Then Ann takes Rob's access away and his
+// tab goes.
 //
 // Needs what drive-people.mjs needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and
 // `fathom_app` roles (and the `postgres` superuser), a built client (`cd client && npm run
@@ -36,7 +40,7 @@ import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, write
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
-import { migrateUrl, runtimeUrl } from './drive-lib/db.mjs';
+import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
 
@@ -550,6 +554,8 @@ async function runProof(browser, ctxA) {
   }
   const onPurchases = seen.slice(1);
   await receiving(R, A, seen);
+  await pasteTheLines(R, seen);
+  await countsAndSerials(R, A, seen);
   check('each purchase says Rob can receive on it', onPurchases.every((s) => s.includes('You can receive on this purchase. Prices are shown to people with Purchases access.')));
   check('nothing on Rob’s screens holds a price, a total or a currency', seen.every((s) => !/GBP|TOTAL|Total|EACH|Each|9,871|4,567|980\.00/.test(s)));
   const answers = wire.filter((w) => w.status === 200 && !/\/files\/[0-9A-Z]+$/.test(w.url));
@@ -875,6 +881,234 @@ async function receiving(R, A, seen) {
   await annFix.getByRole('button', { name: 'Record anyway' }).click();
   await annFix.waitFor({ state: 'detached', timeout: 15000 });
   check('with Edit and a reason it is recorded anyway', (await A.getByTestId('purchase-slip').filter({ hasText: 'Slip 77 310' }).count()) === 1);
+}
+
+/** A dialog as the window shows it, light and dark, at the desk and at phone width. */
+async function sheets(page, name) {
+  const box = page.getByTestId('paste-lines');
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const [viewport, suffix] of [[DESK, scheme], [PHONE, `phone-${scheme}`]]) {
+      await page.setViewportSize(viewport);
+      await page.waitForTimeout(300);
+      // Tall enough that the box does not scroll, so the whole of it is in the picture.
+      const extra = await box.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight));
+      await page.setViewportSize({ width: viewport.width, height: viewport.height + Math.ceil(extra * 1.1) });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOTS}2c-${name}-${suffix}.png`, animations: 'disabled' });
+      const wide = await box.evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, el.getBoundingClientRect().right - window.innerWidth));
+      check(`${name} fits its width (${suffix})`, wide <= 1, `${wide}px`);
+    }
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(DESK);
+}
+
+const HASH = '$1$mERr$hx5rVt7rPNoS4wqbXKX7m0';
+const PASTED = [
+  'Packing slip for A. Person, 1 Example Street',
+  'Line\tPart number\tDescription\tCondition\tQty shipped\tBack order\tSerial numbers\tUnit price\tLicence key',
+  '10\tQFX-DEMO-32\tCore switch\tNew\t1\t\tDEMO-QFX-0002\t9871.23\tABCDE-DEMO-12345',
+  '20\tSFP-DEMO-LR\tOptic\tNew\t3\t1\tDEMO-OPT-0001 DEMO-OPT-0002 DEMO-OPT-0003\t4567.89\t',
+  '30\tPSU-600-AC\tPower supply\tRefurb\t1\t\tDEMO-PSU-0009\t210.00\t',
+  `\tFAN-DEMO-1\tenable secret 5 ${HASH}\t\t1\t\t\t\t`,
+].join('\n');
+
+/** Rob pastes a supplier's rows into a slip. */
+async function pasteTheLines(R, seen) {
+  const page = R.getByTestId('receive-page');
+  const count = (of) => page.getByLabel(`This slip, ${of}`, { exact: true });
+  const serials = (of) => page.getByLabel(`Serials on ${of}`, { exact: true });
+  const sent = [];
+  const watchSlips = (request) => request.method() === 'POST' && /\/slips$/.test(request.url()) && sent.push(request.postData());
+  R.on('request', watchSlips);
+
+  await openPurchase(R, 'PO-2050');
+  await R.getByRole('button', { name: 'Receive a slip' }).click();
+  await page.locator('.receive__columns').waitFor({ timeout: 15000 });
+  await count('line 10').fill('2');
+  await page.getByRole('button', { name: 'Paste the lines' }).click();
+  const box = R.getByTestId('paste-lines');
+  const rows = box.getByLabel('Pasted rows');
+  const read = box.getByRole('button', { name: 'Read the lines' });
+
+  await rows.fill('10\tQFX-DEMO-32\t1');
+  await read.click();
+  check('rows without headings are not guessed at', /No row of column headings was found/.test(await text(box)));
+  await rows.fill(PASTED);
+  await read.click();
+  await box.getByTestId('paste-left').waitFor({ timeout: 20000 });
+  const preview = await text(box);
+  check('the preview matches rows to lines 10 and 20, the second by its model',
+    (await box.getByTestId('paste-change').count()) === 3 && /Line 10 QFX-DEMO-32/.test(preview) && /Line 20 SFP-DEMO-LR/.test(preview) && /Not on the order PSU-600-AC/.test(preview), preview.slice(0, 500));
+  const split = box.getByRole('checkbox');
+  check('the row with a configuration line in it is held back, unticked, and said',
+    (await split.count()) === 1 && !(await split.isChecked()) && /Row 5: something that may be a password/.test(preview) && /Row 5: not ticked, so it was not brought in/.test(preview), preview.slice(-500));
+  check('it says the count already typed will be replaced', /Replaces the count you typed, 2\./.test(preview));
+  check('it says what is not brought in: the address, the money and the licence key',
+    /The line above the headings was not read/.test(preview) && /“Unit price” was not read: it holds money/.test(preview) && /A licence key is not a serial/.test(preview), preview.slice(-500));
+  check('no price, licence key, address or secret is in the preview', !/9871|4567\.89|210\.00|ABCDE|Example Street|hx5rVt7r/.test(preview));
+  check('nothing on the slip changes while it is being looked at', (await count('line 10').inputValue()) === '2' && (await page.getByTestId('receive-item').count()) === 0);
+  seen.push(preview);
+  await sheets(R, 'paste-preview');
+
+  await box.getByRole('button', { name: 'Cancel' }).click();
+  check('cancelling leaves the slip as it was', (await count('line 10').inputValue()) === '2' && (await page.getByTestId('receive-item').count()) === 0);
+  await page.getByRole('button', { name: 'Paste the lines' }).click();
+  await rows.fill(PASTED);
+  await sheets(R, 'paste-text');
+  await read.click();
+  await box.getByRole('button', { name: 'Fill in the slip' }).click();
+  await box.waitFor({ state: 'detached' });
+  check('the counts are filled in and the serials with them',
+    (await count('line 10').inputValue()) === '1' && (await count('line 20').inputValue()) === '3' && /3 of 3/.test(await text(page)) && /1 of 1/.test(await text(page)));
+  const items = page.getByTestId('receive-item');
+  const values = await items.evaluateAll((all) => all.map((el) => [...el.querySelectorAll('input, textarea, select')].map((x) => x.value)));
+  check('the row on no line is an item not on the order, and the held-back row is not',
+    values.length === 1 && values[0].includes('PSU-600-AC') && values[0].includes('refurbished') && values[0].includes('DEMO-PSU-0009'), JSON.stringify(values));
+  check('no price, licence key or secret is in the slip', !/9871|4567\.89|210\.00|ABCDE|hx5rVt7r/.test(JSON.stringify(values) + (await page.innerHTML())));
+  await input(page, /^Slip number$/).fill('77500');
+  seen.push(await text(page));
+  await shot(R, 'paste-filled-light');
+  await R.locator('.receive__send').click();
+  await R.locator('.receive-said').waitFor({ timeout: 20000 });
+  check('the pasted slip is recorded', /Slip 77500/.test(await text(R.getByTestId('purchase-page'))) && sent.length === 1);
+  check('nothing pasted that should not be kept was sent', !/9871|4567\.89|210\.00|ABCDE|hx5rVt7r|Example Street/.test(sent.join()), sent.join().slice(0, 300));
+  R.off('request', watchSlips);
+  await back(R);
+
+  // ---- and on a phone, starting a purchase ----------------------------------------------------
+  await R.setViewportSize(PHONE);
+  await R.getByRole('button', { name: 'Start from a slip' }).click();
+  await page.locator('.receive__columns').waitFor();
+  await page.getByRole('button', { name: 'Paste the lines' }).click();
+  await rows.fill('Part,Qty,Serials\nEX4100-48P,2,"DEMO-SW-0601, DEMO-SW-0602"');
+  await read.click();
+  await box.getByRole('button', { name: 'Fill in the slip' }).click();
+  await box.waitFor({ state: 'detached' });
+  check('on a phone, pasting fills the first item of a purchase a slip starts',
+    (await items.count()) === 1 && (await serials('item 1').inputValue()) === 'DEMO-SW-0601\nDEMO-SW-0602');
+  await shot(R, 'paste-start-phone-light', PHONE);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await R.setViewportSize(DESK);
+}
+
+/** Rob corrects what was on the slip he pasted. */
+async function countsAndSerials(R, A, seen) {
+  const sql = (statement) => sh('psql', [superuserUrl(DB_NAME), '-v', 'ON_ERROR_STOP=1', '-Atqc', statement]).trim();
+  // Every slip read, and every correction sent, to compare unit ids.
+  const reads = [];
+  const sends = [];
+  const onRead = async (response) => {
+    if (response.request().method() === 'GET' && /\/slips\/[0-9A-Z]+$/.test(response.url()) && response.status() === 200) reads.push((await response.json()).slip);
+  };
+  const onSend = (request) => /\/slips\/[0-9A-Z]+\/units$/.test(request.url()) && sends.push(JSON.parse(request.postData()));
+  R.on('response', onRead);
+  R.on('request', onSend);
+
+  const purchase = R.getByTestId('purchase-page');
+  const form = R.getByTestId('slip-units');
+  const open = async (who, number) => who.getByRole('button', { name: `Counts and serials on Slip ${number}`, exact: true }).click();
+  const count = (of) => form.getByLabel(`On this slip, ${of}`, { exact: true });
+  const serials = (of) => form.getByLabel(`Serials on ${of}`, { exact: true });
+  const save = form.getByRole('button', { name: 'Save what was on it' });
+
+  await openPurchase(R, 'PO-2050');
+  await open(R, '77500');
+  await serials('line 20').waitFor({ timeout: 15000 });
+  const before = reads.at(-1).units;
+  check('the form starts with what the slip holds', (await count('line 10').inputValue()) === '1' && (await count('line 20').inputValue()) === '3' && (await serials('line 10').inputValue()) === 'DEMO-QFX-0002');
+  await serials('line 20').fill('DEMO-OPT-0001\nDEMO-OPT-0002B');
+  check('a serial short of the count warns', /1 more to add, or say it is not on the box/.test(await text(form)));
+  await paste(serials('line 10'), `\nenable secret 5 ${HASH}`);
+  await R.waitForTimeout(1500);
+  check('a secret pasted among the serials does not reach the box', !(await serials('line 10').inputValue()).includes('hx5rVt7r'));
+  await serials('line 10').fill('DEMO-QFX-0002');
+  await shots(R, 'units-form');
+
+  // ---- Ann changes the same slip while Rob types ----------------------------------------------
+  await back(A);
+  await openPurchase(A, 'PO-2050');
+  await open(A, '77500');
+  const hers = A.getByTestId('slip-units');
+  await hers.getByLabel('Serials on line 20', { exact: true }).fill('DEMO-OPT-0001\nDEMO-OPT-0002\nDEMO-OPT-0003A');
+  await hers.getByRole('button', { name: 'Save what was on it' }).click();
+  await hers.waitFor({ state: 'detached', timeout: 15000 });
+  await save.click();
+  await form.getByText('Someone else changed this purchase, so nothing was saved.').waitFor({ timeout: 20000 });
+  await form.getByTestId('units-both').waitFor({ timeout: 15000 });
+  check('a stale save is refused in plain words and what Rob typed is kept', (await serials('line 20').inputValue()) === 'DEMO-OPT-0001\nDEMO-OPT-0002B');
+  check('and the line changed on both sides says what it holds now', /Someone else changed line 20 on this slip too\. It now holds 3: DEMO-OPT-0001, DEMO-OPT-0002, DEMO-OPT-0003A, with 1 to come\./.test(await text(form)), await text(form));
+  await shot(R, 'units-moved-light');
+
+  // ---- a unit is claimed while the form is open -----------------------------------------------
+  const unit = before.find((u) => u.serial === 'DEMO-QFX-0002').id;
+  const node = 'stock-item:01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  const design = '01ARZ3NDEKTSV4RRFFQ69G5FAX';
+  sql(`INSERT INTO designs (id, organisation_id, scope_id, created_by)
+       SELECT '${design}', s.organisation_id, s.id, u.created_by FROM purchase_units u
+         JOIN scopes s ON s.organisation_id = u.organisation_id WHERE u.id = '${unit}' LIMIT 1`);
+  sql(`INSERT INTO purchase_node_ids (organisation_id, node_id, design_id, unit_id, claimed_by)
+       SELECT organisation_id, '${node}', '${design}', id, created_by FROM purchase_units WHERE id = '${unit}'`);
+  sql(`UPDATE purchase_units SET claim_node = '${node}', claim_by = created_by, claim_until = now() + interval '10 minutes' WHERE id = '${unit}'`);
+  await save.click();
+  await form.getByText('A unit on this slip is placed, offered or claimed.').waitFor({ timeout: 20000 });
+  await form.getByText('someone is putting something on this slip into a design now').waitFor({ timeout: 15000 });
+  check('the server’s refusal is shown, why not is said, and nothing typed is lost', (await save.isDisabled()) && (await serials('line 20').inputValue()) === 'DEMO-OPT-0001\nDEMO-OPT-0002B');
+  seen.push(await text(form));
+  await shots(R, 'units-held');
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  const whyNot = R.getByTestId('slip-items-why');
+  await whyNot.waitFor({ timeout: 15000 });
+  check('the slip’s items say why they cannot be changed', /into a design now/.test(await text(whyNot)));
+  // The claim lapses.
+  sql(`UPDATE purchase_units SET claim_until = now() - interval '1 second' WHERE id = '${unit}'`);
+
+  // ---- and saved ------------------------------------------------------------------------------
+  await open(R, '77500');
+  await serials('line 20').waitFor({ timeout: 15000 });
+  await count('line 20').fill('2');
+  await serials('line 20').fill('DEMO-OPT-0001\nDEMO-OPT-0003B');
+  const held = reads.at(-1).units;
+  check('the summary says what saving does', /would hold 4 items; it holds 5 now\. 1 taken off\. 1 with another serial or line\./.test(await text(form)), await text(form));
+  await save.click();
+  await form.waitFor({ state: 'detached', timeout: 20000 });
+  const idOf = (units, serial) => units.find((u) => u.serial === serial)?.id;
+  const body = sends.at(-1);
+  check('the units that stay keep their ids, a corrected serial included',
+    body.units.length === 4 && body.units.every((u) => held.some((h) => h.id === u.id)) && idOf(body.units, 'DEMO-OPT-0001') === idOf(before, 'DEMO-OPT-0001')
+      && idOf(body.units, 'DEMO-QFX-0002') === unit && idOf(body.units, 'DEMO-PSU-0009') === idOf(before, 'DEMO-PSU-0009'), JSON.stringify(body));
+  check('the slip’s own back-order count is sent with them', body.backorders.length === 1 && body.backorders[0].count === 1);
+  await R.getByTestId('slip-items').getByText('DEMO-OPT-0003B').waitFor({ timeout: 15000 });
+  const listed = await text(R.getByTestId('slip-items'));
+  check('the slip shows what was saved', /2 × SFP-DEMO-LR DEMO-OPT-0001, DEMO-OPT-0003B/.test(listed), listed);
+  check('the database kept those ids and marked the other removed',
+    sql(`SELECT count(*) FILTER (WHERE removed_at IS NULL) || ',' || count(*) FROM purchase_units WHERE slip_id = (SELECT slip_id FROM purchase_units WHERE id = '${unit}')`) === '4,5');
+
+  // ---- someone else's slip --------------------------------------------------------------------
+  await back(R);
+  await openPurchase(R, 'PO-2041');
+  const theirs = R.getByTestId('purchase-slip').filter({ hasText: 'Slip 77310' });
+  check('another person’s slip offers no change', (await theirs.getByRole('button', { name: /Counts and serials/ }).count()) === 0);
+  await theirs.getByRole('button', { name: /^Show items/ }).click();
+  await theirs.getByTestId('slip-items-why').waitFor({ timeout: 15000 });
+  check('and says why', /the person who recorded this slip, or someone with Edit/.test(await text(theirs)));
+  seen.push(await text(purchase));
+  await shot(R, 'units-not-yours-light');
+  await back(R);
+
+  // ---- on a phone -----------------------------------------------------------------------------
+  await R.setViewportSize(PHONE);
+  await openPurchase(R, 'PO-2050');
+  await open(R, '77500');
+  await serials('line 20').waitFor({ timeout: 15000 });
+  const narrow = await R.evaluate(() => [...document.querySelectorAll('[data-testid=slip-units] :is(input, textarea, button, select)')].filter((el) => el.type !== 'checkbox' && el.getBoundingClientRect().height < 40).map((el) => el.outerHTML.slice(0, 80)));
+  check('on a phone its boxes and buttons are a thumb high', narrow.length === 0, narrow.join(' '));
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await back(R);
+  await R.setViewportSize(DESK);
+  R.off('response', onRead);
+  R.off('request', onSend);
 }
 
 try {
