@@ -1,6 +1,6 @@
 // Walks the "HA pairs" lesson (corpus/lessons/ha-pairs.json) on the real client: Start opens a copy of the
-// ha-pair-lab sample, whose two BIG-IP configs make one pair; the canvas shows the HA pair band and bigip-b not placed
-// yet, a wrong pick gets the hint, and the trace from the pair says "from this pair". Screenshots land in
+// ha-pair-lab sample, whose two BIG-IP configs make one pair; the rack holds bigip-a, a wrong pick gets the hint,
+// Inventory's Not placed view lists bigip-b, and the trace from the pair says "from this pair". Screenshots land in
 // FATHOM_SHOTS; FATHOM_THEME=dark takes them dark. Usage: bash scripts/build-wasm.sh (once), then
 // node scripts/drive-lesson-ha-pairs.mjs. Overrides: FATHOM_ROOT, PW_CHROMIUM, PW_PLAYWRIGHT.
 import { execFileSync, spawn } from 'node:child_process';

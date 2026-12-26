@@ -1,0 +1,79 @@
+{
+  "id": "maintenance-window",
+  "title": "Maintenance window: a firmware upgrade",
+  "summary": "Choose the firmware a switch should run, see Checks flag it as behind, plan the upgrade in a window with its steps and checks, and record the new version once it's done.",
+  "sample": "maintenance-lab",
+  "sources": [
+    {
+      "claim": "A Juniper EX switch has to be rebooted to load a new installation of Junos OS. Backing up the current configuration first is an optional step in Juniper's procedure.",
+      "cite": "Juniper Networks, Installing Software on EX Series Switches, Junos OS Software Installation and Upgrade Guide (page shows no date)",
+      "url": "https://www.juniper.net/documentation/us/en/software/junos/junos-install-upgrade/topics/topic-map/install-software-on-ex.html",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "A maintenance plan has a title, a window (when the work may start and when it must be finished) and ordered steps. It never changes the live design. It goes from planned to doing to recorded, or is called off, and is recorded with an outcome.",
+      "cite": "Fathom, schema/schema.yaml, MaintenancePlan and PlanStep",
+      "url": "https://github.com/keyxmakerx/Fathom/blob/main/schema/schema.yaml",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "Checks flags a device whose recorded version is older than the version chosen for it, unless the device is held back on purpose.",
+      "cite": "Fathom, Checks rule fw.device.behind-chosen-version",
+      "url": "https://github.com/keyxmakerx/Fathom/blob/main/corpus/rules/fw.device.behind-chosen-version/rule.yaml",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "Fathom never pushes firmware. It stages an image and serves it at a one-time, short-lived link that the device pulls from, and it computes the SHA-256 of exactly the bytes it serves so the device's copy can be checked against it.",
+      "cite": "Fathom, ADR-0045, Firmware moves by the device pulling, not Fathom pushing",
+      "url": "https://github.com/keyxmakerx/Fathom/blob/main/docs/decisions/adr-0045-firmware-moves-by-the-device-pulling-not-fathom-pushing.md",
+      "read_on": "2026-12-26"
+    }
+  ],
+  "steps": [
+    {
+      "kind": "read",
+      "title": "A window and a way back",
+      "body": "Firmware changes how a box behaves, and installing it can mean a reboot. A Juniper EX switch has to reboot to load a new Junos release, so the network behind it needs a time when that is acceptable. The work goes in a maintenance window: a time agreed in advance for the change. Write it down before anyone touches the box. In Fathom, a maintenance plan holds the window, the steps in order and the checks afterwards. A plan never changes the design on its own."
+    },
+    {
+      "kind": "click",
+      "title": "Which box",
+      "prompt": "web-1 and desktop-1 both hang off one switch. Click it.",
+      "answer": {
+        "device": "switch-1"
+      },
+      "hint": "It's the switch at the top of the rack, with a cable to each of the others.",
+      "after": "Open its Details and unfold Firmware. It runs 22.4R3-S2, numbered the Junos EX way, and no version is chosen for it yet. So Fathom has nothing to compare against."
+    },
+    {
+      "kind": "change",
+      "title": "Choose the version",
+      "prompt": "In switch-1's Firmware section, type 23.4R2-S3 as the version chosen for this device, then save. (These versions are made up for the lesson.)",
+      "expect": {
+        "rule": "fw.device.behind-chosen-version",
+        "now": "fires"
+      },
+      "after": "Checks now says switch-1 runs older firmware than its chosen version. A chosen version is a decision the design's keepers record. It isn't a vendor's advice. The flag stays until the switch runs that version, or until someone holds the switch back on purpose and writes down why."
+    },
+    {
+      "kind": "read",
+      "title": "Plan it in a window",
+      "body": "Press Plan a firmware upgrade in the same section. Then use Edit title and time to give the plan a window at a quiet time, with an end time early enough to roll back before people need the network. The plan comes with its steps written: back up the running config (a paste, and the redaction gate runs first), read the vendor's release notes, have a way back, install and let it restart inside the window, and record the new version as running. It also adds three checks for afterwards: the switch reports the new version, its links are back up, and what it carries works again. Here the version is chosen for this one switch, so no image comes into it. When a version is chosen for a whole model, a Steward can stage the image in Fathom, and on the night the switch pulls it from a one-time, short-lived link, and a step checks the copy's SHA-256 against the one Fathom computed."
+    },
+    {
+      "kind": "read",
+      "title": "On the night",
+      "body": "When the window opens, start the plan and mark each step done as you go. If a step goes another way, mark it so and say what happened. Don't skip it quietly. A plan can't be recorded while a check is still open, so the checks get answered before the work is called finished. If the window runs out before the switch is back, roll back. That's why the window has an end time."
+    },
+    {
+      "kind": "change",
+      "title": "Record what it runs",
+      "prompt": "The upgrade went through. In switch-1's Firmware section, edit the running version to 23.4R2-S3 and save.",
+      "expect": {
+        "rule": "fw.device.behind-chosen-version",
+        "now": "clears"
+      },
+      "after": "Checks has cleared the flag: switch-1 runs its chosen version. Now record the plan with its outcome (succeeded, partial or failed) and anything worth keeping. The next person who opens the switch can see what was done to it and when."
+    }
+  ]
+}

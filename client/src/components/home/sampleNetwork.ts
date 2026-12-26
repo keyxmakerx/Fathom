@@ -43,6 +43,8 @@ import { addStock, addStore, setStockLevel, type NewStock } from '../../document
 import { addEdge, addNode, begin, finish } from '../../document/freeform';
 import { addSubnet, addVlan, type Actor } from '../../document/networks';
 import { tiePorts } from '../../document/portTies';
+import { setDeviceTarget, setRunningVersion, setVersionPlatform } from '../../document/firmware';
+import { VERSION_PLATFORMS } from '../../document/firmwareVersion';
 import type { PastePlatform } from '../../engine/frames';
 import { createPremises } from '../../document/emptyDesign';
 
@@ -63,6 +65,9 @@ export interface SampleDevice {
   cards?: { slot: string; name?: string; model?: string; serial?: string; ports?: { pattern: string; connector: string } }[];
   /** Optics in the device's cages, by port label. */
   optics?: { port: string; type?: string; part?: string; serial?: string }[];
+  /** ADR-0117: the firmware the device runs and, optionally, the version chosen for it, made up for a lesson.
+   * `platform` names how the versions are numbered (one of VERSION_PLATFORMS). No image, no window. */
+  firmware?: { platform: string; running: string; chosen?: string };
 }
 
 export interface SampleCable {
@@ -279,6 +284,13 @@ export function buildSample(spec: SampleSpec, models: ReadonlyMap<string, Catalo
     if (fits) catalogued.push(d.hostname);
     doc = setDeviceField(doc, deviceId, 'hostname', d.hostname, opts);
     if (isDeviceRole(d.role)) doc = setDeviceField(doc, deviceId, 'role', d.role, opts);
+    if (d.firmware) {
+      const fw = d.firmware;
+      if (!VERSION_PLATFORMS.some((p) => p.id === fw.platform)) throw new Error(`"${d.hostname}" has firmware on an unknown platform "${fw.platform}"`);
+      doc = setVersionPlatform(doc, deviceId, fw.platform, opts);
+      doc = setRunningVersion(doc, deviceId, fw.running, opts);
+      if (fw.chosen !== undefined) doc = setDeviceTarget(doc, deviceId, fw.chosen, opts);
+    }
     devices.set(d.hostname, deviceId);
   }
 
