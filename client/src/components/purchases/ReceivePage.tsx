@@ -26,6 +26,8 @@ import { BackButton } from '../ui/NavButtons';
 import { ModelAsk, SerialBox } from './Boxes';
 import { fitName } from './Files';
 import { slipKey, type KeptSlip, type PurchasesMemory } from './memory';
+import { PasteLines } from './PasteLines';
+import { applyPlan } from './pasteLines';
 import { isoDay, looksLikeMoney, purchaseName, supplierWords } from './model';
 import { MoneyNote, recordedWords, refusalWords, Words } from './problems';
 import {
@@ -148,6 +150,7 @@ export function SlipForm({ organisation, purchase, memory, onBack, onRecorded, o
   const [attempted, setAttempted] = useState(false);
   const [reason, setReason] = useState('');
   const [scanning, setScanning] = useState<string | null>(null);
+  const [pasting, setPasting] = useState(false);
   const kept = (memory.drafts.get(key) as KeptSlip | undefined) ?? first;
   const { draft, outcome } = kept;
   const busy = kept.pending !== null;
@@ -484,13 +487,18 @@ export function SlipForm({ organisation, purchase, memory, onBack, onRecorded, o
 
   const submit = (e: FormEvent) => e.preventDefault();
 
-  return (
+  const page = (
     <section className="org-page receive" data-testid="receive-page">
       <header className="page-head">
         <div className="page-head__row">
           <BackButton to={starting ? 'Purchases' : 'the purchase'} onClick={onBack} />
           <h2 className="page-head__title">{starting ? 'Start a purchase from a slip' : `Receive a slip · ${name}`}</h2>
           <div className="page-head__actions">
+            {!spent && (
+              <button type="button" className="btn" disabled={busy} onClick={() => setPasting(true)}>
+                Paste the lines
+              </button>
+            )}
             <button type="button" className="btn btn-quiet" onClick={discard}>
               Discard
             </button>
@@ -574,5 +582,22 @@ export function SlipForm({ organisation, purchase, memory, onBack, onRecorded, o
         />
       )}
     </section>
+  );
+  return (
+    <>
+      {page}
+      {/* Outside the page: it is a size container, which would hold a fixed wash inside itself. */}
+      {pasting && (
+        <PasteLines
+          draft={draft}
+          lines={lines}
+          onCancel={() => setPasting(false)}
+          onApply={(plan) => {
+            setDraft((d) => applyPlan(d, plan));
+            setPasting(false);
+          }}
+        />
+      )}
+    </>
   );
 }

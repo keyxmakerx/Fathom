@@ -256,7 +256,7 @@ export function countLine(line: ReceiverLine, t: Tally): LineCount {
 const lineName = (l: { number: string; part: string; model: string; description: string }) =>
   l.number !== '' ? `line ${l.number}` : l.part || l.model || l.description || 'the item';
 
-const itemIsEmpty = (i: Item) => !tallied(i) && [i.number, i.part, i.model, i.description].every((x) => x.trim() === '');
+export const itemIsEmpty = (i: Item) => !tallied(i) && [i.number, i.part, i.model, i.description].every((x) => x.trim() === '');
 
 export interface Built {
   /** What has to be said or typed before it can be sent. */

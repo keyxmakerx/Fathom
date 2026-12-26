@@ -379,3 +379,46 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* "Paste the lines": Inventory's dialog, scrolling when the preview is long. */
+.receive-paste .inv-paste__box {
+  max-height: 92vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.receive-paste textarea {
+  width: 100%;
+  min-height: 9rem;
+}
+.receive-paste .inv-paste__preview th {
+  overflow-wrap: normal;
+}
+.receive-paste .inv-paste__preview td {
+  vertical-align: top;
+}
+/* A serial of the usual length is not broken at its hyphens. */
+.receive-paste__serial {
+  white-space: nowrap;
+}
+.receive-paste__note {
+  color: var(--caution);
+  font-size: var(--t-small);
+}
+.receive-paste__left {
+  margin: var(--s1) 0 0;
+  padding-left: var(--s4);
+  font-size: var(--t-small);
+}
+.receive-paste .inv-paste__actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  .receive-paste .btn {
+    min-height: 44px;
+  }
+  .receive-paste .inv-paste__preview th,
+  .receive-paste .inv-paste__preview td {
+    padding: var(--s1);
+    font-size: var(--t-small);
+  }
+}
