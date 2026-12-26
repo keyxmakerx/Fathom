@@ -66,7 +66,7 @@ impl Drop for Login {
     }
 }
 
-fn wipe(s: &mut String) {
+pub(crate) fn wipe(s: &mut String) {
     let mut b = std::mem::take(s).into_bytes();
     b.iter_mut().for_each(|x| *x = 0);
 }
@@ -233,6 +233,12 @@ pub struct Timed {
 }
 
 impl Timed {
+    pub(crate) fn new(tcp: TcpStream, deadline: Instant) -> Timed {
+        Timed { tcp, deadline }
+    }
+}
+
+impl Timed {
     fn left(&self) -> std::io::Result<Duration> {
         self.deadline
             .checked_duration_since(Instant::now())
@@ -261,7 +267,7 @@ impl Write for Timed {
     }
 }
 
-fn remaining(deadline: Instant) -> Result<Duration, Failure> {
+pub(crate) fn remaining(deadline: Instant) -> Result<Duration, Failure> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())

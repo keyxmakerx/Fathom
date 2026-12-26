@@ -4,6 +4,7 @@
 //! device. It answers `ping`, `snmp_read`, `ssh_read`, `snmp_discover` (first contact across a
 //! listed range, no login), `source_read` (a monitoring system's API, read calls only) and
 //! `proxmox_read` (HTTPS GET to a Proxmox node's API from a fixed list, ADR-0103).
+//! `netbird_read` (HTTPS GET to NetBird's API from a fixed list, ADR-0114).
 //!
 //! # The protocol
 //!
@@ -24,6 +25,7 @@ pub mod address;
 pub mod ber;
 pub mod commands;
 pub mod gate;
+pub mod netbird;
 pub mod proxmox;
 pub mod purposes;
 pub mod snmp;
@@ -112,6 +114,10 @@ fn run(m: &Map<String, Value>) -> Result<Value, Refused> {
         "proxmox_read" => {
             only(m, &["op", "protocol", "job", "login"])?;
             proxmox_read(m)
+        }
+        "netbird_read" => {
+            only(m, &["op", "protocol", "job", "login"])?;
+            netbird_read(m)
         }
         _ => Err(refused("unknown step")),
     }
@@ -654,6 +660,163 @@ fn proxmox_read(m: &Map<String, Value>) -> Result<Value, Refused> {
             v["durationMs"] = elapsed();
             Ok(v)
         }
+    }
+}
+
+/// `netbird_read` (ADR-0114). The job is `{version: 1, host, kind, confirmed, routes, address?,
+/// ranges?}` and the login `{token}`, an Auditor service user's personal access token.
+///
+/// - `host` is the DNS name, for the handshake. With no `address` it is a public host: looked up
+///   once, every answer public, the first connected to. With `address` it is a self-hosted
+///   instance, and the address must sit inside a listed range and in no never-read block.
+/// - `kind` is `exact` (one certificate fingerprint in `confirmed`) or `public_ca` (up to four
+///   issuing-key fingerprints). With `confirmed` empty the reader only learns what the host
+///   shows (`outcome: "learned"`), and no token is sent.
+fn netbird_read(m: &Map<String, Value>) -> Result<Value, Refused> {
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    let job = m
+        .get("job")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no job"))?;
+    only(
+        job,
+        &[
+            "version",
+            "host",
+            "kind",
+            "confirmed",
+            "routes",
+            "address",
+            "ranges",
+        ],
+    )?;
+    if job.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(refused("this reader reads job version 1 only"));
+    }
+    let host = field(job, "host")?.to_string();
+    if !netbird::host_ok(&host) {
+        return Err(refused("the job's host is not a DNS name"));
+    }
+    let kind = match field(job, "kind")? {
+        "exact" => netbird::Kind::Exact,
+        "public_ca" => netbird::Kind::PublicCa,
+        _ => return Err(refused("the job's kind is exact or public_ca")),
+    };
+    let confirmed: Vec<String> = match job.get("confirmed") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Value::String(s) if netbird::fingerprint_ok(s) => Ok(s.clone()),
+                _ => Err(refused("a confirmed key is not a SHA-256 fingerprint")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(refused("the job's confirmed keys are a list")),
+    };
+    let routes = matches!(job.get("routes"), Some(Value::Bool(true)));
+    let started = Instant::now();
+    let deadline = started + READ_BUDGET;
+    let base = |outcome: &str| json!({"host": host, "outcome": outcome});
+    let elapsed = || json!(started.elapsed().as_millis() as u64);
+    let failed = |f: proxmox::Failure| {
+        let mut v = base("failed");
+        if let Some(c) = f.certificate {
+            v["certificate"] = json!(c);
+        }
+        v["failure"] = json!({"code": f.code, "message": f.message});
+        v["durationMs"] = elapsed();
+        v
+    };
+
+    // Where to connect: a listed address, or a public name looked up once.
+    let ip = match job.get("address") {
+        Some(Value::String(a)) => {
+            let ip: std::net::IpAddr = a
+                .parse()
+                .map_err(|_| refused("the job's address is not an IP address"))?;
+            if let Some(why) = address::refused(ip) {
+                return Err(refused(format!("{ip} is {why} and is never read")));
+            }
+            let ranges: Vec<&str> = job
+                .get("ranges")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if !ranges.iter().any(|r| address::inside(ip, r)) {
+                return Err(refused(format!(
+                    "{ip} is not inside a range listed for reading"
+                )));
+            }
+            ip
+        }
+        None | Some(Value::Null) => {
+            if job.get("ranges").is_some_and(|r| !r.is_null()) {
+                return Err(refused("a public host takes no ranges"));
+            }
+            match netbird::resolve_public(&host, &netbird::System) {
+                Ok(ip) => ip,
+                Err(f) => return Ok(failed(f)),
+            }
+        }
+        Some(_) => return Err(refused("the job's address is not an IP address")),
+    };
+    let login = if confirmed.is_empty() {
+        None
+    } else {
+        let l = m
+            .get("login")
+            .and_then(Value::as_object)
+            .ok_or_else(|| refused("the request has no login"))?;
+        only(l, &["token"])?;
+        Some(netbird::Login::new(field(l, "token")?).map_err(|f| refused(f.message))?)
+    };
+    let site = match netbird::Site::new(
+        &host,
+        SocketAddr::new(ip, netbird::PORT),
+        netbird::Trust { kind, confirmed },
+        netbird::shipped_roots(),
+    ) {
+        Ok(s) => s,
+        Err(f) => return Ok(failed(f)),
+    };
+    let plan = netbird::Plan {
+        routes,
+        pace: netbird::PACE,
+    };
+    match netbird::read(&site, login, &plan, deadline) {
+        Ok(netbird::Outcome::Learned(seen)) => {
+            let mut v = base("learned");
+            v["certificate"] = json!(seen.certificate);
+            v["issuers"] = json!(seen
+                .issuers
+                .iter()
+                .map(|i| json!({"key": i.key, "name": i.name}))
+                .collect::<Vec<_>>());
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Ok(netbird::Outcome::Read {
+            seen,
+            reading,
+            incomplete,
+            failed: partial,
+            drops,
+            not_modelled,
+        }) => {
+            let mut v = base("read");
+            v["certificate"] = json!(seen.certificate);
+            v["digest"] = json!(digest(&reading));
+            v["reading"] = reading;
+            v["incomplete"] = json!(incomplete);
+            v["failed"] = Value::Object(partial);
+            v["drops"] = json!(drops);
+            v["notModelled"] = Value::Object(not_modelled);
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Err(f) => Ok(failed(f)),
     }
 }
 
