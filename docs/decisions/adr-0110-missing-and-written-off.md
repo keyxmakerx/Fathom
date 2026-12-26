@@ -74,7 +74,11 @@ once or off under Your account, Mail.
   open is skipped and logged, and the others are not held up.
 
 **The list.** Home, Work shows items ending within 90 days or ended in the last 30, in the designs
-the reader can read.
+the reader can read. The server keeps the opened, sorted list in memory for up to 60 seconds,
+bounded in lists and items, and never writes it down. It is kept under the organisation, the exact
+set of designs the reader can read with their index versions, and the UTC day. What the reader can
+read is worked out on every request, so a reader whose access has changed never gets the old list;
+readers with the same set share one.
 
 **What the database can learn.** No date is stored in the clear: it is only in sealed bodies.
 Migration 0325 adds `mail_organisations.warranty_checked_on`, the day the pass last ran, which is
