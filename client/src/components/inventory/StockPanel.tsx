@@ -25,6 +25,7 @@ import {
   addStore,
   backToSpare,
   belowMinimum,
+  shortToOrder,
   fittedMissing,
   itemTitle,
   lend,
@@ -54,6 +55,7 @@ import {
   type StockPart,
   type StockState,
 } from '../../document/stock';
+import { StartOrder } from '../purchases/StartOrder';
 import { listIssues } from '../../document/issues';
 import { fieldsOf, listFieldDefs, setFieldValues, type FieldDefView, type FieldFor, type FieldType } from '../../document/fields';
 import { buildCanon } from '../checks/checksModel';
@@ -1222,6 +1224,7 @@ export function StockPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const items = useMemo(() => listStock(doc, { states: SHOWS.find((s) => s.key === show)?.states }), [doc, show]);
   const short = useMemo(() => belowMinimum(doc), [doc]);
+  const toOrder = useMemo(() => shortToOrder(doc), [doc]);
   const fitted = useMemo(() => fittedMissing(doc), [doc]);
   const counts = useMemo(() => {
     const all = listStock(doc);
@@ -1237,9 +1240,10 @@ export function StockPanel({
         Spares and parts that are not fitted: on the shelf, kept for a plan, on order, away for repair, lent, missing or written off. A swap or a replace picks from here.
       </p>
       {short.length > 0 ? (
-        <p className="stock__short" data-testid="stock-short">
-          Below the level you keep: {short.map(levelWords).join('; ')}.
-        </p>
+        <div className="stock__short" data-testid="stock-short">
+          <span>Below the level you keep: {short.map(levelWords).join('; ')}.</span>
+          <StartOrder lines={toOrder} />
+        </div>
       ) : null}
       <div className="stock__toolbar">
         <div className="stock__chips" role="group" aria-label="Show">

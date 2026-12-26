@@ -342,6 +342,12 @@ export function stockLevels(doc: Document): StockLevelView[] {
 /** The levels a design is short of, for Gaps and the `stock.below-minimum` check. */
 export const belowMinimum = (doc: Document): StockLevelView[] => stockLevels(doc).filter((l) => l.have < l.atLeast);
 
+/** What an order would have to bring to reach each level, counting what is on order and in transit. */
+export const shortToOrder = (doc: Document): { model: string; quantity: number }[] =>
+  belowMinimum(doc)
+    .map((l) => ({ model: l.model, quantity: l.atLeast - l.have - l.onOrder - l.inTransit }))
+    .filter((l) => l.quantity > 0);
+
 /** The part a fitted Card, PowerSupply or optic port is: what a spare for it must be. */
 export function partOf(doc: Document, partId: string): { part: StockPart; model: string | null; serial: string | null } | null {
   const n = live(doc, partId);

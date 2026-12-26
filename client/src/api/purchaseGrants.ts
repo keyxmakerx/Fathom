@@ -77,6 +77,13 @@ export function parseGrants(bytes: Uint8Array): Grant[] {
   });
 }
 
+/** The members of a team holding Receive whose membership its grant does not cover (decision 2.3). */
+export function uncoveredMembers(grants: readonly Grant[], team: string): ReadonlySet<string> {
+  const g = grants.find((x) => x.sort === 'team' && x.subject === team);
+  if (!g || !g.level.includes('receive') || !g.counts || g.ended) return new Set();
+  return new Set(g.members.filter((m) => !m.covered).map((m) => m.account));
+}
+
 export async function fetchGrants(organisation: string): Promise<Grant[]> {
   return parseGrants(await signedFetch('GET', base(organisation)));
 }

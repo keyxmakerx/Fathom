@@ -121,6 +121,30 @@
 .purchase__pair > .org-field.purchase__short {
   flex: 0 1 8rem;
 }
+.purchase__order {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.purchase__order-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.purchase__order-lines li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) 0;
+}
+.purchase__order-lines li > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.purchase__order .purchase__order-lines .org-input {
+  width: 6rem;
+}
 
 /* The reset collapses radios and ticks; these give them back inside the page. */
 .org-page input[type='radio'],

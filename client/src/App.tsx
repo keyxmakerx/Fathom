@@ -38,7 +38,7 @@ import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
 import { homeOrganisationKey } from './components/home/organisationKey';
 import { writePref } from './prefs';
-import { askToOpenPurchase } from './components/purchases/placeRequest';
+import { askToOpenPurchase, askToStartOrder } from './components/purchases/placeRequest';
 
 /** The Home tab the address asks for (`#admin/…`, `#steward/…`, `#purchases/…`; r71), else Designs. */
 function tabFromLink(): HomeTab {
@@ -1036,11 +1036,18 @@ export default function App() {
     setView({ kind: 'home' });
     setPlane(ACCOUNT_PLANE);
   };
-  // ADR-0111: from a design's page to a purchase, in the organisation the design is in.
-  const openPurchase = (purchase: string) => {
+  // ADR-0111: from a design's page to Purchases, in the organisation the design is in.
+  const toPurchases = () => {
     if (view.kind === 'place') writePref(homeOrganisationKey(getSessionOn(ACCOUNT_PLANE)?.accountId ?? null), view.organisation.organisationId);
-    askToOpenPurchase(purchase);
     backToHome('purchases');
+  };
+  const openPurchase = (purchase: string) => {
+    askToOpenPurchase(purchase);
+    toPurchases();
+  };
+  const startOrder = (lines: { model: string; quantity: number }[]) => {
+    if (view.kind === 'place') askToStartOrder({ organisation: view.organisation.organisationId, lines });
+    toPurchases();
   };
   // "Claim it now" (ADR-0057 decision 5): switches to the account plane and
   // carries the freshly minted claim across so ClaimOrganisation needs no typing.
@@ -1394,6 +1401,7 @@ export default function App() {
         scopeId={view.design.scopeId}
         openDevice={view.openDevice}
         onOpenPurchase={openPurchase}
+        onStartOrder={startOrder}
         scanRequest={scanRequest}
         onOpenScan={setPendingScan}
       />

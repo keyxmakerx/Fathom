@@ -1,9 +1,11 @@
 // A new purchase, or a change to one. The draft is kept until it is saved or cancelled, so a
-// refusal, a clash or a look at another purchase loses nothing typed.
+// refusal, a clash or a look at another purchase loses nothing typed. A new one started from a
+// design's stock also has lines, added once the purchase is.
 
 import { useEffect, useState, type FormEvent } from 'react';
 
 import {
+  addLine,
   changePurchase,
   createPurchase,
   createSupplier,
@@ -28,10 +30,50 @@ export interface PurchaseDraft extends Header {
   newSupplier: string;
 }
 
+export interface OrderLine {
+  model: string;
+  quantity: string;
+}
+
 interface Kept {
   draft: PurchaseDraft;
   base: PurchaseDraft;
   version: number;
+  /** A new purchase's only. */
+  lines?: OrderLine[];
+}
+
+/** The draft of a new purchase with these lines, to be kept under `new`. */
+export const orderDraft = (lines: readonly { model: string; quantity: number }[]): Kept => ({
+  draft: draftOf(null),
+  base: draftOf(null),
+  version: 0,
+  lines: lines.map((l) => ({ model: l.model, quantity: String(l.quantity) })),
+});
+
+const validQuantity = (words: string): boolean => /^\d+$/.test(words.trim()) && Number(words) >= 1 && Number(words) <= 100_000;
+
+/** Adds the lines one at a time, and answers the purchase as it then is with any that were refused. */
+export async function addOrderLines(organisation: string, made: Answered<Purchase>, lines: readonly OrderLine[]) {
+  let saved = made;
+  const missed: string[] = [];
+  for (const l of lines) {
+    try {
+      saved = await addLine(organisation, saved.body.id, saved.body.version, {
+        number: '',
+        part: '',
+        model: l.model,
+        description: '',
+        quantity: Number(l.quantity),
+        condition: '',
+        useAt: '',
+        note: '',
+      });
+    } catch (error) {
+      missed.push(`${l.model} × ${l.quantity.trim()} (${refusalWords(error)})`);
+    }
+  }
+  return { saved, missed };
 }
 
 export const draftOf = (p: Purchase | null): PurchaseDraft => ({
@@ -81,6 +123,7 @@ export function PurchaseEditor({ organisation, purchase, memory, onSaved, onCanc
   const [also, setAlso] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
+  const lines = kept.lines ?? [];
   const typed = purchase?.typedSupplier ?? null;
 
   function keep(next: Kept) {
@@ -107,6 +150,11 @@ export function PurchaseEditor({ organisation, purchase, memory, onSaved, onCanc
       setProblem({ kind: 'words', words: draft.supplier === '' ? 'Choose a supplier.' : 'Give the new supplier a name.' });
       return;
     }
+    const bad = lines.find((l) => !validQuantity(l.quantity));
+    if (bad) {
+      setProblem({ kind: 'words', words: `The quantity of ${bad.model} should be a whole number from 1 to 100,000.` });
+      return;
+    }
     setBusy(true);
     try {
       let now = kept;
@@ -123,7 +171,11 @@ export function PurchaseEditor({ organisation, purchase, memory, onSaved, onCanc
           ? await createPurchase(organisation, now.draft.supplier, header)
           : await changePurchase(organisation, purchase.id, now.version, now.draft.supplier, header, anyway);
       memory.drafts.delete(key);
-      onSaved(saved);
+      const { saved: whole, missed } = await addOrderLines(organisation, saved, now.lines ?? []);
+      if (missed.length > 0) {
+        memory.said = { purchase: whole.body.id, words: `The purchase was added. Check its lines, because these may not have been: ${missed.join('; ')}.` };
+      }
+      onSaved(whole);
     } catch (error) {
       setProblem(problemOf(error));
       setBusy(false);
@@ -197,6 +249,31 @@ export function PurchaseEditor({ organisation, purchase, memory, onSaved, onCanc
         void save();
       }}
     >
+      {lines.length > 0 && (
+        <fieldset className="purchase__order" data-testid="order-lines">
+          <legend className="org-field__label">Lines</legend>
+          <ul className="purchase__order-lines">
+            {lines.map((l, i) => (
+              <li key={l.model}>
+                <span className="org-mono">{l.model}</span>
+                <input
+                  className="org-input"
+                  type="text"
+                  inputMode="numeric"
+                  aria-label={`Quantity of ${l.model}`}
+                  value={l.quantity}
+                  maxLength={6}
+                  onChange={(e) => keep({ ...kept, lines: lines.map((x, at) => (at === i ? { ...x, quantity: e.target.value } : x)) })}
+                />
+                <button type="button" className="btn btn-small btn-quiet" aria-label={`Remove ${l.model}`} onClick={() => keep({ ...kept, lines: lines.filter((_, at) => at !== i) })}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+          <span className="org-field__hint">What is short of the level you keep. Where each is for, and prices, can be added to a line once this is saved.</span>
+        </fieldset>
+      )}
       <label className="org-field">
         <span className="org-field__label">Supplier</span>
         <select className="org-input" value={draft.supplier} onChange={(e) => set('supplier', e.target.value)} disabled={suppliers === null}>

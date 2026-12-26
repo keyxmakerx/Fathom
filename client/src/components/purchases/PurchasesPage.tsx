@@ -17,10 +17,10 @@ import type { Chip } from './model';
 import { OnePurchase } from './OnePurchase';
 import type { PlaceWays } from './PlaceItems';
 import { redact, refusalWords, Words } from './problems';
-import { PurchaseEditor } from './PurchaseEditor';
+import { orderDraft, PurchaseEditor } from './PurchaseEditor';
 import { PurchaseList } from './PurchaseList';
 import { ReceivePage } from './ReceivePage';
-import { purchaseOpened, purchaseToOpen } from './placeRequest';
+import { orderStarted, orderToStart, purchaseOpened, purchaseToOpen } from './placeRequest';
 import './purchases.css';
 
 export interface PurchasesPageProps {
@@ -39,12 +39,20 @@ function viewFromLink(): View | null {
 }
 
 export function PurchasesPage({ organisation, memory, ways }: PurchasesPageProps) {
-  // A purchase asked for from a design's page comes before where this tab was left.
+  // A purchase or an order asked for from a design's page comes before where this tab was left.
   const [view, setView] = useState<View>(() => {
+    const order = orderToStart(organisation);
+    if (order !== null) {
+      memory.drafts.set('new', orderDraft(order.lines));
+      return { kind: 'new' };
+    }
     const asked = purchaseToOpen();
     return asked !== null ? { kind: 'one', id: asked } : (viewFromLink() ?? memory.view);
   });
-  useEffect(() => purchaseOpened(), []);
+  useEffect(() => {
+    purchaseOpened();
+    orderStarted();
+  }, []);
   const [list, setList] = useState<List | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [steward, setSteward] = useState(false);

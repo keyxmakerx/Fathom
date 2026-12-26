@@ -24,10 +24,11 @@ import { canStewardFor } from '../home/capabilities';
 import { FoldersPanel, type FoldersPanelProps, type Loadable } from './FoldersPanel';
 import { InviteForm, LinkCard } from './InvitePanel';
 import { BrowsersPage } from './BrowsersPage';
-import { accessWords, dateTimeLabel, soleStewardAt } from './model';
+import { accessWords, dateTimeLabel, soleStewardAt, wholeSteward } from './model';
 import { setTypeItYourself } from '../../api/organisations';
 import { setTermixFetch, setTermixOff } from '../../api/termix';
 import { PeopleList, PersonPage } from './PeoplePanel';
+import { PersonPurchases } from '../purchases/PersonPurchases';
 import { WaitingPanel } from './WaitingPanel';
 import { PasswordsPage } from '../vault/Screens';
 import { initialPageLink, showPageLink } from '../home/pageLink';
@@ -83,6 +84,8 @@ export interface OrganisationTabProps {
   /** Someone a Steward named to connect AI apps, who is not an admin here: the tab is AI
    * alone (ADR-0072). */
   aiOnly?: boolean;
+  /** Opens "Who can see purchases" (ADR-0111), from a person's page. */
+  onOpenPurchaseAccess?: () => void;
 }
 
 
@@ -110,7 +113,7 @@ export function planFolders(scopes: readonly Scope[]): { id: string; label: stri
   return scopes.map((s) => ({ id: s.scopeId, label: label(s) }));
 }
 
-export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm, onSetPlace, estate, aiOnly = false }: OrganisationTabProps) {
+export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm, onSetPlace, estate, aiOnly = false, onOpenPurchaseAccess }: OrganisationTabProps) {
   const org = organisation.organisationId;
   const [page, setPage] = useState<Page>(() => ({ kind: aiOnly ? 'ai' : opensOnFirmware() ? 'firmware' : 'people' }));
   const [people, setPeople] = useState<Loadable<People>>({ status: 'loading' });
@@ -419,6 +422,18 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
           notice={notice}
           onBack={() => go({ kind: 'people' })}
           onOpenWaiting={() => go({ kind: 'waiting' })}
+          purchases={
+            person.state === 'active' && organisationSteward ? (
+              <PersonPurchases
+                key={person.account}
+                organisation={org}
+                account={person.account}
+                name={person.name}
+                steward={wholeSteward(person, Date.now() / 1000)}
+                onOpenAccess={onOpenPurchaseAccess}
+              />
+            ) : undefined
+          }
           throughTeams={person.state === 'active' ? <ThroughTeams organisation={org} account={person.account} scopes={scopes.status === 'ready' ? scopes.value : []} /> : undefined}
           browsers={
             person.state === 'active' && organisationSteward && !person.you ? (

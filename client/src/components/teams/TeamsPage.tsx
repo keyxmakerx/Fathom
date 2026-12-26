@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { describeError } from '../../api/invitations';
+import { fetchGrants, uncoveredMembers, type Grant } from '../../api/purchaseGrants';
 import type { Scope } from '../../api/scopes';
 import {
   defineRole,
@@ -125,6 +126,8 @@ export interface TeamsViewProps {
   grantable: readonly Scope[];
   open: string | null;
   history: HistoryLine[] | null;
+  /** The purchase grants, which only a Steward of the whole organisation is answered. */
+  grants?: readonly Grant[];
   busy: boolean;
   error: string | null;
   notice: string | null;
@@ -286,7 +289,8 @@ function NewTeam({ busy, onMake }: { busy: boolean; onMake: (name: string, slug:
   );
 }
 
-function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, onOpen, onAct, onRename, notes }: TeamsViewProps & { team: Team; notes: ReactNode }) {
+function TeamPage({ team, teams, me, where, scopes, grantable, history, grants = [], busy, onOpen, onAct, onRename, notes }: TeamsViewProps & { team: Team; notes: ReactNode }) {
+  const notInPurchases = uncoveredMembers(grants, team.id);
   const steward = where === 'steward' && teams.steward;
   const as: ActChoice['as'] = teams.steward ? 'steward' : 'lead';
   const mayStaff = team.mayStaff;
@@ -337,6 +341,7 @@ function TeamPage({ team, teams, me, where, scopes, grantable, history, busy, on
                     </span>
                   ))}
               </div>
+              {notInPurchases.has(s.account) && <div className="org-sub">Has the team’s folders, not Purchases through this team.</div>}
             </div>
             <div className="org-row__actions">
               {mayTouch(s.account) && (
@@ -821,6 +826,7 @@ export function TeamsPage({ organisation, where, scopes, grantable = [] }: { org
   const [teams, setTeams] = useState<Load>({ status: 'loading' });
   const [open, setOpen] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryLine[] | null>(null);
+  const [grants, setGrants] = useState<Grant[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -846,6 +852,20 @@ export function TeamsPage({ organisation, where, scopes, grantable = [] }: { org
     },
     [organisation],
   );
+
+  // Read again whenever the teams are, so someone just added is shown as not covered.
+  const whole = teams.status === 'ready' && teams.value.steward;
+  useEffect(() => {
+    if (!whole || open === null) return;
+    let cancelled = false;
+    fetchGrants(organisation).then(
+      (g) => !cancelled && setGrants(g),
+      () => !cancelled && setGrants([]),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [organisation, whole, open, teams]);
 
   async function run(work: () => Promise<void>, done: string) {
     setBusy(true);
@@ -881,6 +901,7 @@ export function TeamsPage({ organisation, where, scopes, grantable = [] }: { org
       grantable={grantable}
       open={open}
       history={history}
+      grants={grants}
       busy={busy}
       error={error}
       notice={notice}

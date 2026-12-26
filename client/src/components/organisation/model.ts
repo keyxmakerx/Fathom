@@ -269,6 +269,10 @@ export function expiryFromDays(days: number, nowUnix: number): number | null {
   return nowUnix + days * DAY_SECONDS;
 }
 
+/** A Steward of the whole organisation now. */
+export const wholeSteward = (person: Person, nowUnix: number): boolean =>
+  person.access.some((a) => a.capability === 'steward' && a.scopeId === null && a.effectiveFromUnix <= nowUnix && (a.expiresAtUnix === null || a.expiresAtUnix > nowUnix));
+
 /** Whether a Steward appointment at `scopeId` (null: the whole organisation) would be the
  * sole-steward path: the server's test (`grants::steward_count`) as far as this list shows it.
  * Like the server it counts a Steward grant at that place or the whole organisation that has

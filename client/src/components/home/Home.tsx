@@ -822,6 +822,10 @@ export function Home({
         {(shownTab === 'organisation' || shownTab === 'ai') && selectedOrganisation && (
           <OrganisationTab
             organisation={selectedOrganisation}
+            onOpenPurchaseAccess={() => {
+              purchasesFor(selectedOrganisation.organisationId).view = { kind: 'access' };
+              selectTab('purchases');
+            }}
             aiOnly={!organisationAdmin}
             scopes={scopes}
             onCreateScope={openScopeForm}

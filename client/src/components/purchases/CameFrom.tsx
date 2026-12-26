@@ -15,11 +15,18 @@ export interface PurchaseAccess {
   /** The signed-in person's levels, asked once and only when something needs them. */
   levels(): Promise<Level[] | null>;
   onOpenPurchase?: (purchase: string) => void;
+  /** A new purchase on Home for these models, not saved until the person saves it. */
+  onStartOrder?: (lines: { model: string; quantity: number }[]) => void;
 }
 
 export const CameFromContext = createContext<PurchaseAccess | null>(null);
 
-export function useCameFromAccess(organisationId: string, designId: string, onOpenPurchase?: (purchase: string) => void): PurchaseAccess {
+export function useCameFromAccess(
+  organisationId: string,
+  designId: string,
+  onOpenPurchase?: (purchase: string) => void,
+  onStartOrder?: PurchaseAccess['onStartOrder'],
+): PurchaseAccess {
   const levels = useMemo(() => {
     let held: Promise<Level[] | null> | null = null;
     return () => {
@@ -30,7 +37,7 @@ export function useCameFromAccess(organisationId: string, designId: string, onOp
       return held;
     };
   }, [organisationId]);
-  return useMemo(() => ({ organisationId, designId, levels, onOpenPurchase }), [organisationId, designId, levels, onOpenPurchase]);
+  return useMemo(() => ({ organisationId, designId, levels, onOpenPurchase, onStartOrder }), [organisationId, designId, levels, onOpenPurchase, onStartOrder]);
 }
 
 /** `node`: a stock item, or a device's chassis. */

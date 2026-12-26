@@ -131,6 +131,8 @@ export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | '
   onOpenScan?: (target: ScanTarget) => void;
   /** Open a purchase on Home (ADR-0111): from "Came from", and after putting units in. */
   onOpenPurchase?: (purchase: string) => void;
+  /** Start a purchase on Home for models short of the level kept (ADR-0111). */
+  onStartOrder?: (lines: { model: string; quantity: number }[]) => void;
 }
 
 /**
@@ -173,7 +175,7 @@ function failureSaid(doc: Document, error: unknown, press: 'undo' | 'redo', more
 }
 
 export function DesignPlace(props: DesignPlaceProps) {
-  const { organisationId, organisationName = '', designId, capability, scopeId, onZoomChange, onPlaceChange, openDevice, scanRequest, onOpenScan, onOpenPurchase, ...shellProps } = props;
+  const { organisationId, organisationName = '', designId, capability, scopeId, onZoomChange, onPlaceChange, openDevice, scanRequest, onOpenScan, onOpenPurchase, onStartOrder, ...shellProps } = props;
   const session = useDesignSession(organisationId, designId, capability);
   // ADR-0091 as built: one checks engine for the design, shared by the Canvas and Inventory places so every view has Checks.
   const designEngine = useDesignEngine({ organisationId, designId });
@@ -192,7 +194,7 @@ export function DesignPlace(props: DesignPlaceProps) {
   const accountAddress = getSession()?.address ?? null;
 
   // Purchases, as this design's pages need it (ADR-0111): "Came from", and putting units back.
-  const purchaseAccess = useCameFromAccess(organisationId, designId, onOpenPurchase);
+  const purchaseAccess = useCameFromAccess(organisationId, designId, onOpenPurchase, onStartOrder);
   const putBackOffer = usePutBackOffer(purchaseAccess);
   // Units chosen on a slip, held until the sort panel showing them closes. Leaving the design drops them.
   const [placeRequest, setPlaceRequest] = useState(() => placeRequestFor(designId));

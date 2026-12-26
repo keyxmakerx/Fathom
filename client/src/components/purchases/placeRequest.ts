@@ -36,3 +36,22 @@ export const purchaseToOpen = (): string | null => opening;
 export function purchaseOpened(): void {
   opening = null;
 }
+
+/** A new purchase to start when Home's Purchases tab next opens, from a design's stock: models and how
+ * many, and nothing that names the design (ADR-0111 decision 7.6). */
+export interface OrderRequest {
+  organisation: string;
+  lines: readonly { model: string; quantity: number }[];
+}
+
+let starting: OrderRequest | null = null;
+
+export function askToStartOrder(request: OrderRequest): void {
+  starting = request;
+}
+
+export const orderToStart = (organisation: string): OrderRequest | null => (starting?.organisation === organisation ? starting : null);
+
+export function orderStarted(): void {
+  starting = null;
+}

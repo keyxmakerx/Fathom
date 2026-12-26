@@ -36,6 +36,14 @@
   font-size: var(--t-small);
 }
 
+.stock__short {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
 .stock__notice {
   border-left-color: var(--ink);
 }
