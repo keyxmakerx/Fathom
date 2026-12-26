@@ -15,29 +15,40 @@
 //!   create takes `{"name"}`.
 //! - `POST /organisations/{o}/purchase-suppliers/{supplier}/rename`: `{"name", "ifVersion"}`.
 //! - `GET|POST /organisations/{o}/purchases`: the list; create takes `{"supplier",
-//!   "poNumber"?, "deliverTo"?, "contact"?}`.
+//!   "poNumber"?, "deliverTo"?, "contact"?, "orderedOn"?, "dueOn"?, "supplierOrder"?,
+//!   "reference"?}`. The list is `{"purchases": [{id, version, state, supplier, typedSupplier,
+//!   poNumber, dueOn, lines, useAt: [..], owed, lastSlip: null | {at, receivedOn}, createdAt,
+//!   updatedAt}]}`; `"owed"` is null when no line has an ordered quantity. Read and Edit also
+//!   have `"total"`: null | {amount, currency}, the ordered quantities at their prices, null
+//!   when an ordered line has no price or two currencies are mixed. A receiver has no such key.
 //! - `GET|POST .../purchases/{purchase}`: one; a change takes `{"ifVersion", "supplier",
-//!   "poNumber", "deliverTo", "contact"}`, all of them.
+//!   "poNumber", "deliverTo", "contact", "orderedOn", "dueOn", "supplierOrder",
+//!   "reference"}`, all of them. Dates are `YYYY-MM-DD` or empty.
 //! - `POST .../{purchase}/close`, `/reopen`, `/void`: `{"ifVersion"}`.
 //! - `POST .../{purchase}/lines`: `{"ifVersion", "quantity", "part"?, "model"?,
-//!   "description"?, "useAt"?, "note"?}`; `.../lines/{line}` takes the same, all of them.
+//!   "description"?, "useAt"?, "note"?, "number"?, "condition"?}`; `.../lines/{line}` takes the
+//!   same, all of them. `"number"` is the supplier's own line number; `"condition"` is empty,
+//!   `new`, `refurbished` or `used`.
 //! - `POST .../{purchase}/lines/{line}/price`: `{"ifPriceVersion", "amount", "currency"}`.
 //! - A clash answers 409 `{"clash": "po"|"supplier", "id"}`; a slip already recorded,
 //!   `{"clash": "slip", "recorded": {slip, purchase, supplier, number, units, by, byName,
 //!   at}}`; "Is it one of these?", `{"question": [those]}`, and nothing was saved. Send again
 //!   with `"shown"` naming their slip ids.
 //! - `POST /organisations/{o}/purchase-slips`, a purchase started from a slip:
-//!   `{"receiveId", "supplierName", "number", "lines": [{part, model, description, note,
-//!   backorder?}], "units": [{"line": place in "lines", "serial"?}], "shown"?, "reason"?}`.
-//! - `POST .../{purchase}/slips`: `{"receiveId", "ifVersion", "number", "units": [{"line": id,
-//!   "serial"?} | {"newLine": place in "newLines", "serial"?}], "newLines"?: [{part, model,
-//!   description, note, backorder?}], "backorders"?: [{line, count}], "shown"?, "reason"?}`.
+//!   `{"receiveId", "supplierName", "number", "shippedOn"?, "receivedOn"?, "carrier"?,
+//!   "lines": [{part, model, description, note, number, condition, backorder?}], "units":
+//!   [{"line": place in "lines", "serial"?}], "shown"?, "reason"?}`.
+//! - `POST .../{purchase}/slips`: `{"receiveId", "ifVersion", "number", "shippedOn"?,
+//!   "receivedOn"?, "carrier"?, "units": [{"line": id, "serial"?} | {"newLine": place in
+//!   "newLines", "serial"?}], "newLines"?: [{part, model, description, note, number, condition,
+//!   backorder?}], "backorders"?: [{line, count}], "shown"?, "reason"?}`.
 //!   Both answer `{"level", "received": {"purchase", "slip": id}}`.
 //! - `GET .../{purchase}/slips/{slip}`: the slip and its units. Each unit has `"state"`
 //!   (`waiting`, `unsorted`, `placed`, `gone`), `"design"`, `"node"`, `"entry"` (null to anyone
 //!   who cannot read that design), `"checked"` (whether the design was opened to see the node
 //!   is live), `"claimUntil"` and `"claimMine"`.
-//! - `POST .../slips/{slip}/number`: `{"ifVersion", "number", "reason"?}`; `/units`: `{"ifVersion",
+//! - `POST .../slips/{slip}/number`: `{"ifVersion", "number", "shippedOn", "receivedOn",
+//!   "carrier", "reason"?}`; `/units`: `{"ifVersion",
 //!   "units": [{"id"?, "line", "serial"?}], "backorders"?}`, the slip as it should be; `/void`:
 //!   `{"ifVersion"}`. `ifVersion` is the purchase's.
 //! - `POST .../{purchase}/files?kind=order|slip|slip_priced`: the body is
@@ -84,7 +95,7 @@ use crate::grants::Authority;
 use crate::purchase_files::{self, Kind, MAX_NAME_CHARS};
 use crate::purchase_grants::{self, GrantProposal, GrantRequest, GrantView, Level, Sort};
 use crate::purchase_slips::{
-    self, Backorder, NewUnit, Receive, Received, Start, StartLine, StartUnit, UnitEdit,
+    self, Backorder, Delivery, NewUnit, Receive, Received, Start, StartLine, StartUnit, UnitEdit,
 };
 use crate::purchase_units::{self, ClaimFrom, ClaimItem, NodeChoice};
 use crate::purchases::{
@@ -387,9 +398,7 @@ async fn list_handler(
     let out = in_org!(state, signed, organisation, |tx, auth| {
         purchases::list(&tx, &auth).await?
     });
-    Ok(answered("purchases", out, |all| {
-        Json::Arr(all.iter().map(|p| p.to_json()).collect())
-    }))
+    Ok(answered("purchases", out, |all| all.to_json()))
 }
 
 async fn read_handler(
@@ -411,13 +420,26 @@ async fn create_handler(
 ) -> Result<Response, RouteError> {
     let mut m = object_body(
         &signed.body,
-        &["supplier", "poNumber", "deliverTo", "contact"],
+        &[
+            "supplier",
+            "poNumber",
+            "deliverTo",
+            "contact",
+            "orderedOn",
+            "dueOn",
+            "supplierOrder",
+            "reference",
+        ],
     )?;
     let supplier = need_str(&mut m, "supplier")?;
     let header = Header {
         po_number: words(&mut m, "poNumber")?,
         deliver_to: words(&mut m, "deliverTo")?,
         contact: words(&mut m, "contact")?,
+        ordered_on: words(&mut m, "orderedOn")?,
+        due_on: words(&mut m, "dueOn")?,
+        supplier_order: words(&mut m, "supplierOrder")?,
+        reference: words(&mut m, "reference")?,
     };
     let out = in_org!(state, signed, organisation, |tx, auth| {
         purchases::create(&tx, &auth, &supplier, &header).await?
@@ -439,6 +461,10 @@ async fn change_handler(
             "poNumber",
             "deliverTo",
             "contact",
+            "orderedOn",
+            "dueOn",
+            "supplierOrder",
+            "reference",
             "reason",
         ],
     )?;
@@ -448,6 +474,10 @@ async fn change_handler(
         po_number: need_str(&mut m, "poNumber")?,
         deliver_to: need_str(&mut m, "deliverTo")?,
         contact: need_str(&mut m, "contact")?,
+        ordered_on: need_str(&mut m, "orderedOn")?,
+        due_on: need_str(&mut m, "dueOn")?,
+        supplier_order: need_str(&mut m, "supplierOrder")?,
+        reference: need_str(&mut m, "reference")?,
     };
     let reason = words(&mut m, "reason")?;
     let out = in_org!(state, signed, organisation, |tx, auth| {
@@ -506,6 +536,8 @@ const LINE_FIELDS: &[&str] = &[
     "quantity",
     "useAt",
     "note",
+    "number",
+    "condition",
 ];
 
 async fn add_line_handler(
@@ -523,6 +555,8 @@ async fn add_line_handler(
         quantity: need_int(&mut m, "quantity")?,
         use_at: words(&mut m, "useAt")?,
         note: words(&mut m, "note")?,
+        number: words(&mut m, "number")?,
+        condition: words(&mut m, "condition")?,
     };
     let out = in_org!(state, signed, organisation, |tx, auth| {
         purchases::add_line(&tx, &auth, &which, version, &line).await?
@@ -545,6 +579,8 @@ async fn change_line_handler(
         quantity: need_int(&mut m, "quantity")?,
         use_at: need_str(&mut m, "useAt")?,
         note: need_str(&mut m, "note")?,
+        number: need_str(&mut m, "number")?,
+        condition: need_str(&mut m, "condition")?,
     };
     let out = in_org!(state, signed, organisation, |tx, auth| {
         purchases::change_line(&tx, &auth, &which, &line_id, version, &line).await?
@@ -616,7 +652,15 @@ fn slip_line_list(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Vec<Start
     objects(
         m,
         key,
-        &["part", "model", "description", "note", "backorder"],
+        &[
+            "part",
+            "model",
+            "description",
+            "note",
+            "number",
+            "condition",
+            "backorder",
+        ],
     )?
     .into_iter()
     .map(|mut l| {
@@ -630,6 +674,8 @@ fn slip_line_list(m: &mut BTreeMap<String, Json>, key: &str) -> Result<Vec<Start
             model: words(&mut l, "model")?,
             description: words(&mut l, "description")?,
             note: words(&mut l, "note")?,
+            number: words(&mut l, "number")?,
+            condition: words(&mut l, "condition")?,
             backorder,
         })
     })
@@ -657,6 +703,9 @@ async fn record_slip_handler(
             "receiveId",
             "ifVersion",
             "number",
+            "shippedOn",
+            "receivedOn",
+            "carrier",
             "units",
             "newLines",
             "backorders",
@@ -668,6 +717,11 @@ async fn record_slip_handler(
         receive_id: need_str(&mut m, "receiveId")?,
         if_version: need_int(&mut m, "ifVersion")?,
         number: words(&mut m, "number")?,
+        delivery: Delivery {
+            shipped_on: words(&mut m, "shippedOn")?,
+            received_on: words(&mut m, "receivedOn")?,
+            carrier: words(&mut m, "carrier")?,
+        },
         units: objects(&mut m, "units", &["line", "newLine", "serial"])?
             .into_iter()
             .map(|mut u| {
@@ -712,6 +766,9 @@ async fn start_slip_handler(
             "receiveId",
             "supplierName",
             "number",
+            "shippedOn",
+            "receivedOn",
+            "carrier",
             "lines",
             "units",
             "shown",
@@ -733,6 +790,11 @@ async fn start_slip_handler(
         receive_id: need_str(&mut m, "receiveId")?,
         supplier_name: need_str(&mut m, "supplierName")?,
         number: words(&mut m, "number")?,
+        delivery: Delivery {
+            shipped_on: words(&mut m, "shippedOn")?,
+            received_on: words(&mut m, "receivedOn")?,
+            carrier: words(&mut m, "carrier")?,
+        },
         lines,
         units,
         shown: optional_strings(&mut m, "shown")?,
@@ -762,12 +824,31 @@ async fn slip_number_handler(
     signed: Signed,
 ) -> Result<Response, RouteError> {
     let (which, slip) = (id(&which)?, id(&slip)?);
-    let mut m = object_body(&signed.body, &["ifVersion", "number", "reason"])?;
+    let mut m = object_body(
+        &signed.body,
+        &[
+            "ifVersion",
+            "number",
+            "shippedOn",
+            "receivedOn",
+            "carrier",
+            "reason",
+        ],
+    )?;
     let version = need_int(&mut m, "ifVersion")?;
     let number = need_str(&mut m, "number")?;
+    // All of them: one left out is not one emptied.
+    let delivery = Delivery {
+        shipped_on: need_str(&mut m, "shippedOn")?,
+        received_on: need_str(&mut m, "receivedOn")?,
+        carrier: need_str(&mut m, "carrier")?,
+    };
     let reason = words(&mut m, "reason")?;
     let out = in_org!(state, signed, organisation, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &which, &slip, version, &number, &reason).await?
+        purchase_slips::correct_number(
+            &tx, &auth, &which, &slip, version, &number, &delivery, &reason,
+        )
+        .await?
     });
     Ok(purchase(out))
 }

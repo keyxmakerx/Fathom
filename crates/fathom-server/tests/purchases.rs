@@ -51,6 +51,8 @@ fn write_routes(f: &Seeded) -> Vec<(String, Json)> {
         ("quantity", n(1)),
         ("useAt", s("")),
         ("note", s("")),
+        ("number", s("")),
+        ("condition", s("")),
     ]);
     vec![
         (
@@ -73,6 +75,10 @@ fn write_routes(f: &Seeded) -> Vec<(String, Json)> {
                 ("poNumber", s("PS-105")),
                 ("deliverTo", s("")),
                 ("contact", s("")),
+                ("orderedOn", s("")),
+                ("dueOn", s("")),
+                ("supplierOrder", s("")),
+                ("reference", s("")),
             ]),
         ),
         (format!("{purchase}/lines"), line.clone()),
@@ -1077,6 +1083,10 @@ async fn a_voided_purchase_takes_no_change_but_emptying_its_contact_line() {
         po_number: "PS-104".to_string(),
         deliver_to: "Made Up Depot".to_string(),
         contact: "Ask at the desk".to_string(),
+        ordered_on: "2026-03-02".to_string(),
+        due_on: "2026-03-20".to_string(),
+        supplier_order: "SO-70001".to_string(),
+        reference: "Made up job 7".to_string(),
     };
     let made = run!(&pool, &ring, org.id, steward, |tx, auth| {
         purchases::create(&tx, &auth, &supplier, &header)
@@ -1140,12 +1150,20 @@ async fn a_voided_purchase_takes_no_change_but_emptying_its_contact_line() {
     assert!(matches!(refused, Err(PurchaseError::State(_))));
     let mut emptied = header.clone();
     emptied.contact.clear();
-    let mut more = emptied.clone();
-    more.deliver_to.clear();
-    let refused = run!(&pool, &ring, org.id, steward, |tx, auth| {
-        purchases::change(&tx, &auth, &id, 5, &supplier, &more, "")
-    });
-    assert!(matches!(refused, Err(PurchaseError::State(_))));
+    for emptying in [
+        |h: &mut Header| h.deliver_to.clear(),
+        |h: &mut Header| h.ordered_on.clear(),
+        |h: &mut Header| h.due_on.clear(),
+        |h: &mut Header| h.supplier_order.clear(),
+        |h: &mut Header| h.reference.clear(),
+    ] {
+        let mut more = emptied.clone();
+        emptying(&mut more);
+        let refused = run!(&pool, &ring, org.id, steward, |tx, auth| {
+            purchases::change(&tx, &auth, &id, 5, &supplier, &more, "")
+        });
+        assert!(matches!(refused, Err(PurchaseError::State(_))), "{more:?}");
+    }
     let after = run!(&pool, &ring, org.id, steward, |tx, auth| {
         purchases::change(&tx, &auth, &id, 5, &supplier, &emptied, "")
     })
@@ -1233,13 +1251,9 @@ async fn a_password_in_any_typed_field_is_refused_and_not_echoed() {
     let f = seed(&editor, &org).await;
     let secret = "password Harbour-Winter-2026!";
 
-    let purchase = |field: &str| {
+    let purchase = |field: &'static str| {
         let mut body = vec![("supplier", s(&f.supplier))];
-        body.push(match field {
-            "poNumber" => ("poNumber", s(secret)),
-            "deliverTo" => ("deliverTo", s(secret)),
-            _ => ("contact", s(secret)),
-        });
+        body.push((field, s(secret)));
         obj(&body)
     };
     let line = |field: &str| {
@@ -1261,10 +1275,26 @@ async fn a_password_in_any_typed_field_is_refused_and_not_echoed() {
             obj(&[("name", s(secret)), ("ifVersion", n(1))]),
         ),
     ];
-    for field in ["poNumber", "deliverTo", "contact"] {
+    for field in [
+        "poNumber",
+        "deliverTo",
+        "contact",
+        "orderedOn",
+        "dueOn",
+        "supplierOrder",
+        "reference",
+    ] {
         tries.push((format!("{}/purchases", f.base), purchase(field)));
     }
-    for field in ["part", "model", "description", "useAt", "note"] {
+    for field in [
+        "part",
+        "model",
+        "description",
+        "useAt",
+        "note",
+        "number",
+        "condition",
+    ] {
         tries.push((format!("{}/lines", f.purchase_path()), line(field)));
     }
     for (path, body) in tries {
@@ -1300,6 +1330,10 @@ async fn what_a_person_typed_is_stored_sealed_and_the_chain_records_ids_only() {
                 ("poNumber", s("Zqv-Seeded-PO")),
                 ("deliverTo", s("Zqv-Seeded depot")),
                 ("contact", s("Zqv-Seeded desk")),
+                ("orderedOn", s("2031-07-19")),
+                ("dueOn", s("2031-07-23")),
+                ("supplierOrder", s("Zqv-Seeded-SO")),
+                ("reference", s("Zqv-Seeded job")),
             ]),
         )
         .await;
@@ -1314,6 +1348,7 @@ async fn what_a_person_typed_is_stored_sealed_and_the_chain_records_ids_only() {
                 ("description", s("Zqv-Seeded description")),
                 ("useAt", s("Zqv-Seeded room")),
                 ("note", s("Zqv-Seeded note")),
+                ("number", s("Zqv-Seeded-ln")),
                 ("quantity", n(2)),
             ]),
         )
@@ -1341,7 +1376,13 @@ async fn what_a_person_typed_is_stored_sealed_and_the_chain_records_ids_only() {
         .unwrap();
     for table in &tables {
         let table: String = table.get(0);
-        for seeded in ["Zqv-Seeded", "zqvseeded", "918273645"] {
+        for seeded in [
+            "Zqv-Seeded",
+            "zqvseeded",
+            "918273645",
+            "2031-07-19",
+            "2031-07-23",
+        ] {
             let found: i64 = su
                 .query_one(
                     &format!(

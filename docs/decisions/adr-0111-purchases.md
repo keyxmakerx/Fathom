@@ -22,7 +22,10 @@ Nothing here is built. It becomes accepted when its security review is closed (t
 1. A purchase belongs to the organisation, not to a design, and is a server record, not a graph node.
    `schema/` does not change.
 2. Records: **supplier**, **purchase**, **line**, **slip**, **received unit**, **file**. A PO number is
-   optional. **A purchase can start from a slip**, and a receiver may start one that way: the slip's own
+   optional. A purchase also has an order date, a due date, the supplier's order number and a reference;
+   a line, the supplier's own line number and a condition (new, refurbished or used); a slip, when it was
+   shipped and received, and the carrier. Each may be empty, and a receiver sees them all.
+   **A purchase can start from a slip**, and a receiver may start one that way: the slip's own
    lines and the supplier's name as typed, with no PO number or price. Someone with Edit joins it to a
    supplier and a PO later. At most 200 of these may wait at once, and 20
    from one person. One that is voided, or whose slips are all voided, stops counting only 24 hours
@@ -39,7 +42,8 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    started a purchase, each phone's receive id and a keyed digest of what it sent, how many writes each
    purchases key has made, which keyed hashes are equal, and the whole grants table.
    A grant row's seal shows tampering; it hides nothing. Everything else is encrypted: names, numbers,
-   places, descriptions, ordered quantities, serials, prices, reasons, file names and file bytes.
+   places, descriptions, typed dates, conditions, carriers, ordered quantities, serials, prices, reasons,
+   file names and file bytes.
    An amount is padded to one length before it is sealed, so its length says nothing.
 5. Duplicates are found by keyed hashes of single facts: a supplier's name (on a supplier, or as typed on a
    slip-started purchase), a PO number and a slip number. Each is put in one form first: Unicode NFKC, one

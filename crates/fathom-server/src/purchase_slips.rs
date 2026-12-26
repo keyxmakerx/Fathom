@@ -36,8 +36,8 @@ use crate::purchase_access::{self, Access, Need};
 use crate::purchase_grants::Level;
 use crate::purchase_units::{self, Placement};
 use crate::purchases::{
-    self, actor, answer, corrupt, not_there, object, str_of, tenant, text, typed, Answer, LineText,
-    Opener, PurchaseError, PurchaseView, State, MAX_LINES, MAX_QUANTITY, VOIDED,
+    self, actor, answer, corrupt, not_there, object, str_of, tenant, text, typed, Answer, LastSlip,
+    LineText, Opener, PurchaseError, PurchaseView, State, MAX_LINES, MAX_QUANTITY, VOIDED,
 };
 use crate::unsorted;
 
@@ -90,6 +90,34 @@ pub struct Backorder {
     pub count: i64,
 }
 
+/// What a slip says of the delivery, beside its number. All may be empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// `YYYY-MM-DD`.
+    pub shipped_on: String,
+    /// `YYYY-MM-DD`.
+    pub received_on: String,
+    pub carrier: String,
+}
+
+impl Delivery {
+    fn cleaned(&self) -> Result<Delivery, PurchaseError> {
+        Ok(Delivery {
+            shipped_on: purchases::iso_date(&self.shipped_on, "shipped date")?,
+            received_on: purchases::iso_date(&self.received_on, "received date")?,
+            carrier: typed(&self.carrier, 80, "carrier", false)?,
+        })
+    }
+
+    fn fields(&self) -> [(&'static str, Json); 3] {
+        [
+            ("carrier", text(&self.carrier)),
+            ("receivedOn", text(&self.received_on)),
+            ("shippedOn", text(&self.shipped_on)),
+        ]
+    }
+}
+
 /// One receive against a purchase that exists.
 #[derive(Clone, Debug, Default)]
 pub struct Receive {
@@ -97,6 +125,7 @@ pub struct Receive {
     pub receive_id: String,
     pub if_version: i64,
     pub number: String,
+    pub delivery: Delivery,
     pub units: Vec<NewUnit>,
     pub backorders: Vec<Backorder>,
     /// Items the order did not have: a line each, with no ordered quantity and no price, made
@@ -115,6 +144,10 @@ pub struct StartLine {
     pub model: String,
     pub description: String,
     pub note: String,
+    /// The supplier's own number for the line.
+    pub number: String,
+    /// Empty, `new`, `refurbished` or `used`.
+    pub condition: String,
     pub backorder: Option<i64>,
 }
 
@@ -131,6 +164,7 @@ pub struct Start {
     pub receive_id: String,
     pub supplier_name: String,
     pub number: String,
+    pub delivery: Delivery,
     pub lines: Vec<StartLine>,
     pub units: Vec<StartUnit>,
     pub shown: Vec<String>,
@@ -161,6 +195,7 @@ pub struct Received {
 pub struct SlipSummary {
     pub id: String,
     pub number: String,
+    pub delivery: Delivery,
     /// How many units are on it.
     pub units: i64,
     /// How many of them have a home, and how many are offered to Unsorted. From the units
@@ -205,6 +240,7 @@ impl SlipSummary {
             ("voidedBy", maybe(&self.voided_by)),
         ]
         .into_iter()
+        .chain(self.delivery.fields())
         .map(|(k, v)| (k.to_string(), v))
         .collect()
     }
@@ -456,17 +492,20 @@ fn unit_aad(
 
 struct SlipBody {
     number: String,
+    delivery: Delivery,
     reason: String,
     backorders: Vec<Backorder>,
 }
 
 impl SlipBody {
     fn json(&self) -> Json {
-        object(vec![
+        let mut fields = vec![
             ("backorders", backorders_json(&self.backorders)),
             ("number", text(&self.number)),
             ("reason", text(&self.reason)),
-        ])
+        ];
+        fields.extend(self.delivery.fields());
+        object(fields)
     }
 
     fn parse(mut m: BTreeMap<String, Json>) -> Result<SlipBody, PurchaseError> {
@@ -491,6 +530,11 @@ impl SlipBody {
             .collect::<Result<_, PurchaseError>>()?;
         Ok(SlipBody {
             number: str_of(&mut m, "number")?,
+            delivery: Delivery {
+                shipped_on: str_of(&mut m, "shippedOn")?,
+                received_on: str_of(&mut m, "receivedOn")?,
+                carrier: str_of(&mut m, "carrier")?,
+            },
             reason: str_of(&mut m, "reason")?,
             backorders,
         })
@@ -506,6 +550,8 @@ fn slip_lines(raw: &[StartLine]) -> Result<Vec<(LineText, Option<i64>)>, Purchas
                 model: l.model.clone(),
                 description: l.description.clone(),
                 note: l.note.clone(),
+                number: l.number.clone(),
+                condition: l.condition.clone(),
                 quantity: 0,
                 use_at: String::new(),
             };
@@ -607,6 +653,7 @@ impl SlipRow {
         SlipSummary {
             id: self.id.clone(),
             number: body.number,
+            delivery: body.delivery,
             units,
             placed,
             offered,
@@ -700,6 +747,58 @@ pub(crate) async fn summaries(
         let units = counts.get(&row.id).map_or(0, |lines| lines.values().sum());
         let (placed, offered) = held.get(&row.id).copied().unwrap_or_default();
         out.push(row.summary(body, units, placed, offered));
+    }
+    Ok(out)
+}
+
+/// By line id, over every purchase: the units on slips that are not voided.
+pub(crate) async fn received_by_line(
+    tx: &Transaction<'_>,
+    tenant: &str,
+) -> Result<BTreeMap<String, i64>, PurchaseError> {
+    Ok(tx
+        .query(
+            "SELECT u.line_id, count(*) FROM purchase_units u \
+               JOIN purchase_slips s \
+                 ON s.organisation_id = u.organisation_id AND s.id = u.slip_id \
+              WHERE u.organisation_id = $1 AND u.removed_at IS NULL AND s.voided_at IS NULL \
+              GROUP BY u.line_id",
+            &[&tenant],
+        )
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
+
+/// By purchase: its newest slip that is not voided.
+pub(crate) async fn last_slips(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+) -> Result<BTreeMap<String, LastSlip>, PurchaseError> {
+    let tenant = tenant(auth);
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT DISTINCT ON (purchase_id) {SLIP_COLUMNS} FROM purchase_slips \
+                  WHERE organisation_id = $1 AND voided_at IS NULL \
+                  ORDER BY purchase_id, created_at DESC, id DESC"
+            ),
+            &[&tenant],
+        )
+        .await?;
+    let mut opener = Opener::new(auth);
+    let mut out = BTreeMap::new();
+    for r in &rows {
+        let row = SlipRow::read(r);
+        let body = row.body(tx, &tenant, &mut opener).await?;
+        out.insert(
+            row.purchase.clone(),
+            LastSlip {
+                at: row.created_at,
+                received_on: body.delivery.received_on,
+            },
+        );
     }
     Ok(out)
 }
@@ -1269,6 +1368,7 @@ pub async fn record(
     let tenant = tenant(auth);
     let receive = receive_id(&r.receive_id)?;
     let number = slip_number(&r.number)?;
+    let delivery = r.delivery.cleaned()?;
     let reason = reason_text(&r.reason)?;
     may_give(&access, &reason)?;
     let shown = shown_ids(&r.shown)?;
@@ -1330,6 +1430,7 @@ pub async fn record(
     if !new_lines.is_empty() {
         sent.push(("newLines", slip_lines_json(&new_lines)));
     }
+    sent.extend(delivery.fields());
     let digest = receive_digest(auth, sent);
 
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
@@ -1410,6 +1511,7 @@ pub async fn record(
     let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     let body = SlipBody {
         number,
+        delivery,
         reason: if overridden { reason } else { String::new() },
         backorders,
     };
@@ -1489,6 +1591,7 @@ pub async fn start_from_slip(
     let receive = receive_id(&s.receive_id)?;
     let supplier = purchases::supplier_name(&s.supplier_name)?;
     let number = slip_number(&s.number)?;
+    let delivery = s.delivery.cleaned()?;
     let reason = reason_text(&s.reason)?;
     may_give(&access, &reason)?;
     let shown = shown_ids(&s.shown)?;
@@ -1512,29 +1615,28 @@ pub async fn start_from_slip(
             Ok((u.line, serial(&u.serial)?))
         })
         .collect::<Result<Vec<_>, PurchaseError>>()?;
-    let digest = receive_digest(
-        auth,
-        vec![
-            ("supplier", text(&supplier)),
-            ("number", text(&number)),
-            ("reason", text(&reason)),
-            ("lines", slip_lines_json(&lines)),
-            (
-                "units",
-                Json::Arr(
-                    units
-                        .iter()
-                        .map(|(line, serial)| {
-                            object(vec![
-                                ("line", Json::Int(*line as i64)),
-                                ("serial", text(serial)),
-                            ])
-                        })
-                        .collect(),
-                ),
+    let mut sent = vec![
+        ("supplier", text(&supplier)),
+        ("number", text(&number)),
+        ("reason", text(&reason)),
+        ("lines", slip_lines_json(&lines)),
+        (
+            "units",
+            Json::Arr(
+                units
+                    .iter()
+                    .map(|(line, serial)| {
+                        object(vec![
+                            ("line", Json::Int(*line as i64)),
+                            ("serial", text(serial)),
+                        ])
+                    })
+                    .collect(),
             ),
-        ],
-    );
+        ),
+    ];
+    sent.extend(delivery.fields());
+    let digest = receive_digest(auth, sent);
 
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
     if let Some((on, slip)) = retried(tx, &tenant, &receive, &digest).await? {
@@ -1567,6 +1669,7 @@ pub async fn start_from_slip(
     let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     let body = SlipBody {
         number,
+        delivery,
         reason: if overridden { reason } else { String::new() },
         backorders: lines
             .iter()
@@ -1677,8 +1780,10 @@ fn at_version(on: &purchases::Row, if_version: i64) -> Result<(), PurchaseError>
     }
 }
 
-/// Correct a slip's number: their own with Receive, any with Edit; at any time. `reason`, Edit
-/// only, keeps a number that is already there (decisions 8.2 and 8.4).
+/// Correct a slip's number and what it says of the delivery: their own with Receive, any with
+/// Edit; at any time. `reason`, Edit only, keeps a number that is already there (decisions 8.2
+/// and 8.4).
+#[allow(clippy::too_many_arguments)]
 pub async fn correct_number(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1686,11 +1791,13 @@ pub async fn correct_number(
     slip: &str,
     if_version: i64,
     number: &str,
+    delivery: &Delivery,
     reason: &str,
 ) -> Result<Answer<PurchaseView>, PurchaseError> {
     let access = purchase_access::require(tx, auth, Need::Receive).await?;
     let tenant = tenant(auth);
     let number = slip_number(number)?;
+    let delivery = delivery.cleaned()?;
     let reason = reason_text(reason)?;
     may_give(&access, &reason)?;
     org_sealed::lock_list(tx, purchases::LIST, &tenant).await?;
@@ -1709,6 +1816,7 @@ pub async fn correct_number(
     at_version(&on, if_version)?;
     let mut body = row.body(tx, &tenant, &mut Opener::new(auth)).await?;
     body.number = number;
+    body.delivery = delivery;
     let anyway = overridden.then(|| purchases::anyway_digest(auth, &reason));
     // The reason belongs to the number it kept.
     if changed {

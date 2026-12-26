@@ -3692,6 +3692,10 @@ async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
                 ("poNumber", s("PO-WIRE-7731")),
                 ("deliverTo", s("Made Up Depot")),
                 ("contact", s("")),
+                ("orderedOn", s("2031-07-19")),
+                ("dueOn", s("2031-07-23")),
+                ("supplierOrder", s("SO-WIRE-7732")),
+                ("reference", s("REF-WIRE-7733")),
             ]),
         )
         .await;
@@ -3708,7 +3712,13 @@ async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
     editor
         .made(
             &format!("{purchase}/slips/{}/number", stock.slip),
-            obj(&[("ifVersion", n(version)), ("number", s(number))]),
+            obj(&[
+                ("ifVersion", n(version)),
+                ("number", s(number)),
+                ("shippedOn", s("2031-07-20")),
+                ("receivedOn", s("2031-07-21")),
+                ("carrier", s("Wire Freight")),
+            ]),
         )
         .await;
     editor
@@ -3824,6 +3834,10 @@ async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
         for sign in [
             "Drawer Supplies",
             "PO-WIRE",
+            "SO-WIRE",
+            "REF-WIRE",
+            "Wire Freight",
+            "2031-07",
             number,
             "\"7531",
             "\"XTS",

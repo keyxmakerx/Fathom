@@ -20,7 +20,7 @@ use fathom_server::keys::KeyRing;
 use fathom_server::purchase_files::{self, Kind};
 use fathom_server::purchase_grants::Level;
 use fathom_server::purchase_slips::{
-    self, Backorder, NewUnit, Receive, Start, StartLine, StartUnit, UnitEdit,
+    self, Backorder, Delivery, NewUnit, Receive, Start, StartLine, StartUnit, UnitEdit,
 };
 use fathom_server::purchases::{self, Header, LineText, PurchaseError, Turn};
 use fathom_server::repo::{self, ScopeKind};
@@ -199,6 +199,17 @@ fn start_body(supplier: &str, number: &str) -> Json {
             "units",
             Json::Arr(vec![obj(&[("line", n(0)), ("serial", s("FNX26320G7Q2"))])]),
         ),
+    ])
+}
+
+/// A correction of a slip's number, with nothing said of the delivery.
+fn number_body(if_version: i64, number: &str) -> Json {
+    obj(&[
+        ("ifVersion", n(if_version)),
+        ("number", s(number)),
+        ("shippedOn", s("")),
+        ("receivedOn", s("")),
+        ("carrier", s("")),
     ])
 }
 
@@ -509,7 +520,7 @@ async fn try_every_route(
         let (status, _) = who
             .post(
                 &format!("{route}/number"),
-                obj(&[("ifVersion", n(now().await)), ("number", s(&unique("SC")))]),
+                number_body(now().await, &unique("SC")),
             )
             .await;
         assert_eq!(status, expected, "{label} correct number of {slip}");
@@ -833,7 +844,7 @@ async fn a_receivers_day(side: &mut Side) {
     let made = side
         .post(
             &format!("{path}/slips/{slip}/number"),
-            obj(&[("ifVersion", n(version(&now))), ("number", s("RS-2"))]),
+            number_body(version(&now), "RS-2"),
         )
         .await
         .unwrap();
@@ -1291,17 +1302,44 @@ async fn a_rename_a_join_and_a_corrected_number_each_find_a_clash() {
         receive(&f.line, "PS-200", 3)
     );
     let corrected = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps 104", "")
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &next,
+            4,
+            "ps 104",
+            &Delivery::default(),
+            "",
+        )
     });
     assert_eq!(already(corrected), known);
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &next, 4, "ps-200", "")
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &next,
+            4,
+            "ps-200",
+            &Delivery::default(),
+            "",
+        )
     })
     .expect("the same number written another way");
 
     // A join that clashes with nothing is taken, and the typed name goes.
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &unjoined, &slip, 1, "PS-300", "")
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &unjoined,
+            &slip,
+            1,
+            "PS-300",
+            &Delivery::default(),
+            "",
+        )
     })
     .unwrap();
     let view = run!(&pool, &ring, org, steward, |tx, auth| {
@@ -2175,10 +2213,7 @@ async fn a_password_on_a_slip_or_in_a_file_name_is_refused_and_not_echoed() {
                 unit_list(&f.line, &[bad]),
             ),
         ),
-        (
-            format!("{path}/slips/{slip}/number"),
-            obj(&[("ifVersion", n(3)), ("number", s(bad))]),
-        ),
+        (format!("{path}/slips/{slip}/number"), number_body(3, bad)),
         (
             format!("{path}/slips/{slip}/units"),
             obj(&[("ifVersion", n(3)), ("units", unit_list(&f.line, &[bad]))]),
@@ -2188,7 +2223,29 @@ async fn a_password_on_a_slip_or_in_a_file_name_is_refused_and_not_echoed() {
             with(start_body("Typed", "PS-3"), "supplierName", s(bad)),
         ),
     ];
-    for field in ["part", "model", "description", "note"] {
+    for field in ["shippedOn", "receivedOn", "carrier"] {
+        for (route, body) in [
+            (format!("{path}/slips"), receive_body(&f.line, "PS-2", 3)),
+            (
+                format!("{base}/purchase-slips"),
+                start_body("Typed", "PS-3"),
+            ),
+            (
+                format!("{path}/slips/{slip}/number"),
+                number_body(3, "PS-4"),
+            ),
+        ] {
+            tries.push((route, with(body, field, s(bad))));
+        }
+    }
+    for field in [
+        "part",
+        "model",
+        "description",
+        "note",
+        "number",
+        "condition",
+    ] {
         tries.push((
             format!("{base}/purchase-slips"),
             with(
@@ -2229,8 +2286,12 @@ async fn a_slips_words_and_a_files_name_and_bytes_are_stored_sealed() {
             Json::Arr(vec![obj(&[
                 ("part", s("Zqv-Seeded-part")),
                 ("note", s("Zqv-Seeded note")),
+                ("number", s("Zqv-Seeded-ln")),
             ])]),
         ),
+        ("carrier", s("Zqv-Seeded Freight")),
+        ("shippedOn", s("2031-07-19")),
+        ("receivedOn", s("2031-07-23")),
         (
             "units",
             Json::Arr(vec![obj(&[
@@ -2261,7 +2322,7 @@ async fn a_slips_words_and_a_files_name_and_bytes_are_stored_sealed() {
         .unwrap();
     for table in &tables {
         let table: String = table.get(0);
-        for seeded in ["Zqv-Seeded", "zqvseeded"] {
+        for seeded in ["Zqv-Seeded", "zqvseeded", "2031-07-19", "2031-07-23"] {
             let found: i64 = su
                 .query_one(
                     &format!(
@@ -2306,18 +2367,45 @@ async fn edit_records_anyway_when_a_corrected_number_or_a_join_finds_the_clash()
 
     // Receive alone corrects their own number, but records no number anyway.
     let refused = run!(&pool, &ring, org, receiver.account, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", why)
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &theirs,
+            4,
+            "ps 104",
+            &Delivery::default(),
+            why,
+        )
     });
     assert!(
         matches!(refused, Err(PurchaseError::Authority(_))),
         "{refused:?}"
     );
     let plain = run!(&pool, &ring, org, receiver.account, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", "")
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &theirs,
+            4,
+            "ps 104",
+            &Delivery::default(),
+            "",
+        )
     });
     assert_eq!(already(plain), known);
     let view = run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &theirs, 4, "ps 104", why)
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &theirs,
+            4,
+            "ps 104",
+            &Delivery::default(),
+            why,
+        )
     })
     .expect("recorded anyway")
     .body;
@@ -3403,14 +3491,22 @@ async fn every_slip_body_a_receiver_sends_refuses_a_field_it_does_not_know_at_ev
         ("receiveId", s(&id())),
         ("ifVersion", n(3)),
         ("number", s("PS-2")),
+        ("shippedOn", s("2026-03-02")),
+        ("receivedOn", s("2026-03-04")),
+        ("carrier", s("Made Up Freight")),
         ("units", unit_list(&f.line, &["ZZQ2449X0AB"])),
         (
             "newLines",
-            Json::Arr(vec![obj(&[("part", s("MU-FAN-2")), ("backorder", n(1))])]),
+            Json::Arr(vec![obj(&[
+                ("part", s("MU-FAN-2")),
+                ("number", s("20")),
+                ("condition", s("used")),
+                ("backorder", n(1)),
+            ])]),
         ),
         ("backorders", Json::Arr(vec![back(&f.line)])),
     ]);
-    let number = obj(&[("ifVersion", n(4)), ("number", s("PS-3"))]);
+    let number = number_body(4, "PS-3");
     let units = obj(&[
         ("ifVersion", n(5)),
         ("units", unit_list(&f.line, &["ZZQ2449X0AC"])),
@@ -3516,7 +3612,16 @@ async fn a_reason_for_recording_anyway_is_sealed_and_the_chain_holds_only_a_keye
         receive(&f.line, "PS-200", 4)
     );
     run!(&pool, &ring, org, steward, |tx, auth| {
-        purchase_slips::correct_number(&tx, &auth, &f.purchase, &other, 5, "PS-104", &why(2))
+        purchase_slips::correct_number(
+            &tx,
+            &auth,
+            &f.purchase,
+            &other,
+            5,
+            "PS-104",
+            &Delivery::default(),
+            &why(2),
+        )
     })
     .expect("corrected anyway");
     // Starting a purchase under the same supplier name.
@@ -3589,5 +3694,518 @@ async fn a_reason_for_recording_anyway_is_sealed_and_the_chain_holds_only_a_keye
           AND position('Quillfeather'::bytea IN ciphertext) > 0",
     ] {
         assert_eq!(count_of(sql, &org.to_string()).await, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The order's and the delivery's words, and the list
+// ---------------------------------------------------------------------------
+
+fn key_set(json: &Json) -> Vec<&str> {
+    match json {
+        Json::Obj(m) => m.keys().map(String::as_str).collect(),
+        other => panic!("not an object: {other:?}"),
+    }
+}
+
+/// A line's body with all of its words, as a change sends them.
+fn line_body(if_version: i64, quantity: i64, number: &str, use_at: &str) -> Json {
+    obj(&[
+        ("ifVersion", n(if_version)),
+        ("part", s("MU-48P-4X")),
+        ("model", s("")),
+        ("description", s("")),
+        ("quantity", n(quantity)),
+        ("useAt", s(use_at)),
+        ("note", s("")),
+        ("number", s(number)),
+        ("condition", s("refurbished")),
+    ])
+}
+
+fn with_fields(body: &Json, fields: &[(&str, Json)]) -> Json {
+    let mut out = body.clone();
+    if let Json::Obj(m) = &mut out {
+        for (key, value) in fields {
+            m.insert(key.to_string(), value.clone());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_order_and_delivery_words_are_answered_and_a_receiver_is_sent_no_total() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let receiver = member_with(&pool, &ring, &f.org, "receiver", &[Level::Receive]).await;
+    let reader = member_with(&pool, &ring, &f.org, "reader", &[Level::Read]).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let theirs = sign_in(addr, &receiver).await;
+    let reading = sign_in(addr, &reader).await;
+    let base = format!("/organisations/{}", f.org.id);
+
+    let made = editor
+        .made(
+            &format!("{base}/purchases"),
+            obj(&[
+                ("supplier", s(&f.supplier)),
+                ("orderedOn", s("2026-03-01")),
+                ("dueOn", s("2028-02-29")),
+                ("supplierOrder", s("SO-55120")),
+                ("reference", s("Made up job 12")),
+            ]),
+        )
+        .await;
+    let purchase = text_at(&made, &["purchase", "id"]);
+    let path = format!("{base}/purchases/{purchase}");
+    // Numbers have gaps, and one place is on two lines.
+    let mut line_ids = Vec::new();
+    for (i, (number, place)) in [("10", "Branch A"), ("30", "Branch B"), ("40", "Branch A")]
+        .iter()
+        .enumerate()
+    {
+        let made = editor
+            .made(
+                &format!("{path}/lines"),
+                line_body(1 + i as i64, 2, number, place),
+            )
+            .await;
+        line_ids.push(text_at(&made, &["purchase", "lines", &i.to_string(), "id"]));
+    }
+
+    let listed = |answer: &Json| -> Json {
+        match at(answer, &["purchases"]) {
+            Json::Arr(all) => all
+                .iter()
+                .find(|p| text_at(p, &["id"]) == purchase)
+                .expect("listed")
+                .clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let list_of = |who| {
+        let (listed, route) = (&listed, format!("{base}/purchases"));
+        async move { listed(&read_json(who, &route).await) }
+    };
+
+    let before = list_of(&theirs).await;
+    assert_eq!(at(&before, &["lastSlip"]), &Json::Null);
+    assert_eq!(at(&before, &["owed"]), &n(6));
+
+    // A slip, then its delivery corrected with its number.
+    let made = theirs
+        .made(
+            &format!("{path}/slips"),
+            with_fields(
+                &receive_body(&line_ids[0], "77310", 4),
+                &[
+                    ("shippedOn", s("2026-03-09")),
+                    ("receivedOn", s("2026-03-10")),
+                    ("carrier", s("Made Up Freight")),
+                ],
+            ),
+        )
+        .await;
+    let slip = text_at(&made, &["received", "slip"]);
+    let mine = at(&made, &["received", "purchase", "slips", "0"]);
+    assert_eq!(text_at(mine, &["shippedOn"]), "2026-03-09");
+    assert_eq!(text_at(mine, &["receivedOn"]), "2026-03-10");
+    assert_eq!(text_at(mine, &["carrier"]), "Made Up Freight");
+    let corrected = theirs
+        .made(
+            &format!("{path}/slips/{slip}/number"),
+            obj(&[
+                ("ifVersion", n(5)),
+                ("number", s("77310")),
+                ("shippedOn", s("2026-03-08")),
+                ("receivedOn", s("2026-03-11")),
+                ("carrier", s("Sample Carriers")),
+            ]),
+        )
+        .await;
+    assert_eq!(
+        text_at(&corrected, &["purchase", "slips", "0", "carrier"]),
+        "Sample Carriers"
+    );
+    // One left out is not one emptied: the whole correction is refused.
+    let short = obj(&[("ifVersion", n(6)), ("number", s("77311"))]);
+    let (status, _) = theirs
+        .post(&format!("{path}/slips/{slip}/number"), short)
+        .await;
+    assert_eq!(status, "400");
+    // Units and back-order corrections, which rewrite the slip, keep its delivery.
+    theirs
+        .made(
+            &format!("{path}/slips/{slip}/units"),
+            obj(&[
+                ("ifVersion", n(6)),
+                (
+                    "units",
+                    unit_list(&line_ids[0], &["ZZQ2449X0AB", "ZZQ2449X0AC"]),
+                ),
+            ]),
+        )
+        .await;
+
+    let detail = read_json(&theirs, &format!("{path}/slips/{slip}")).await;
+    assert_eq!(text_at(&detail, &["slip", "shippedOn"]), "2026-03-08");
+    assert_eq!(text_at(&detail, &["slip", "receivedOn"]), "2026-03-11");
+    assert_eq!(
+        key_set(at(&detail, &["slip"])),
+        [
+            "backorders",
+            "carrier",
+            "createdAt",
+            "createdBy",
+            "id",
+            "number",
+            "offered",
+            "placed",
+            "purchase",
+            "reason",
+            "receivedOn",
+            "shippedOn",
+            "units",
+            "updatedAt",
+            "updatedBy",
+            "voidedAt",
+            "voidedBy",
+        ]
+    );
+
+    // The receiver's purchase: the words, and exactly these keys.
+    let view = read_json(&theirs, &path).await;
+    let order = at(&view, &["purchase"]);
+    assert_eq!(
+        key_set(order),
+        [
+            "contact",
+            "createdAt",
+            "createdBy",
+            "deliverTo",
+            "dueOn",
+            "files",
+            "id",
+            "lines",
+            "orderedOn",
+            "poNumber",
+            "reference",
+            "slips",
+            "state",
+            "supplier",
+            "supplierOrder",
+            "typedSupplier",
+            "updatedAt",
+            "updatedBy",
+            "version",
+        ]
+    );
+    assert_eq!(text_at(order, &["orderedOn"]), "2026-03-01");
+    assert_eq!(text_at(order, &["dueOn"]), "2028-02-29");
+    assert_eq!(text_at(order, &["supplierOrder"]), "SO-55120");
+    assert_eq!(text_at(order, &["reference"]), "Made up job 12");
+    assert_eq!(
+        key_set(at(order, &["lines", "0"])),
+        [
+            "backorder",
+            "backorderDiffers",
+            "condition",
+            "description",
+            "id",
+            "model",
+            "note",
+            "number",
+            "owed",
+            "part",
+            "quantity",
+            "received",
+            "useAt",
+        ]
+    );
+    assert_eq!(text_at(order, &["lines", "1", "number"]), "30");
+    assert_eq!(text_at(order, &["lines", "1", "condition"]), "refurbished");
+
+    // The list, before and after there are prices.
+    const RECEIVERS: [&str; 13] = [
+        "createdAt",
+        "dueOn",
+        "id",
+        "lastSlip",
+        "lines",
+        "owed",
+        "poNumber",
+        "state",
+        "supplier",
+        "typedSupplier",
+        "updatedAt",
+        "useAt",
+        "version",
+    ];
+    let unpriced = list_of(&theirs).await;
+    assert_eq!(key_set(&unpriced), RECEIVERS);
+    assert_eq!(
+        at(&unpriced, &["useAt"]),
+        &Json::Arr(vec![s("Branch A"), s("Branch B")])
+    );
+    assert_eq!(at(&unpriced, &["owed"]), &n(4));
+    assert_eq!(at(&unpriced, &["lines"]), &n(3));
+    assert_eq!(text_at(&unpriced, &["dueOn"]), "2028-02-29");
+    assert_eq!(key_set(at(&unpriced, &["lastSlip"])), ["at", "receivedOn"]);
+    assert_eq!(
+        text_at(&unpriced, &["lastSlip", "receivedOn"]),
+        "2026-03-11"
+    );
+    assert_eq!(at(&list_of(&reading).await, &["total"]), &Json::Null);
+
+    for (line, amount) in line_ids.iter().zip(["980", "410.5", "0.0025"]) {
+        editor
+            .made(
+                &format!("{path}/lines/{line}/price"),
+                obj(&[
+                    (
+                        "ifPriceVersion",
+                        n(match line == &line_ids[0] {
+                            true => 0,
+                            false => int(
+                                &read_json(&editor, &path).await,
+                                &["purchase", "priceVersion"],
+                            ),
+                        }),
+                    ),
+                    ("amount", s(amount)),
+                    ("currency", s("XTS")),
+                ]),
+            )
+            .await;
+    }
+    assert_eq!(list_of(&theirs).await, unpriced, "no total, and no sign");
+    for who in [&reading, &editor] {
+        let full = list_of(who).await;
+        // 2 x 980 + 2 x 410.5 + 2 x 0.0025
+        assert_eq!(text_at(&full, &["total", "amount"]), "2781.005");
+        assert_eq!(text_at(&full, &["total", "currency"]), "XTS");
+        assert_eq!(key_set(&full).len(), RECEIVERS.len() + 1);
+    }
+
+    // Two currencies do not add up.
+    editor
+        .made(
+            &format!("{path}/lines/{}/price", line_ids[2]),
+            obj(&[
+                ("ifPriceVersion", n(3)),
+                ("amount", s("1")),
+                ("currency", s("XXX")),
+            ]),
+        )
+        .await;
+    assert_eq!(at(&list_of(&reading).await, &["total"]), &Json::Null);
+
+    // A line a slip adds has no ordered quantity: not owed, and no part of the order's total.
+    let extra = obj(&[
+        ("receiveId", s(&id())),
+        (
+            "ifVersion",
+            n(int(
+                &read_json(&theirs, &path).await,
+                &["purchase", "version"],
+            )),
+        ),
+        ("number", s("77400")),
+        (
+            "newLines",
+            Json::Arr(vec![obj(&[
+                ("part", s("MU-FAN-2")),
+                ("number", s("50")),
+                ("condition", s("used")),
+            ])]),
+        ),
+        ("units", Json::Arr(vec![obj(&[("newLine", n(0))])])),
+    ]);
+    let made = theirs.made(&format!("{path}/slips"), extra).await;
+    let added = at(&made, &["received", "purchase", "lines", "3"]);
+    assert_eq!(text_at(added, &["number"]), "50");
+    assert_eq!(text_at(added, &["condition"]), "used");
+    editor
+        .made(
+            &format!("{path}/lines/{}/price", line_ids[2]),
+            obj(&[
+                ("ifPriceVersion", n(4)),
+                ("amount", s("0")),
+                ("currency", s("XTS")),
+            ]),
+        )
+        .await;
+    let full = list_of(&reading).await;
+    assert_eq!(text_at(&full, &["total", "amount"]), "2781");
+    assert_eq!(at(&full, &["owed"]), &n(4));
+    // The newest slip is the last one, until it is voided.
+    assert_eq!(text_at(&full, &["lastSlip", "receivedOn"]), "");
+    let now = read_json(&editor, &path).await;
+    let newest = text_at(&made, &["received", "slip"]);
+    editor
+        .made(
+            &format!("{path}/slips/{newest}/void"),
+            obj(&[("ifVersion", n(int(&now, &["purchase", "version"])))]),
+        )
+        .await;
+    assert_eq!(
+        text_at(&list_of(&theirs).await, &["lastSlip", "receivedOn"]),
+        "2026-03-11"
+    );
+}
+
+#[tokio::test]
+async fn a_purchase_started_from_a_slip_owes_nothing_known_and_keeps_its_line_words() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let base = format!("/organisations/{}", f.org.id);
+    let body = with_fields(
+        &start_body("Typed Supplier", "PS-1"),
+        &[
+            ("receivedOn", s("2026-03-10")),
+            (
+                "lines",
+                Json::Arr(vec![obj(&[
+                    ("part", s("MU-1")),
+                    ("number", s("10")),
+                    ("condition", s("new")),
+                ])]),
+            ),
+        ],
+    );
+    let made = editor.made(&format!("{base}/purchase-slips"), body).await;
+    let started = at(&made, &["received", "purchase"]);
+    assert_eq!(text_at(started, &["lines", "0", "number"]), "10");
+    assert_eq!(text_at(started, &["lines", "0", "condition"]), "new");
+    assert_eq!(
+        text_at(started, &["slips", "0", "receivedOn"]),
+        "2026-03-10"
+    );
+    let id = text_at(started, &["id"]);
+    let list = read_json(&editor, &format!("{base}/purchases")).await;
+    let Json::Arr(all) = at(&list, &["purchases"]) else {
+        panic!("a list")
+    };
+    let entry = all
+        .iter()
+        .find(|p| text_at(p, &["id"]) == id)
+        .expect("listed");
+    assert_eq!(at(entry, &["owed"]), &Json::Null);
+    assert_eq!(at(entry, &["total"]), &Json::Null);
+    assert_eq!(at(entry, &["useAt"]), &Json::Arr(Vec::new()));
+}
+
+#[tokio::test]
+async fn a_date_is_a_day_there_is_or_empty_and_a_condition_is_one_of_three() {
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let base = format!("/organisations/{}", f.org.id);
+    let path = format!("{base}/purchases/{}", f.purchase);
+    let create = |date: &str| obj(&[("supplier", s(&f.supplier)), ("orderedOn", s(date))]);
+    for bad in [
+        "2026-02-29",
+        "2100-02-29",
+        "2026-04-31",
+        "2026-13-01",
+        "2026-00-10",
+        "2026-01-00",
+        "0000-01-01",
+        "2026-4-1",
+        "26-04-01",
+        "2026/04/01",
+        "2026-04-01T00",
+        "tomorrow",
+    ] {
+        // Something answered between the refusals: a session takes only so many in a row.
+        read_json(&editor, &path).await;
+        let (status, answer) = editor.post(&format!("{base}/purchases"), create(bad)).await;
+        assert_eq!(status, "422", "{bad}: {}", String::from_utf8_lossy(&answer));
+        for (route, body) in [
+            (
+                format!("{path}/slips"),
+                with_fields(&receive_body(&f.line, "PS-1", 2), &[("shippedOn", s(bad))]),
+            ),
+            (
+                format!("{path}/slips"),
+                with_fields(&receive_body(&f.line, "PS-1", 2), &[("receivedOn", s(bad))]),
+            ),
+        ] {
+            let (status, answer) = editor.post(&route, body).await;
+            assert_eq!(status, "422", "{bad} {}", String::from_utf8_lossy(&answer));
+        }
+    }
+    for good in ["", "2024-02-29", "2000-02-29", "2026-12-31"] {
+        editor
+            .made(&format!("{base}/purchases"), create(good))
+            .await;
+    }
+    for bad in ["New", "broken", "as new"] {
+        let body = with_fields(&line_body(2, 1, "10", ""), &[("condition", s(bad))]);
+        let (status, _) = editor.post(&format!("{path}/lines"), body).await;
+        assert_eq!(status, "422", "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_with_any_other_delivery_or_line_word_is_refused() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let f = stock(&pool, &ring, an_org(&pool, &ring, 1).await).await;
+    let addr = serve(&pool, Arc::clone(&ring)).await;
+    let editor = sign_in(addr, &f.org.stewards[0]).await;
+    let base = format!("/organisations/{}", f.org.id);
+    let path = format!("{base}/purchases/{}", f.purchase);
+    let line = |number: &str, condition: &str| {
+        Json::Arr(vec![obj(&[
+            ("part", s("MU-FAN-2")),
+            ("number", s(number)),
+            ("condition", s(condition)),
+            ("backorder", n(1)),
+        ])])
+    };
+    let delivery = [
+        ("shippedOn", s("2026-03-09")),
+        ("receivedOn", s("2026-03-10")),
+        ("carrier", s("Made Up Freight")),
+    ];
+    let record = with_fields(
+        &with_fields(&receive_body(&f.line, "PS-1", 2), &delivery),
+        &[("newLines", line("10", "new"))],
+    );
+    let start = with_fields(
+        &with_fields(&start_body("Typed Supplier", "PS-2"), &delivery),
+        &[("lines", line("10", "new"))],
+    );
+    for (route, body, lines) in [
+        (format!("{path}/slips"), record, "newLines"),
+        (format!("{base}/purchase-slips"), start, "lines"),
+    ] {
+        let first = editor.post(&route, body.clone()).await;
+        assert_eq!(first.0, "200", "{}", String::from_utf8_lossy(&first.1));
+        assert_eq!(editor.post(&route, body.clone()).await, first, "a retry");
+        for (field, value) in [
+            ("shippedOn", s("2026-03-08")),
+            ("receivedOn", s("")),
+            ("carrier", s("Sample Carriers")),
+            (lines, line("20", "new")),
+            (lines, line("10", "used")),
+        ] {
+            let (status, answer) = editor
+                .post(&route, with_fields(&body, &[(field, value)]))
+                .await;
+            let answer = String::from_utf8_lossy(&answer);
+            assert_eq!(status, "409", "{route} {field}: {answer}");
+            assert!(answer.contains("already used"), "{answer}");
+        }
     }
 }

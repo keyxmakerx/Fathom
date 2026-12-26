@@ -212,6 +212,37 @@ pub(crate) fn typed(
     Ok(text.to_string())
 }
 
+/// `YYYY-MM-DD` naming a day there is, or empty.
+pub(crate) fn iso_date(raw: &str, field: &'static str) -> Result<String, PurchaseError> {
+    let date = typed(raw, 10, field, false)?;
+    let is_day = || {
+        let b = date.as_bytes();
+        let shaped = b.len() == 10
+            && b.iter().enumerate().all(|(i, c)| match i {
+                4 | 7 => *c == b'-',
+                _ => c.is_ascii_digit(),
+            });
+        if !shaped {
+            return false;
+        }
+        let number = |from: usize, to: usize| date[from..to].parse::<u32>().unwrap_or(0);
+        let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => 28 + u32::from(leap),
+            _ => 0,
+        };
+        year > 0 && (1..=days).contains(&day)
+    };
+    if date.is_empty() || is_day() {
+        Ok(date)
+    } else {
+        Err(PurchaseError::Invalid(field))
+    }
+}
+
 pub(crate) fn supplier_name(raw: &str) -> Result<String, PurchaseError> {
     let name = typed(raw, 120, "supplier's name", false)?;
     // Punctuation alone counts as no name.
@@ -229,6 +260,13 @@ pub struct Header {
     pub deliver_to: String,
     /// One contact line, which may be left empty (decision 5.4).
     pub contact: String,
+    /// `YYYY-MM-DD`, or empty.
+    pub ordered_on: String,
+    /// `YYYY-MM-DD`, or empty.
+    pub due_on: String,
+    /// The supplier's number for the order.
+    pub supplier_order: String,
+    pub reference: String,
 }
 
 /// The sealed header: what [`Header`] holds and, on a purchase started from a slip that no
@@ -249,6 +287,10 @@ impl Header {
             po_number: typed(&self.po_number, 64, "PO number", false)?,
             deliver_to: typed(&self.deliver_to, 200, "deliver-to place", false)?,
             contact: typed(&self.contact, 200, "contact line", false)?,
+            ordered_on: iso_date(&self.ordered_on, "order date")?,
+            due_on: iso_date(&self.due_on, "due date")?,
+            supplier_order: typed(&self.supplier_order, 64, "supplier's order number", false)?,
+            reference: typed(&self.reference, 120, "reference", false)?,
         })
     }
 
@@ -256,7 +298,11 @@ impl Header {
         object(vec![
             ("contact", text(&self.contact)),
             ("deliverTo", text(&self.deliver_to)),
+            ("dueOn", text(&self.due_on)),
+            ("orderedOn", text(&self.ordered_on)),
             ("po", text(&self.po_number)),
+            ("reference", text(&self.reference)),
+            ("supplierOrder", text(&self.supplier_order)),
         ])
     }
 }
@@ -270,7 +316,14 @@ pub struct LineText {
     pub quantity: i64,
     pub use_at: String,
     pub note: String,
+    /// The supplier's own number for the line, as printed; numbers have gaps.
+    pub number: String,
+    /// Empty, `new`, `refurbished` or `used`.
+    pub condition: String,
 }
+
+/// What a line's `condition` may say.
+const CONDITIONS: [&str; 4] = ["", "new", "refurbished", "used"];
 
 impl LineText {
     fn cleaned(&self) -> Result<LineText, PurchaseError> {
@@ -289,7 +342,12 @@ impl LineText {
             quantity: self.quantity,
             use_at: typed(&self.use_at, 120, "use-at place", false)?,
             note: typed(&self.note, 500, "note", true)?,
+            number: typed(&self.number, 20, "line number", false)?,
+            condition: typed(&self.condition, 20, "condition", false)?,
         };
+        if !CONDITIONS.contains(&line.condition.as_str()) {
+            return Err(PurchaseError::Invalid("condition"));
+        }
         if line.part.is_empty() && line.model.is_empty() && line.description.is_empty() {
             return Err(PurchaseError::Invalid(
                 "line (it needs a part number, model or description)",
@@ -300,9 +358,11 @@ impl LineText {
 
     pub(crate) fn body(&self) -> Json {
         object(vec![
+            ("condition", text(&self.condition)),
             ("description", text(&self.description)),
             ("model", text(&self.model)),
             ("note", text(&self.note)),
+            ("number", text(&self.number)),
             ("part", text(&self.part)),
             ("quantity", Json::Int(self.quantity)),
             ("useAt", text(&self.use_at)),
@@ -558,7 +618,17 @@ impl PurchaseView {
     }
 }
 
-/// One purchase in the list: the same for every level.
+/// The newest slip that is not voided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastSlip {
+    /// When it was recorded.
+    pub at: i64,
+    /// `YYYY-MM-DD` as typed, or empty.
+    pub received_on: String,
+}
+
+/// One purchase in the list, as someone with Receive alone is answered. It has no total to
+/// forget.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     pub id: String,
@@ -567,17 +637,33 @@ pub struct Summary {
     pub supplier: Option<SupplierRef>,
     pub typed_supplier: Option<String>,
     pub po_number: String,
+    /// `YYYY-MM-DD`, or empty.
+    pub due_on: String,
     pub lines: i64,
+    /// The lines' use-at places, each once, in line order.
+    pub use_at: Vec<String>,
+    /// Still to come over the lines with an ordered quantity; `None` when no line has one.
+    pub owed: Option<i64>,
+    pub last_slip: Option<LastSlip>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
 impl Summary {
-    pub fn to_json(&self) -> Json {
-        object(vec![
+    fn fields(&self) -> BTreeMap<String, Json> {
+        let last = self.last_slip.as_ref().map_or(Json::Null, |s| {
+            object(vec![
+                ("at", Json::Int(s.at)),
+                ("receivedOn", text(&s.received_on)),
+            ])
+        });
+        [
             ("createdAt", Json::Int(self.created_at)),
+            ("dueOn", text(&self.due_on)),
             ("id", text(&self.id)),
+            ("lastSlip", last),
             ("lines", Json::Int(self.lines)),
+            ("owed", self.owed.map_or(Json::Null, Json::Int)),
             ("poNumber", text(&self.po_number)),
             ("state", text(self.state.as_str())),
             ("supplier", supplier_json(&self.supplier)),
@@ -586,9 +672,82 @@ impl Summary {
                 self.typed_supplier.as_deref().map_or(Json::Null, text),
             ),
             ("updatedAt", Json::Int(self.updated_at)),
+            (
+                "useAt",
+                Json::Arr(self.use_at.iter().map(|p| text(p)).collect()),
+            ),
             ("version", Json::Int(self.version)),
-        ])
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
     }
+}
+
+/// One purchase in the list for Read and Edit: the receiver's, and what was ordered comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullSummary {
+    pub seen: Summary,
+    /// Ordered quantities at their prices. `None` when that is not known: nothing ordered, an
+    /// ordered line with no price, or two currencies.
+    pub total: Option<Price>,
+}
+
+/// The list, in one of the two types (decision 3.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PurchaseList {
+    Receiver(Vec<Summary>),
+    Full(Vec<FullSummary>),
+}
+
+impl PurchaseList {
+    pub fn to_json(&self) -> Json {
+        Json::Arr(match self {
+            Self::Receiver(all) => all.iter().map(|p| Json::Obj(p.fields())).collect(),
+            Self::Full(all) => all
+                .iter()
+                .map(|p| {
+                    let mut m = p.seen.fields();
+                    let total = p.total.as_ref().map_or(Json::Null, |t| {
+                        object(vec![
+                            ("amount", text(&t.amount)),
+                            ("currency", text(&t.currency)),
+                        ])
+                    });
+                    m.insert("total".to_string(), total);
+                    Json::Obj(m)
+                })
+                .collect(),
+        })
+    }
+}
+
+/// A checked amount in ten-thousandths.
+fn amount_units(amount: &str) -> Option<i128> {
+    let (whole, part) = amount.split_once('.').unwrap_or((amount, ""));
+    format!("{whole}{part:0<4}").parse().ok()
+}
+
+/// What the ordered quantities of `lines` come to at `prices`.
+fn total_of(lines: &[(String, LineText)], prices: &BTreeMap<String, SetPrice>) -> Option<Price> {
+    let mut sum: i128 = 0;
+    let mut currency: Option<&str> = None;
+    for (id, line) in lines.iter().filter(|(_, l)| l.quantity > 0) {
+        let price = &prices.get(id)?.price;
+        if *currency.get_or_insert(&price.currency) != price.currency {
+            return None;
+        }
+        sum += amount_units(&price.amount)? * i128::from(line.quantity);
+    }
+    let currency = currency?.to_string();
+    let amount = format!("{}.{:04}", sum / 10_000, sum % 10_000);
+    Some(Price {
+        amount: amount
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string(),
+        currency,
+    })
 }
 
 /// An answer, with the level the caller was found to hold.
@@ -1094,6 +1253,10 @@ impl Row {
             po_number: str_of(&mut body, "po")?,
             deliver_to: str_of(&mut body, "deliverTo")?,
             contact: str_of(&mut body, "contact")?,
+            ordered_on: str_of(&mut body, "orderedOn")?,
+            due_on: str_of(&mut body, "dueOn")?,
+            supplier_order: str_of(&mut body, "supplierOrder")?,
+            reference: str_of(&mut body, "reference")?,
         };
         Ok((header, typed_name))
     }
@@ -1134,6 +1297,38 @@ pub(crate) async fn purchase_row(
     .ok_or_else(not_there)
 }
 
+/// Lines by purchase, each purchase's in order: those of one, or of every one.
+async fn line_rows(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    purchase: Option<&str>,
+    opener: &mut Opener<'_>,
+) -> Result<BTreeMap<String, Vec<(String, LineText)>>, PurchaseError> {
+    let tenant = tenant(auth);
+    let rows = tx
+        .query(
+            "SELECT id, revision, created_by, key_epoch, nonce, ciphertext, purchase_id \
+               FROM purchase_lines \
+              WHERE organisation_id = $1 AND ($2::text IS NULL OR purchase_id = $2) \
+              ORDER BY created_at, id",
+            &[&tenant, &purchase],
+        )
+        .await?;
+    let mut out: BTreeMap<String, Vec<(String, LineText)>> = BTreeMap::new();
+    for l in &rows {
+        let id: String = l.get(0);
+        let on: String = l.get(6);
+        let (revision, epoch): (i64, i32) = (l.get(1), l.get(3));
+        let by: String = l.get(2);
+        let nonce: Vec<u8> = l.get(4);
+        let ciphertext: Vec<u8> = l.get(5);
+        let aad = line_aad(AAD_LINE, &tenant, &on, &id, revision, &by, epoch);
+        let body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
+        out.entry(on).or_default().push((id, read_line(body)?));
+    }
+    Ok(out)
+}
+
 /// The receiver's side of a purchase: everything but the price side, which it never reads.
 async fn receiver_side(
     tx: &Transaction<'_>,
@@ -1165,30 +1360,21 @@ async fn receiver_side(
             })
         }
     };
-    let rows = tx
-        .query(
-            "SELECT id, revision, created_by, key_epoch, nonce, ciphertext FROM purchase_lines \
-              WHERE organisation_id = $1 AND purchase_id = $2 ORDER BY created_at, id",
-            &[&tenant, &row.id],
-        )
-        .await?;
-    let mut lines = Vec::with_capacity(rows.len());
-    for l in &rows {
-        let id: String = l.get(0);
-        let (revision, epoch): (i64, i32) = (l.get(1), l.get(3));
-        let by: String = l.get(2);
-        let nonce: Vec<u8> = l.get(4);
-        let ciphertext: Vec<u8> = l.get(5);
-        let aad = line_aad(AAD_LINE, &tenant, &row.id, &id, revision, &by, epoch);
-        let body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
-        let (received, backorder) = tally.get(&id).copied().unwrap_or((0, None));
-        lines.push(ReceiverLine {
-            received,
-            backorder,
-            id,
-            text: read_line(body)?,
-        });
-    }
+    let lines = line_rows(tx, auth, Some(&row.id), &mut opener)
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, text)| {
+            let (received, backorder) = tally.get(&id).copied().unwrap_or((0, None));
+            ReceiverLine {
+                received,
+                backorder,
+                id,
+                text,
+            }
+        })
+        .collect();
     Ok(ReceiverPurchase {
         id: row.id.clone(),
         version: row.version,
@@ -1206,18 +1392,20 @@ async fn receiver_side(
     })
 }
 
-/// Each line's newest price. Called only for a caller who sees prices.
+/// Each line's newest price, of one purchase or of every one. Called only for a caller who
+/// sees prices.
 async fn price_side(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-    purchase: &str,
+    purchase: Option<&str>,
 ) -> Result<BTreeMap<String, SetPrice>, PurchaseError> {
     let tenant = tenant(auth);
     let rows = tx
         .query(
             "SELECT DISTINCT ON (line_id) line_id, revision, created_by, key_epoch, nonce, \
-                    ciphertext, extract(epoch from created_at)::bigint \
-               FROM purchase_prices WHERE organisation_id = $1 AND purchase_id = $2 \
+                    ciphertext, extract(epoch from created_at)::bigint, purchase_id \
+               FROM purchase_prices \
+              WHERE organisation_id = $1 AND ($2::text IS NULL OR purchase_id = $2) \
               ORDER BY line_id, revision DESC",
             &[&tenant, &purchase],
         )
@@ -1226,11 +1414,12 @@ async fn price_side(
     let mut out = BTreeMap::new();
     for p in &rows {
         let line: String = p.get(0);
+        let on: String = p.get(7);
         let (revision, epoch): (i64, i32) = (p.get(1), p.get(3));
         let by: String = p.get(2);
         let nonce: Vec<u8> = p.get(4);
         let ciphertext: Vec<u8> = p.get(5);
-        let aad = line_aad(AAD_PRICE, &tenant, purchase, &line, revision, &by, epoch);
+        let aad = line_aad(AAD_PRICE, &tenant, &on, &line, revision, &by, epoch);
         let mut body = opener.open(tx, epoch, &nonce, &ciphertext, &aad).await?;
         let price = Price {
             amount: str_of(&mut body, "amount")?.trim_end().to_string(),
@@ -1263,7 +1452,7 @@ pub(crate) async fn view(
             price_version: row.price_version,
             priced_by: row.priced_by.clone(),
             priced_at: row.priced_at,
-            prices: price_side(tx, auth, &row.id).await?,
+            prices: price_side(tx, auth, Some(&row.id)).await?,
             files: purchase_files::every_file(tx, auth, &row.id).await?,
         })
     } else {
@@ -1281,11 +1470,12 @@ pub async fn read(
     view(tx, auth, &access, purchase).await
 }
 
-/// Every purchase, newest first. No price is opened for anyone.
+/// Every purchase, newest first. Prices are opened, for the totals, only for a caller who
+/// sees them.
 pub async fn list(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
-) -> Result<Answer<Vec<Summary>>, PurchaseError> {
+) -> Result<Answer<PurchaseList>, PurchaseError> {
     let access = purchase_access::require(tx, auth, Need::See).await?;
     let tenant = tenant(auth);
     let rows = tx
@@ -1297,34 +1487,49 @@ pub async fn list(
             &[&tenant],
         )
         .await?;
-    let counts: BTreeMap<String, i64> = tx
-        .query(
-            "SELECT purchase_id, count(*) FROM purchase_lines \
-              WHERE organisation_id = $1 GROUP BY purchase_id",
-            &[&tenant],
-        )
-        .await?
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
     let names: BTreeMap<String, String> = all_suppliers(tx, auth)
         .await?
         .into_iter()
         .map(|s| (s.id, s.name))
         .collect();
     let mut opener = Opener::new(auth);
-    let mut out = Vec::with_capacity(rows.len());
+    let mut lines = line_rows(tx, auth, None, &mut opener).await?;
+    let received = purchase_slips::received_by_line(tx, &tenant).await?;
+    let mut last = purchase_slips::last_slips(tx, auth).await?;
+    let prices = match access.sees_prices() {
+        true => Some(price_side(tx, auth, None).await?),
+        false => None,
+    };
+    let mut seen = Vec::with_capacity(rows.len());
+    let mut totals = Vec::with_capacity(rows.len());
     for r in &rows {
         let row = Row::read(r);
         let (header, typed_name) = row.words(tx, &tenant, &mut opener).await?;
-        out.push(Summary {
+        let lines = lines.remove(&row.id).unwrap_or_default();
+        totals.push(prices.as_ref().and_then(|p| total_of(&lines, p)));
+        let mut use_at: Vec<String> = Vec::new();
+        let mut owed = None;
+        for (id, line) in &lines {
+            if !line.use_at.is_empty() && !use_at.contains(&line.use_at) {
+                use_at.push(line.use_at.clone());
+            }
+            if line.quantity > 0 {
+                let came = received.get(id).copied().unwrap_or(0);
+                *owed.get_or_insert(0) += (line.quantity - came).max(0);
+            }
+        }
+        seen.push(Summary {
             typed_supplier: (!typed_name.is_empty()).then_some(typed_name),
             supplier: row.supplier.as_ref().map(|id| SupplierRef {
                 id: id.clone(),
                 name: names.get(id).cloned().unwrap_or_default(),
             }),
             po_number: header.po_number,
-            lines: counts.get(&row.id).copied().unwrap_or(0),
+            due_on: header.due_on,
+            lines: lines.len() as i64,
+            use_at,
+            owed,
+            last_slip: last.remove(&row.id),
             id: row.id,
             version: row.version,
             state: row.state,
@@ -1332,7 +1537,17 @@ pub async fn list(
             updated_at: row.updated_at,
         });
     }
-    Ok(answer(&access, out))
+    let body = if prices.is_some() {
+        PurchaseList::Full(
+            seen.into_iter()
+                .zip(totals)
+                .map(|(seen, total)| FullSummary { seen, total })
+                .collect(),
+        )
+    } else {
+        PurchaseList::Receiver(seen)
+    };
+    Ok(answer(&access, body))
 }
 
 /// The supplier's name as the purchase has it: the supplier's, or the one typed.
@@ -1556,6 +1771,8 @@ fn read_line(mut body: BTreeMap<String, Json>) -> Result<LineText, PurchaseError
         quantity,
         use_at: str_of(&mut body, "useAt")?,
         note: str_of(&mut body, "note")?,
+        number: str_of(&mut body, "number")?,
+        condition: str_of(&mut body, "condition")?,
     })
 }
 
