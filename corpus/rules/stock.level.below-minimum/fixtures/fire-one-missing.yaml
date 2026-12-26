@@ -1,0 +1,7 @@
+# Keeps two SFP-10G-SR; one is on the shelf and one is missing, which is not a spare (ADR-0110).
+nodes:
+  - { id: l1, kind: StockLevel, set: { model: SFP-10G-SR, at_least: 2 } }
+  - { id: s1, kind: StockItem, set: { part: optic, model: SFP-10G-SR, serial: DEMO-OPT-0101, state: spare } }
+  - { id: s2, kind: StockItem, set: { part: optic, model: SFP-10G-SR, serial: DEMO-OPT-0102, state: missing } }
+edges: []
+anchor: l1

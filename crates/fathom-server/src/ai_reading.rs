@@ -154,7 +154,8 @@ const NODES: &[NodeRow] = &[
     },
     // Spares on hand (ADR-0076). Never the serial, the RMA number or who it is lent to; never a
     // shipment's carrier or tracking number (ADR-0096). Its firmware version and scheme read as a
-    // device's do (INV-4).
+    // device's do (INV-4). Why it was written off, whether it was wiped and its condition are
+    // fixed words and read where the state does (ADR-0110).
     NodeRow {
         tier: Tier::Layout,
         kind: NodeKind::Store,
@@ -164,7 +165,8 @@ const NODES: &[NodeRow] = &[
         tier: Tier::Layout,
         kind: NodeKind::StockItem,
         fields: fields!(
-            StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom, Version, Platform
+            StockItemField: Part, Model, Name, Count, State, Bin, Optic, Due, CameFrom, Version, Platform,
+            OffReason, Wiped, Condition
         ),
     },
     // The version chosen for a model (ADR-0045). `image` (an id of a file the server holds) and its

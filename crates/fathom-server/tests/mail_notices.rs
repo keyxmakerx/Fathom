@@ -538,6 +538,120 @@ async fn a_digest_gathers_what_waited_into_one_mail() {
     assert_eq!(waiting_of(&account).await, 1);
 }
 
+/// A person due a digest now, who reads it at an address they added, in two organisations of
+/// their own with a line waiting from each.
+async fn two_lines_waiting(pool: &deadpool_postgres::Pool, ring: &KeyRing) -> Waiting {
+    let (account, first, _) = a_person(pool).await;
+    let id = account.parse().expect("an account id");
+    let second = repo::create_organisation(pool, id, "Basalt")
+        .await
+        .expect("organisation")
+        .id
+        .to_string();
+    let added = format!("{}@example.net", unique("added"));
+    let hour = ((fathom_server::crypto::now_unix().rem_euclid(86_400)) / 3600) as i16;
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let token = people::begin_address(&tx, ring, &account, &added)
+        .await
+        .expect("asked");
+    people::confirm_address(&tx, ring, &account, &token)
+        .await
+        .expect("confirmed");
+    people::set_choices(&tx, &account, &[], Some(hour))
+        .await
+        .unwrap();
+    for (org, number) in [(&first, 41), (&second, 42)] {
+        let mut n = notice(&account, org, NoticeKind::WorkDone);
+        n.number = number;
+        notices::send(&tx, ring, &n).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(waiting_of(&account).await, 2);
+    Waiting {
+        account,
+        first,
+        added,
+    }
+}
+
+struct Waiting {
+    account: String,
+    first: String,
+    added: String,
+}
+
+/// Run the digest and answer the text of what went to `to`.
+async fn digests_to(pool: &deadpool_postgres::Pool, ring: &Arc<KeyRing>, to: &str) -> Vec<String> {
+    notices::digest_pass(pool, ring).await.expect("digest");
+    mail::outbox::claim_due(pool, ring, 200)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.to == to && m.subject.starts_with("Your Fathom digest"))
+        .map(|m| m.text)
+        .collect()
+}
+
+async fn leaves(account: &str, organisation: &str) {
+    support::superuser_on_isolated(TAG)
+        .await
+        .execute(
+            "DELETE FROM memberships WHERE account_id = $1 AND organisation_id = $2",
+            &[&account, &organisation],
+        )
+        .await
+        .expect("left");
+}
+
+#[tokio::test]
+async fn a_member_of_both_gets_both_waiting_lines() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let w = two_lines_waiting(&pool, &ring).await;
+    let mails = digests_to(&pool, &ring, &w.added).await;
+    assert_eq!(mails.len(), 1);
+    assert!(mails[0].contains("W-41 ") && mails[0].contains("W-42 "));
+    assert_eq!(waiting_of(&w.account).await, 0);
+}
+
+#[tokio::test]
+async fn a_line_of_an_organisation_since_left_is_dropped_and_the_other_goes() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let w = two_lines_waiting(&pool, &ring).await;
+    leaves(&w.account, &w.first).await;
+    let mails = digests_to(&pool, &ring, &w.added).await;
+    assert_eq!(mails.len(), 1);
+    assert!(!mails[0].contains("W-41 "), "{}", mails[0]);
+    assert!(mails[0].contains("W-42 "), "{}", mails[0]);
+    assert_eq!(
+        waiting_of(&w.account).await,
+        0,
+        "the dropped line is not kept"
+    );
+}
+
+#[tokio::test]
+async fn an_account_since_disabled_gets_no_digest_and_keeps_no_lines() {
+    let _serial = SERIAL.lock().await;
+    let pool = deployment().await;
+    let ring = ring();
+    let w = two_lines_waiting(&pool, &ring).await;
+    support::superuser_on_isolated(TAG)
+        .await
+        .execute(
+            "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+            &[&w.account],
+        )
+        .await
+        .expect("disabled");
+    assert!(digests_to(&pool, &ring, &w.added).await.is_empty());
+    assert_eq!(waiting_of(&w.account).await, 0);
+}
+
 #[tokio::test]
 async fn a_changed_address_tells_the_old_one() {
     let _serial = SERIAL.lock().await;

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { HomeTab } from './homeTabs';
 import './home.css';
 
-const LABEL: Record<HomeTab, string> = { designs: 'Designs', work: 'Work', teams: 'Teams', passwords: 'Passwords', organisation: 'Steward', ai: 'AI', admin: 'Admin' };
+const LABEL: Record<HomeTab, string> = { designs: 'Designs', work: 'Work', purchases: 'Purchases', teams: 'Teams', passwords: 'Passwords', organisation: 'Steward', ai: 'AI', admin: 'Admin' };
 
 export interface HomeTabsProps {
   tabs: readonly HomeTab[];

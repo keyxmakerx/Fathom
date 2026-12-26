@@ -20,7 +20,7 @@ import {
   type Document,
   type GraphNode,
 } from '../../document/model';
-import { itemTitle, listStock, storeById, type StockItemView } from '../../document/stock';
+import { isMarkable, itemTitle, listStock, missingSinceOf, storeById, type StockItemView } from '../../document/stock';
 import { rackDevices, viewOfAll, type ClosetView, type FixtureView } from '../../document/view';
 import { buildPlaceIndex, placeText, siteLabel, type Place, type PlaceIndex } from '../inventory/placeIndex';
 import { parseScannedText } from '../phone/scan';
@@ -279,7 +279,10 @@ export function makeCounter(doc: Document, scope: CountScope, ctx: CounterContex
     if (node === null) return settle(unknownWords(text, 'Nothing here has that label or serial.'), alreadySeen);
     if (alreadySeen.has(node)) return { bucket: 'repeat', node, words: `${title(node)} was already counted.`, key: node };
     const loc = locate(node);
-    if (inScopeLoc(node, loc)) return { bucket: 'found', node, words: `${title(node)} is here.`, key: node };
+    // ADR-0110: a scan of something written off or missing says so.
+    const state = stock.get(node)?.state;
+    const note = state === 'retired' ? ' It is written off.' : state === 'missing' || (isMarkable(node) && missingSinceOf(doc, node) !== null) ? ' It was marked missing.' : '';
+    if (inScopeLoc(node, loc)) return { bucket: 'found', node, words: `${title(node)} is here.${note}`, key: node };
     return { bucket: 'elsewhere', node, words: `${title(node)} is down as ${loc.text}.`, key: node };
   };
   // The same unmatched text twice is said once: the server takes `repeat` only with a node, so the caller keeps it off the wire.

@@ -1,0 +1,24 @@
+/* ADR-0110: "Not found since", in words as well as colour. */
+.missing-mark,
+.missing-mark__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--t-small);
+}
+
+.missing-mark {
+  margin: var(--s1) 0;
+}
+
+.missing-mark__words {
+  color: var(--caution);
+  font-weight: 700;
+}
+
+.missing-mark__day {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}

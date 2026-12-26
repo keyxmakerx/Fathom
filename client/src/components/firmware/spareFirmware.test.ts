@@ -12,7 +12,7 @@ import { fileLoader } from '../../engine/wasm';
 import { modelRows, schemeOfModel, setTarget, spareFirmwareWords, spareStateOf, sparesBehind } from '../../document/firmware';
 import { NOW, estate } from '../../document/firmwareFixture';
 import { readFacts } from '../../document/facts';
-import { StockRefusal, addStock, readStockRows, retire, setStockItem, stockFromFacts, stockItem } from '../../document/stock';
+import { StockRefusal, addStock, readStockRows, writeOff, setStockItem, stockFromFacts, stockItem } from '../../document/stock';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WASM_PATH = path.resolve(__dirname, '../../../public/engine/fathom_wasm.wasm');
@@ -97,7 +97,7 @@ describe('a spare carries a firmware version', () => {
     const { doc, ids } = withSpares();
     const upgraded = setStockItem(doc, ids[0]!, { version: '22.1R1' }, { now: NOW + 5 });
     expect(sparesBehind(upgraded)).toEqual([]);
-    const retired = retire(doc, ids[0]!, { now: NOW + 5 });
+    const retired = writeOff(doc, ids[0]!, { reason: 'broken' }, { now: NOW + 5 });
     expect(sparesBehind(retired)).toEqual([]);
     for (const d of [upgraded, retired]) {
       const mirror = new Mirror(engine);

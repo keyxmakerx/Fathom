@@ -90,6 +90,7 @@ export const NOTICE_KINDS = [
   'work_due',
   'order_placed',
   'order_done',
+  'warranty_ending',
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export const HOWS = ['now', 'digest', 'off'] as const;

@@ -151,6 +151,8 @@ export interface PersonPageProps {
   termixOffForEveryone?: boolean;
   /** Draw the page with the Withdraw question already asked (a test seam, like `refusing`). */
   withdrawing?: boolean;
+  /** Their Purchases access (ADR-0111 2.5), when the asker stewards the organisation. */
+  purchases?: ReactNode;
   /** "Through teams" (ADR-0081): what they have from the teams they are in. */
   throughTeams?: ReactNode;
   /** Draw the page with Give more access open (a test seam, like `withdrawing`). */
@@ -175,7 +177,7 @@ export function giveNote(capability: Asked, name: string, soleSteward: boolean):
 }
 
 /** One person: exactly what they can do, in the folders you steward. */
-export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams, organisationName = 'this organisation', soleStewardAt = () => false, wholeOrganisation = false, givingFirst = false, givingAs = 'draw', browsers }: PersonPageProps) {
+export function PersonPage({ person, folders, busy, error, notice, onBack, onRemove, onGive, onWithdraw, onOpenWaiting, onSetTyping, onSetTermix, termixOffForEveryone = false, withdrawing: withdrawingFirst = false, throughTeams, organisationName = 'this organisation', soleStewardAt = () => false, wholeOrganisation = false, givingFirst = false, givingAs = 'draw', browsers, purchases }: PersonPageProps) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(withdrawingFirst);
   const [giving, setGiving] = useState(givingFirst);
@@ -251,6 +253,7 @@ export function PersonPage({ person, folders, busy, error, notice, onBack, onRem
               );
             })}
           </ul>
+          {purchases}
           {throughTeams}
           {browsers}
 

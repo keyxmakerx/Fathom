@@ -14,6 +14,7 @@ import { readPlain, SCHEMA_VERSION, writePlain } from './document/plain';
 import { viewOf } from './document/view';
 import { newUlid } from './document/ulid';
 import { notesOf } from './document/notes';
+import { fittedMissing } from './document/stock';
 import { Engine } from './engine/engine';
 // The tree's dictionaries stand in for `GET /engines/dictionaries` (ADR-0044 Phase 5): what a new
 // server serves. This file is copied into the client only while a drive runs.
@@ -232,6 +233,8 @@ declare global {
     /** The note texts on a device, rack or stock item as the last save holds them, and how many undo steps that save holds. */
     __savedNotes__?: (name: string) => string[];
     __savedBatches__?: () => number;
+    /** Every fitted thing the last save marks not found, as "<name> <day>" (ADR-0110). */
+    __savedMissing__?: () => string[];
     /** A drive sets this to make every count request fail the way a phone with no signal does. */
     __noSignal__?: boolean;
     /** A drive sets this to make every save answer 503, to prove what the client does then. */
@@ -412,6 +415,7 @@ async function main() {
     return owner ? notesOf(saved, owner).map((n) => n.text) : [];
   };
   window.__savedBatches__ = () => readPlain(designs.get(DESIGN_ID)!.bytes).batches.length;
+  window.__savedMissing__ = () => fittedMissing(readPlain(designs.get(DESIGN_ID)!.bytes)).map((f) => `${f.title} ${f.since}`);
 
   const fieldDefs: Array<Record<string, unknown> & { id: string; version: number; archived: boolean }> =
     scene === 'inventory' ? [{ id: COST_CENTRE.id, kind: 'device', name: 'Cost centre', type: 'text', choices: [], version: 1, createdBy: ME, archived: false }] : [];

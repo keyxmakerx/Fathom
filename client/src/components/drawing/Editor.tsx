@@ -1,4 +1,6 @@
 import { CONNECTION_KINDS, CONNECTION_KIND_WORD, type ConnectionKind } from '../../api/estate';
+import { CONDITION_LABEL, readCondition } from '../../document/stock';
+import { MissingMark } from './MissingMark';
 import { vendorName } from '../../document/vendorName';
 import { cloneElement, createContext, isValidElement, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
@@ -10,6 +12,7 @@ import '../../styles/drawing.css';
 import '../config/config.css';
 import { DEVICE_ROLES } from '../../document/edit';
 import { PowerSection } from './PowerSection';
+import { WarrantyField } from './WarrantyField';
 import { VirtualAddressesSection } from './VirtualAddressesSection';
 import { PORT_CONNECTOR_VALUES, PORT_FACE_VALUES, PORT_SERVICE_VALUES, faceWords, type PortFace } from '../../document/compat';
 import { expandPortPattern, previewLabels } from '../../document/portPattern';
@@ -30,6 +33,7 @@ import { rackDevices, rackSpot, type FixtureView, type Placement, type RackView 
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
 import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
+import { CameFrom } from '../purchases/CameFrom';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
@@ -1758,7 +1762,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
           compact
           action={actions.onAddFieldDef && !adding ? { label: 'Add a field', onClick: () => setAdding(true) } : undefined}
         >
-          Fields are your own details for this thing, like a warranty date.
+          Fields are your own details for this thing, like an asset number.
         </EmptyState>
       ) : null}
       {rows.map(({ def, value, removed }) => (
@@ -1813,7 +1817,7 @@ export function FieldsSection({ ownerId, actions }: { ownerId: string; actions: 
               <input
                 aria-label="Field name"
                 value={name}
-                placeholder="Warranty ends"
+                placeholder="Asset number"
                 onChange={(e) => setName(e.currentTarget.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void submit();
@@ -1953,6 +1957,38 @@ function elementsOf(selection: Selection, view: ClosetView): string {
     }
   }
   return ids.join(' ');
+}
+
+/** ADR-0110: how a device came: new, refurbished or used. */
+function ConditionField({ chassis, actions }: { chassis: ChassisView; actions: EditorActions }) {
+  if (!chassis.condition && !actions.onEdit) return null;
+  return (
+    <div className="drawing-editor__field">
+      <div className="drawing-editor__field-label">Condition</div>
+      <EditableValue
+        value={readCondition(chassis.condition ?? '') ? CONDITION_LABEL[readCondition(chassis.condition ?? '')!] : ''}
+        placeholder={ABSENT}
+        editorKind="select"
+        options={Object.values(CONDITION_LABEL)}
+        onCommit={actions.onEdit ? (v) => actions.onEdit!({ kind: 'chassis-condition', id: chassis.id, value: v === null ? null : (readCondition(v) ?? null) }) : undefined}
+      />
+    </div>
+  );
+}
+
+/** ADR-0110: a device on a shelf, a wall or in a rack leaves the drawing with a record. */
+function WriteOffActions({ chassisId, actions }: { chassisId: string; actions: EditorActions }) {
+  if (!actions.onWriteOff) return null;
+  return (
+    <>
+      <button type="button" onClick={() => actions.onWriteOff?.(chassisId, true)}>
+        {DEVICE_WORDS.keepSpare}
+      </button>
+      <button type="button" className="btn-danger" onClick={() => actions.onWriteOff?.(chassisId, false)}>
+        {DEVICE_WORDS.writeOff}
+      </button>
+    </>
+  );
 }
 
 /**
@@ -2219,6 +2255,7 @@ function panelFor(
           />
         </div>
         <TypedNote shown={shelf.label.length > 0} why />
+        <MissingMark id={shelf.id} since={shelf.missingSince} actions={actions} />
 
         <Field label="Rack" value={`${rack.label} · U${shelf.positionU}`} />
         <NumberField label="Height (U)" value={shelf.heightU} onCommit={actions.onEdit ? (n) => actions.onEdit!({ kind: 'shelf-size', id: shelf.id, heightU: n }) : undefined} />
@@ -2305,6 +2342,7 @@ function panelFor(
                         unplaced device rather than offered only to refuse. */}
                     {rack ? <DuplicateDeviceControl chassisId={chassis.id} actions={actions} /> : null}
                     {/* No confirmation dialog; undo is the record's job. */}
+                    <WriteOffActions chassisId={chassis.id} actions={actions} />
                     <SupplyAction label={DEVICE_WORDS.remove} onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(chassis.id)) : undefined} />
                   </div>
                 )}
@@ -2336,6 +2374,7 @@ function panelFor(
             <FirmwareChip deviceId={chassis.deviceId} />
             <ReadingChip deviceId={chassis.deviceId} />
             {chassisSketch ? <span className="dev-tag">No catalogue model</span> : null}
+            {chassis.missingSince ? <span className="dev-tag missing-mark__words">Not found since {chassis.missingSince}</span> : null}
           </div>
           <ReadLine deviceId={chassis.deviceId} />
           <StatusLine chassisId={chassis.id} />
@@ -2384,6 +2423,11 @@ function panelFor(
                     />
                   </div>
                   <TypedNote shown={(chassis.serial ?? '').length > 0} />
+
+                  <ConditionField chassis={chassis} actions={actions} />
+                  <WarrantyField key={chassis.id} id={chassis.id} end={chassis.warrantyEnd} actions={actions} />
+                  <MissingMark id={chassis.id} since={chassis.missingSince} actions={actions} />
+                  <CameFrom node={chassis.id} />
 
                   <div className="drawing-editor__group">Location</div>
                   {/* Rack/face are placement-only — nothing to show for a chassis
@@ -2492,10 +2536,12 @@ function panelFor(
                                   }
                                 />
                                 <TypedNote shown={(inlet.serial ?? '').length > 0} />
+                                <WarrantyField key={inlet.supplyId} id={inlet.supplyId} end={inlet.warrantyEnd} actions={actions} />
                                 <SupplyAction
                                   label="remove"
                                   onCommit={actions.onEdit ? () => actions.onEdit!({ kind: 'supply-remove', id: inlet.supplyId! }) : undefined}
                                 />
+                                <MissingMark id={inlet.supplyId} since={inlet.missingSince} actions={actions} />
                               </>
                             ) : (
                               'fitted'
@@ -2616,6 +2662,9 @@ function panelFor(
           </div>
         ) : null}
 
+        {occupant.chassis ? <ConditionField chassis={occupant.chassis} actions={actions} /> : null}
+        <MissingMark id={occupant.id} since={occupant.chassis?.missingSince ?? occupant.missingSince} actions={actions} />
+        {occupant.kind === 'chassis' ? <CameFrom node={occupant.id} /> : null}
         <PlacedOnControl itemId={occupant.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device on a shelf removes exactly
@@ -2624,6 +2673,7 @@ function panelFor(
             them that is not a device stay out of scope. */}
         {occupant.kind === 'chassis' ? (
           <div className="drawing-editor__footer">
+            <WriteOffActions chassisId={occupant.id} actions={actions} />
             <SupplyAction
               label={DEVICE_WORDS.remove}
               onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(occupant.id)) : undefined}
@@ -2698,6 +2748,9 @@ function panelFor(
         {fixture.kind === 'chassis' ? <DnsSection deviceId={fixture.id} actions={actions} /> : null}
         {fixture.kind === 'chassis' ? <WifiSection deviceId={fixture.id} actions={actions} /> : null}
 
+        {fixture.chassis ? <ConditionField chassis={fixture.chassis} actions={actions} /> : null}
+        <MissingMark id={fixture.id} since={fixture.chassis?.missingSince ?? fixture.missingSince} actions={actions} />
+        {fixture.kind === 'chassis' ? <CameFrom node={fixture.id} /> : null}
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device fixed to a surface removes
@@ -2705,6 +2758,7 @@ function panelFor(
             fixture has no such action. */}
         {fixture.kind === 'chassis' ? (
           <div className="drawing-editor__footer">
+            <WriteOffActions chassisId={fixture.id} actions={actions} />
             <SupplyAction
               label={DEVICE_WORDS.remove}
               onCommit={actions.onEdit ? () => actions.onEdit!(removeDeviceChange(fixture.id)) : undefined}

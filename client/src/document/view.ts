@@ -190,6 +190,9 @@ export interface InletView extends PortView {
    * nothing else to read a supply's serial from. */
   serial: string | null;
   model: string | null;
+  /** `PowerSupply.missing_since` and `.warranty_end` (ADR-0110), only when recorded. */
+  missingSince?: string;
+  warrantyEnd?: string;
   position: CatalogueSlotPosition;
 }
 
@@ -214,6 +217,10 @@ export interface ChassisView {
   role: string | null;
   managementAddress: string | null;
   serial: string | null;
+  /** `Chassis.condition`, `.warranty_end` and `.missing_since` (ADR-0110), only when recorded. */
+  condition?: string;
+  warrantyEnd?: string;
+  missingSince?: string;
   /** The chassis's PSU slots (ADR-0050 §3/§4), one per catalogue
    * `psuSlots` entry — kept out of `ports` above, which draws only what the
    * catalogue's own faceplate names. Empty when the chassis has no matching
@@ -300,6 +307,8 @@ export interface OccupantView {
    * shelf-view); otherwise the shelf view estimates one from the ports. */
   sizeMm?: CatalogueSize;
   ports: PortView[];
+  /** `PassiveNode.missing_since` (ADR-0110), only when a passive occupant is marked; a device's is on `chassis`. */
+  missingSince?: string;
   /** True when this occupant has no catalogue model and at least one port
    * (the same rule `ChassisView.sketch` uses, generalised to a passive
    * occupant too — a splitter or panel someone has drawn by hand). */
@@ -319,6 +328,8 @@ export interface ShelfView {
   heightU: number;
   /** `PassiveNode.slots`, or `null` when nobody set it. */
   slots?: number | null;
+  /** `PassiveNode.missing_since` (ADR-0110), only when the shelf is marked. */
+  missingSince?: string;
   /** Sorted by `slot` ascending — left to right, the same order the shelf's
    * own render reads them (`design/places/renders/Shelf.png`). */
   occupants: OccupantView[];
@@ -335,6 +346,8 @@ export interface FixtureView {
   /** `PassiveNode.form` (e.g. `'outlet'`, `'board'`) for a passive fixture;
    * `null` for a chassis fixture — `Chassis` carries no `form` field. */
   form: string | null;
+  /** `PassiveNode.missing_since` (ADR-0110), only when a passive fixture is marked; a device's is on `chassis`. */
+  missingSince?: string;
   /** `FixedTo.x_mm`/`.y_mm` — `null` when the position has not been
    * measured yet (`schema/schema.yaml`'s own doc on why both are `0..1`), a
    * true fact rather than a missing one. */
@@ -850,6 +863,8 @@ function hotSwapInletView(
     supplyId,
     serial: supplyFields.serial ?? null,
     model: supplyFields.model ?? null,
+    ...missingOf(supplyNode, 'PowerSupply.missing_since'),
+    ...warrantyOf(supplyNode, 'PowerSupply.warranty_end'),
   };
 }
 
@@ -973,6 +988,9 @@ function chassisView(
     role,
     managementAddress,
     serial,
+    ...conditionOfNode(chassisNode),
+    ...missingOf(chassisNode, 'Chassis.missing_since'),
+    ...warrantyOf(chassisNode, 'Chassis.warranty_end'),
     psuInlets,
     singleFed,
     oneFitted,
@@ -983,6 +1001,20 @@ function chassisView(
     drawnModel: drawnModelOf(chassisNode),
     ...(catalogueModel?.cardSlots?.length ? { cardSlots: catalogueModel.cardSlots.map((s) => s.name) } : {}),
   };
+}
+
+/** ADR-0110: the "not found since" mark and the condition, only when recorded. */
+function missingOf(node: GraphNode | undefined, key: string): { missingSince?: string } {
+  const since = fieldString(node, key);
+  return since === null ? {} : { missingSince: since };
+}
+function warrantyOf(node: GraphNode | undefined, key: string): { warrantyEnd?: string } {
+  const end = fieldString(node, key);
+  return end === null ? {} : { warrantyEnd: end };
+}
+function conditionOfNode(node: GraphNode): { condition?: string } {
+  const condition = fieldString(node, 'Chassis.condition');
+  return condition === null ? {} : { condition };
 }
 
 /** A shelf's or wall's device as `chassisView` reads it, spread into its occupant or fixture. */
@@ -1063,6 +1095,7 @@ function occupantView(
     xMm,
     yMm,
     ...(catalogueModel?.sizeMm ? { sizeMm: catalogueModel.sizeMm } : {}),
+    ...missingOf(node, 'PassiveNode.missing_since'),
     ports,
     sketch: passiveFields.model === undefined && hasPorts.length > 0,
   };
@@ -1091,6 +1124,7 @@ function shelfView(
     positionU: mountedFields.positionU ?? 1,
     heightU,
     slots: passiveFields.slots ?? null,
+    ...missingOf(node, 'PassiveNode.missing_since'),
     occupants,
   };
 }
@@ -1163,7 +1197,8 @@ function fixtureView(
     })
     .filter((f): f is FixtureView => f !== undefined);
 
-  return { id: itemId, kind, label, model, form, xMm, yMm, ports, psuInlets, fixtures, ...(kind === 'chassis' ? withChassis(doc, itemId, catalogue, closetRackIds) : {}) };
+  const marked = kind === 'passive' ? missingOf(node, 'PassiveNode.missing_since') : {};
+  return { id: itemId, kind, label, model, form, ...marked, xMm, yMm, ports, psuInlets, fixtures, ...(kind === 'chassis' ? withChassis(doc, itemId, catalogue, closetRackIds) : {}) };
 }
 
 function surfaceView(

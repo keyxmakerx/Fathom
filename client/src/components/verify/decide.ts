@@ -1,4 +1,4 @@
-// Accepting a finished count (ADR-0094 decision 5): the notes it proposes are written as ONE undo
+// Accepting a finished count (ADR-0094 decision 5): the marks and notes it proposes are written as ONE undo
 // step through the ordinary document functions, saved, and only then is the count marked accepted on
 // the server. If the edit or its save fails the count is not marked accepted and stays waiting. The
 // count is re-read first, so a count someone else just decided is not applied a second time.
@@ -52,8 +52,8 @@ export async function acceptCount(deps: AcceptDeps, count: Pick<CountView, 'id' 
       ok: false,
       reload: decided.conflict === true,
       message: decided.conflict
-        ? 'The notes were added, but someone else decided the count first. It has been reloaded; check it before accepting again.'
-        : `The notes were added, but the count could not be marked accepted (${decided.refused}). Undo the edit, or accept again.`,
+        ? 'The changes were made, but someone else decided the count first. It has been reloaded; check it before accepting again.'
+        : `The changes were made, but the count could not be marked accepted (${decided.refused}). Undo the edit, or accept again.`,
     };
   }
   return { ok: true, count: decided, wrote, skipped };

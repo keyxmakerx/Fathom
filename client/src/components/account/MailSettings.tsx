@@ -28,6 +28,12 @@ export const KIND_LABEL: Record<NoticeKind, string> = {
   work_due: 'Your work is due tomorrow',
   order_placed: 'A receipt for an order you place',
   order_done: 'Your order is finished',
+  warranty_ending: 'A warranty is ending',
+};
+
+/** A line under a kind whose name does not say enough. */
+export const KIND_HINT: Partial<Record<NoticeKind, string>> = {
+  warranty_ending: 'Items in designs you can draw in, 30 days and 7 days before the end.',
 };
 
 const HOW_LABEL: Record<How, string> = { now: 'At once', digest: 'Daily', off: 'Off' };
@@ -115,7 +121,10 @@ export function MailSettingsView({ data, busy, note, refusal, onAdd, onForget, o
         <tbody>
           {NOTICE_KINDS.map((k) => (
             <tr key={k}>
-              <th scope="row">{KIND_LABEL[k]}</th>
+              <th scope="row">
+                {KIND_LABEL[k]}
+                {KIND_HINT[k] ? <span className="account-mail__what">{KIND_HINT[k]}</span> : null}
+              </th>
               <td>
                 <div className="appearance__segments" role="radiogroup" aria-label={KIND_LABEL[k]}>
                   {HOWS.map((h) => (

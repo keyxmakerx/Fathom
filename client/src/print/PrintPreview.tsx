@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { faceplateItem, type Facing } from '../components/drawing/elevation';
-import { contentHeightMm, mmToPx, pageHeightMm, pageWidthMm, pxToMm, type PaperSize } from './paper';
+import { DocumentMeasure, DocumentPage } from './DocumentPage';
+import { paginateDocument, type DocumentPageRows, type DocumentSheet } from './documents';
+import { PAPER_SIZE_NAMES, contentHeightMm, documentContentHeightMm, mmToPx, pageHeightMm, pageWidthMm, pxToMm, type PaperSize } from './paper';
 import {
   ELEVATION_CAPTION_MM,
   NOTE_MARGIN_TOP_MM,
@@ -66,10 +68,15 @@ interface ImagePageContent {
   dataUrl: string;
 }
 
-type PageContent = RackPageContent | TablePageContent | ImagePageContent;
+interface DocumentPageContent extends DocumentPageRows {
+  kind: 'document';
+  sheet: DocumentSheet;
+}
+
+type PageContent = RackPageContent | TablePageContent | ImagePageContent | DocumentPageContent;
 
 interface FinalPage {
-  section: PrintSection;
+  section: PrintSection | 'document';
   content: PageContent;
   heading: SheetHeading;
   titleBlock: TitleBlock;
@@ -93,10 +100,17 @@ function measureRowHeights(container: HTMLElement): Map<string, number> {
 
 function buildFinalPages(job: PrintJob, heights: Map<string, number>): FinalPage[] {
   const capacityPx = mmToPx(contentHeightMm(job.paper));
-  const built: { section: PrintSection; content: PageContent; heading: SheetHeading }[] = [];
+  const built: { section: FinalPage['section']; content: PageContent; heading: SheetHeading }[] = [];
 
   job.sheets.forEach((sheet, sheetIndex) => {
-    if (sheet.kind === 'rack') {
+    if (sheet.kind === 'document') {
+      const h = (name: string) => heights.get(`${sheetIndex}:${name}`) ?? 0;
+      const measured = { head: h('head'), cont: h('cont'), thead: h('thead'), rows: sheet.rows.map((_, i) => h(`r${i}`)), tail: h('tail') };
+      // Two millimetres spare, for the rounding of a row's borders.
+      for (const rows of paginateDocument(measured, mmToPx(documentContentHeightMm(job.paper) - 2))) {
+        built.push({ section: sheet.section, content: { kind: 'document', sheet, ...rows }, heading: sheet.heading });
+      }
+    } else if (sheet.kind === 'rack') {
       const theadPx = heights.get(`${sheetIndex}:thead`) ?? 0;
       const notePx = sheet.hideSensitive ? (heights.get(`${sheetIndex}:note`) ?? 0) + mmToPx(NOTE_MARGIN_TOP_MM) : 0;
       const cablesShown = sheet.allCables.length > 0;
@@ -141,7 +155,9 @@ export function PageCounter({ job, onCounts }: { job: PrintJob; onCounts: (count
   useLayoutEffect(() => {
     if (!ref.current) return;
     const counts: Partial<Record<PrintSection, number>> = {};
-    for (const page of buildFinalPages(job, measureRowHeights(ref.current))) counts[page.section] = (counts[page.section] ?? 0) + 1;
+    for (const page of buildFinalPages(job, measureRowHeights(ref.current))) {
+      if (page.section !== 'document') counts[page.section] = (counts[page.section] ?? 0) + 1;
+    }
     onCounts(counts);
   }, [job]);
   return (
@@ -154,11 +170,18 @@ export function PageCounter({ job, onCounts }: { job: PrintJob; onCounts: (count
 export interface PrintPreviewProps {
   job: PrintJob;
   onClose: () => void;
+  /** Present for a document, which has no panel before it: the paper is chosen here. */
+  onPaper?: (paper: PaperSize) => void;
+}
+
+/** How much a page is shrunk on screen so that a phone shows all of its width. */
+function fitOnScreen(paper: PaperSize): number {
+  return Math.min(1, (window.innerWidth - 24) / mmToPx(pageWidthMm(paper)));
 }
 
 /** The panel's own "Print" click lands here: a hidden pass measures every
  * row's real height, then pure functions paginate from that. Ctrl+P prints. */
-export function PrintPreview({ job, onClose }: PrintPreviewProps) {
+export function PrintPreview({ job, onClose, onPaper }: PrintPreviewProps) {
   const [finalPages, setFinalPages] = useState<FinalPage[] | null>(null);
   const measureRef = useRef<HTMLDivElement>(null);
 
@@ -201,11 +224,29 @@ export function PrintPreview({ job, onClose }: PrintPreviewProps) {
   }, [onClose]);
 
   return (
-    <div className="print-preview" role="dialog" aria-label="Print preview" data-testid="print-preview">
+    <div
+      className={onPaper ? `print-preview print-preview--doc print-preview--${job.paper}` : 'print-preview'}
+      style={onPaper ? ({ '--print-fit': fitOnScreen(job.paper) } as CSSProperties) : undefined}
+      role="dialog"
+      aria-label="Print preview"
+      data-testid="print-preview"
+      // Fathom's own layer outside #root (`base.css`), so its controls keep their look.
+      data-fathom-layer={onPaper ? '' : undefined}
+    >
       <div className="print-preview__bar no-print">
         <span>
           {finalPages ? finalPages.length : '…'} page{finalPages?.length === 1 ? '' : 's'} {'·'} {job.paper} {'·'} Save as PDF is in the print dialog
         </span>
+        {onPaper && (
+          <label className="print-preview__paper">
+            Paper
+            <select value={job.paper} onChange={(e) => onPaper(e.target.value as PaperSize)}>
+              {PAPER_SIZE_NAMES.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          </label>
+        )}
         <button type="button" autoFocus onClick={() => window.print()} data-testid="print-preview-print">
           Print
         </button>
@@ -219,7 +260,13 @@ export function PrintPreview({ job, onClose }: PrintPreviewProps) {
       <div className="print-preview__pages">
         {finalPages == null
           ? null
-          : finalPages.map((page, i) => <Page key={i} page={page} paper={job.paper} blackAndWhite={job.blackAndWhite} />)}
+          : finalPages.map((page, i) =>
+              page.content.kind === 'document' ? (
+                <DocumentPage key={i} sheet={page.content.sheet} content={page.content} paper={job.paper} printedAt={job.meta.printedAt} page={page.titleBlock.page} of={page.titleBlock.of} />
+              ) : (
+                <Page key={i} page={page} paper={job.paper} blackAndWhite={job.blackAndWhite} />
+              ),
+            )}
       </div>
     </div>
   );
@@ -229,9 +276,15 @@ export function PrintPreview({ job, onClose }: PrintPreviewProps) {
  * — its own line-height and padding must apply, or a measured row reads about twice its real height. */
 function MeasuringPass({ job, containerRef }: { job: PrintJob; containerRef: React.RefObject<HTMLDivElement | null> }) {
   return (
-    <div ref={containerRef} className="print-page print-measure" style={{ width: `${pageWidthMm(job.paper)}mm` }}>
+    <div
+      ref={containerRef}
+      className={job.sheets.some((s) => s.kind === 'document') ? 'print-page print-page--doc print-measure' : 'print-page print-measure'}
+      style={{ width: `${pageWidthMm(job.paper)}mm` }}
+    >
       {job.sheets.map((sheet, i) =>
-        sheet.kind === 'rack' ? (
+        sheet.kind === 'document' ? (
+          <DocumentMeasure key={i} sheet={sheet} index={i} />
+        ) : sheet.kind === 'rack' ? (
           <div key={i}>
             <table className="print-table">
               <ColGroup widths={RACK_COLUMN_WIDTHS} />
@@ -265,6 +318,7 @@ function MeasuringPass({ job, containerRef }: { job: PrintJob; containerRef: Rea
   );
 }
 
+/** A design's page; a document draws its own (`DocumentPage`). */
 function Page({ page, paper, blackAndWhite }: { page: FinalPage; paper: PaperSize; blackAndWhite: boolean }) {
   const w = pageWidthMm(paper);
   const h = pageHeightMm(paper);
@@ -279,7 +333,7 @@ function Page({ page, paper, blackAndWhite }: { page: FinalPage; paper: PaperSiz
           <RackSheetContent content={page.content} paper={paper} blackAndWhite={blackAndWhite} />
         ) : page.content.kind === 'image' ? (
           <img className="print-view-image" src={page.content.dataUrl} alt={page.heading.title} data-testid="print-view-image" />
-        ) : (
+        ) : page.content.kind === 'document' ? null : (
           <table className="print-table print-table--cutsheet" data-testid={`print-${page.section}-table`}>
             <ColGroup widths={page.content.widths} />
             <tbody>

@@ -586,6 +586,60 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// A person on a team now, for Purchases (ADR-0111 decision 2.3).
+pub(crate) struct Membership {
+    pub team: String,
+    pub account: String,
+    pub act_id: String,
+    /// The `member_add` was signed by a Steward, not by a role on the team.
+    pub by_steward: bool,
+}
+
+/// Every counting, unrevoked `member_add` of a standing team that `keep` accepts.
+pub(crate) async fn live_memberships<'a>(
+    tx: &'a Transaction<'a>,
+    ring: &'a KeyRing,
+    state: &'a AuthorityState,
+    root_fpr: &'a [u8; 32],
+    pass: &'a Mutex<QuorumPass>,
+    keep: impl Fn(&TeamAct) -> bool,
+) -> Result<Vec<Membership>, AuthorityError> {
+    let walk = Walk::new(tx, ring, state, root_fpr, pass);
+    let mut out = Vec::new();
+    for a in walk
+        .acts()
+        .iter()
+        .filter(|a| a.act == ACT_MEMBER_ADD && keep(a))
+    {
+        let Some(account) = &a.subject_id else {
+            continue;
+        };
+        if walk.team_live(&a.team_id).await? && walk.live(a).await? {
+            out.push(Membership {
+                team: a.team_id.clone(),
+                account: account.clone(),
+                act_id: a.id.clone(),
+                by_steward: a.signer_authority == BY_STEWARD,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Does `team` stand now?
+pub(crate) async fn team_stands<'a>(
+    tx: &'a Transaction<'a>,
+    ring: &'a KeyRing,
+    state: &'a AuthorityState,
+    root_fpr: &'a [u8; 32],
+    pass: &'a Mutex<QuorumPass>,
+    team: &str,
+) -> Result<bool, AuthorityError> {
+    Walk::new(tx, ring, state, root_fpr, pass)
+        .team_live(team)
+        .await
+}
+
 /// What a team gave: the folder, the capability and the act that granted it.
 pub(crate) struct Through {
     pub scope: Option<String>,

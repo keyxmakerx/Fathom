@@ -133,6 +133,7 @@ pub fn rows(snap: &Snapshot) -> Vec<Row> {
                 place: String::new(),
                 addresses: Vec::new(),
                 ports: Vec::new(),
+                warranty: Vec::new(),
                 work: None,
                 touch: None,
                 point: None,

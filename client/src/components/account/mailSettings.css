@@ -16,8 +16,17 @@
 
 .account-mail__choices .appearance__segment {
   min-width: 64px;
+  white-space: nowrap;
 }
 
 .account-mail__hour {
   max-width: 10rem;
+}
+
+.account-mail__what {
+  display: block;
+  /* No wider than the longest kind, or the choices wrap. */
+  max-width: 20em;
+  color: var(--muted);
+  font-size: var(--t-small);
 }

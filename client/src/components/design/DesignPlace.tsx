@@ -64,6 +64,9 @@ import type { UpgradeTemplate } from '../firmware/upgradePlan';
 import { modelKey } from '../firmware/rows';
 import { EMPTY_STATE, carryInto, formatHash, parseHash } from '../inventory/listState';
 import { InventoryPlace } from '../inventory/InventoryPlace';
+import { CameFromContext, useCameFromAccess } from '../purchases/CameFrom';
+import { placeRequestFor, placeTaken } from '../purchases/placeRequest';
+import { PutBackNotice, usePutBackOffer } from '../purchases/PutBackNotice';
 import { PasteGateBoundary } from '../paste/PasteGateBoundary';
 import { RacksPlace } from '../racks/RacksPlace';
 import { useDesignEngine } from './useDesignEngine';
@@ -107,7 +110,7 @@ import { ScanSheet } from '../phone/ScanSheet';
 import { VerifyOffer } from '../verify/VerifyOffer';
 import { VerifySheet } from '../verify/VerifySheet';
 import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
-import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
+import { canvasSelectionOf, parseScannedText, scanHash, spareHash, type ScanTarget } from '../phone/scan';
 import { CloseButton } from '../ui/NavButtons';
 
 export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'children' | 'place'> {
@@ -126,6 +129,10 @@ export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | '
   scanRequest?: { designId: string; nodeId: string; /** A door label: `nodeId` is the Room on the floor plan, and this design is the closet it names. */ door?: boolean } | null;
   /** A label scanned in here that belongs to another design: the app opens that one. */
   onOpenScan?: (target: ScanTarget) => void;
+  /** Open a purchase on Home (ADR-0111): from "Came from", and after putting units in. */
+  onOpenPurchase?: (purchase: string) => void;
+  /** Start a purchase on Home for models short of the level kept (ADR-0111). */
+  onStartOrder?: (lines: { model: string; quantity: number }[]) => void;
 }
 
 /**
@@ -168,7 +175,7 @@ function failureSaid(doc: Document, error: unknown, press: 'undo' | 'redo', more
 }
 
 export function DesignPlace(props: DesignPlaceProps) {
-  const { organisationId, organisationName = '', designId, capability, scopeId, onZoomChange, onPlaceChange, openDevice, scanRequest, onOpenScan, ...shellProps } = props;
+  const { organisationId, organisationName = '', designId, capability, scopeId, onZoomChange, onPlaceChange, openDevice, scanRequest, onOpenScan, onOpenPurchase, onStartOrder, ...shellProps } = props;
   const session = useDesignSession(organisationId, designId, capability);
   // ADR-0091 as built: one checks engine for the design, shared by the Canvas and Inventory places so every view has Checks.
   const designEngine = useDesignEngine({ organisationId, designId });
@@ -185,6 +192,14 @@ export function DesignPlace(props: DesignPlaceProps) {
 
   const accountId = getSession()?.accountId ?? null;
   const accountAddress = getSession()?.address ?? null;
+
+  // Purchases, as this design's pages need it (ADR-0111): "Came from", and putting units back.
+  const purchaseAccess = useCameFromAccess(organisationId, designId, onOpenPurchase, onStartOrder);
+  const putBackOffer = usePutBackOffer(purchaseAccess);
+  // Units chosen on a slip, held until the sort panel showing them closes. Leaving the design drops them.
+  const [placeRequest, setPlaceRequest] = useState(() => placeRequestFor(designId));
+  useEffect(() => placeTaken(), []);
+  const placeRequestDone = useCallback(() => setPlaceRequest(null), []);
 
   // Home's Recent row remembers which designs this person opened, and opens a recent device on arrival.
   useEffect(() => {
@@ -460,6 +475,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         session.applyDocChange(undoBatch(doc, target.id, { actor: accountId, now: Date.now() }));
       }
       setUndoRefusal(null);
+      putBackOffer.undone(doc, target.id);
     } catch (error) {
       // A refused step is set aside, so the next press goes on. Any other failure may pass, and the step stays.
       const said = failureSaid(doc, error, 'undo', more, personName);
@@ -469,12 +485,13 @@ export function DesignPlace(props: DesignPlaceProps) {
     }
     // `undoCandidates` is read off `steps`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName]);
+  }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName, putBackOffer]);
 
   const handleRedo = useCallback(() => {
     if (!session.canDraw) return; // ADR-0052 §5: a reader redoes nothing, even via a stray Ctrl+Shift+Z
     if (doc == null || accountId == null || redoCandidate == null) return;
     const more = steps.redo.length > 1;
+    putBackOffer.dismiss();
     try {
       if (session.live.mode !== 'legacy') {
         const r = redoSkipping(doc, redoCandidate.id, { actor: accountId, now: Date.now() });
@@ -492,7 +509,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       if (error instanceof UndoConflictError) putAside(redoCandidate.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName]);
+  }, [doc, accountId, session, steps, putAside, sayOfPress, refusalSeen, personName, putBackOffer]);
 
   // Sign-off d49: a Steward puts back a colleague's change, as a new change naming whose it reverses. Refused by name
   // where later work depends on it, as Undo is; the server lets only a Steward of the folder save it.
@@ -875,7 +892,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       else setScanMessage('That plan is no longer in this design.');
       return;
     }
-    const hash = scanHash(scanDoc, scanRequest.nodeId);
+    const hash = scanHash(scanDoc, scanRequest.nodeId) ?? spareHash(scanDoc, scanRequest.nodeId);
     if (hash != null) {
       goToInventory(hash, true);
       // ADR-0094 decision 9: a label opened from the Camera app offers "Count it in …" to a person who has a count open.
@@ -1113,15 +1130,20 @@ export function DesignPlace(props: DesignPlaceProps) {
     offlineStrip: hasLiveNotices(session.live, 'down') ? (
       <LiveNotices live={session.live} part="down" onRetry={session.retryNow} onKeepTheirs={session.dismissOverwrite} onPutMineBack={session.putMineBack} onDismissNote={session.dismissNote} />
     ) : null,
-    notices: hasLiveNotices(session.live, 'rest') ? (
-      <LiveNotices
-        part="rest"
-        live={session.live}
-        onKeepTheirs={session.dismissOverwrite}
-        onPutMineBack={session.putMineBack}
-        onDismissNote={session.dismissNote}
-      />
-    ) : null,
+    notices:
+      hasLiveNotices(session.live, 'rest') || putBackOffer.state != null ? (
+        <>
+          <PutBackNotice offer={putBackOffer} saving={session.live.pendingCount > 0} />
+          <LiveNotices
+            part="rest"
+            live={session.live}
+            onKeepTheirs={session.dismissOverwrite}
+            onPutMineBack={session.putMineBack}
+            onDismissNote={session.dismissNote}
+            onAnswerRestore={session.answerRestore}
+          />
+        </>
+      ) : null,
     search,
     trail,
     selectionKey: selectedId,
@@ -1195,7 +1217,7 @@ export function DesignPlace(props: DesignPlaceProps) {
     const when = whenLabel(history.saves?.find((s) => s.designVersion === pickedSave.version)?.atUnix ?? 0);
     if (doc == null || accountId == null) return;
     // Real ops, so a live session sends it and peers see an ordinary change.
-    session.applyDocChange(restoreTo(doc, pickedSave.doc, `Restored the save from ${when}`, { actor: accountId, now: Date.now() }));
+    session.applyRestore(restoreTo(doc, pickedSave.doc, `Restored the save from ${when}`, { actor: accountId, now: Date.now() }));
     setHistoryOpen(false);
   };
   // Sign-off r60: names in a save's Changed line, read off that save's own document. Only what can still be
@@ -1439,6 +1461,9 @@ export function DesignPlace(props: DesignPlaceProps) {
         organisationId={organisationId}
         loadFirstSave={loadFirstSave}
         verify={verify}
+        placeRequest={placeRequest?.designId === designId ? placeRequest : null}
+        onPlaceRequestDone={placeRequestDone}
+        onOpenPurchase={onOpenPurchase}
       />
     );
 
@@ -1461,6 +1486,7 @@ export function DesignPlace(props: DesignPlaceProps) {
           <PaletteRegistryContext.Provider value={paletteRegistry}>
             <DocsContext.Provider value={docs.api}>
               <LearnContext.Provider value={learn.api}>
+                <CameFromContext.Provider value={purchaseAccess}>
                 <CollabContext.Provider value={collab}>
                   <WorkPlaceContext.Provider value={workPlace}>
                     <ElementHistoryContext.Provider value={elementHistory}>
@@ -1468,6 +1494,7 @@ export function DesignPlace(props: DesignPlaceProps) {
                     </ElementHistoryContext.Provider>
                   </WorkPlaceContext.Provider>
                 </CollabContext.Provider>
+                </CameFromContext.Provider>
               </LearnContext.Provider>
             </DocsContext.Provider>
           </PaletteRegistryContext.Provider>

@@ -2,6 +2,7 @@
 // page split needs measured heights, so that stays in `PrintPreview.tsx`.
 import { rackDevices, type CableView, type ChassisView, type RackView, type ShelfView } from '../document/view';
 import type { CutSheetDevice } from './cutSheet';
+import type { DocumentSheet } from './documents';
 import { cutSheetBodyRows, cutSheetColumnHeaderRow, type CutSheetBodyRow, type CutSheetTableRow } from './cutSheetTable';
 import type { PaperSize } from './paper';
 import { allCableLines, elevationCableLines, rackDeviceRows, type ElevationCableLine, type RackDeviceRow } from './rackSheet';
@@ -74,7 +75,7 @@ export interface ImageSheetUnpaginated {
   heading: SheetHeading;
 }
 
-export type SheetUnpaginated = RackSheetUnpaginated | TableSheetUnpaginated | ImageSheetUnpaginated;
+export type SheetUnpaginated = RackSheetUnpaginated | TableSheetUnpaginated | ImageSheetUnpaginated | DocumentSheet;
 
 export interface PrintJob {
   sheets: SheetUnpaginated[];

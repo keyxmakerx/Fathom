@@ -1,0 +1,108 @@
+/* ADR-0110: an ended or close warranty, in words as well as colour. */
+.warranty-soon {
+  color: var(--caution);
+  font-weight: 700;
+}
+
+.warranty-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s2);
+  min-width: 0;
+}
+
+.warranty-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  margin: var(--s1) 0 var(--s2);
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--ink);
+  background: var(--surface-2);
+  font-size: var(--t-small);
+}
+
+.inv-list > .warranty-copy {
+  margin: var(--s2) var(--s3) 0;
+}
+
+.warranty-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--t-small);
+}
+
+.warranty-list__head,
+.warranty-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.4fr) minmax(0, 1.2fr);
+  gap: var(--s2);
+  align-items: start;
+  padding: var(--s1) 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.warranty-list__head {
+  border-top: 0;
+  border-bottom: 2px solid var(--ink);
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.warranty-list__row span {
+  overflow-wrap: anywhere;
+}
+
+.warranty-list__item,
+.warranty-list__end {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.warranty-list__item .btn-link {
+  align-self: flex-start;
+  text-align: left;
+}
+
+.warranty-list__what {
+  color: var(--muted);
+  font-size: var(--t-micro);
+}
+
+@media (max-width: 720px) {
+  .warranty-list__head {
+    display: none;
+  }
+
+  .warranty-list__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    border: 1px solid var(--hairline);
+    padding: var(--s2);
+    margin-bottom: var(--s2);
+  }
+
+  .warranty-list__item {
+    grid-column: 1 / -1;
+  }
+
+  .warranty-list__row > :nth-child(2),
+  .warranty-list__row > :nth-child(3) {
+    grid-column: 1;
+    color: var(--muted);
+  }
+
+  .warranty-list__end {
+    grid-column: 2;
+    grid-row: 2 / span 2;
+    text-align: right;
+  }
+}

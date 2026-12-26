@@ -20,7 +20,6 @@ import {
   removeStore,
   reserve,
   reservedFor,
-  retire,
   sendToRepair,
   setStockLevel,
   sparesFor,
@@ -33,6 +32,7 @@ import {
   storeView,
   swapFromStock,
   takeFromStock,
+  writeOff,
 } from './stock';
 import { createIssue, TYPED_AS_WRITTEN as gate } from './issues';
 import { addStep, createPlan } from './plans';
@@ -160,7 +160,7 @@ describe('stock', () => {
     expect(stockItem(used, ids[2])!.count).toBe(32);
     expect(() => takeFromStock(used, ids[2], 40, by)).toThrow('only 32');
     expect(stockItem(takeFromStock(used, ids[2], 32, by), ids[2])).toBeNull();
-    const dead = retire(doc, ids[0], by);
+    const dead = writeOff(doc, ids[0], { reason: 'broken' }, by);
     expect(listStock(dead, { states: ['retired'] }).map((i) => i.serial)).toEqual(['AVP1001']);
     expect(storeView(dead, cupboardStore(dead))!.bins.flatMap((b) => b.items).some((i) => i.id === ids[0])).toBe(false);
   });

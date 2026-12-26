@@ -252,3 +252,56 @@ together (ADR-0079).
    tray opens that design at the far port.
 4. In the far design, link that port back the same way. Until you do, Checks note the link as
    one-sided, and a trace from the far side stops at its edge.
+
+## 16. Order spares, receive them and put them on the shelf
+
+You need Purchases access with **Edit** to order, and **Receive** to do the rest.
+
+1. In a design's **Inventory**, open **Parts › On hand**. Where it says a model is below the level you keep,
+   press **Start an order**. Home opens a new purchase with the quantity short of each model.
+2. Choose a supplier, add the PO number if there is one, and press **Add the purchase**. Prices go on each
+   line with **Change**.
+3. When a box arrives, open the purchase and press **Receive a slip**. Type the slip number, or tick
+   **Not on the box**. Give this slip's count on each line and its serials: type them, scan them on a
+   phone, or press **Paste the lines**. A serial count that does not match warns and does not stop you.
+4. Press **Receive**. Whatever did not come stays owed, and the next slip counts against it.
+5. On the slip, press **Items**, then **Put items into a design**. Choose the items and the design. The design
+   opens with them ready to sort: say what each one is, choose a store, and press the button. **Undo** takes
+   them out again as one step.
+
+Someone who can read a design but not draw in it sends the items to its Unsorted instead. If you undo a
+placing and the items are back on the shelf unopened, press **Put back to waiting** so they can be placed again.
+
+## 17. Decide who can see purchases
+
+A Steward of the whole organisation does this, in the browser that holds their signing key.
+
+1. On Home, open **Purchases** and press **Who can see purchases**, then **Give access**.
+2. Choose a person or a team. **Receive** shows purchases without prices and records what arrives. **Read** adds
+   prices and order files. **Edit** also creates and changes purchases. A team can hold Receive only.
+3. Press **Sign and give access**.
+
+Someone added to a team later is not covered until a Steward presses **Sign again to include them**. **Take away**
+ends access at once, also what a team would give that person.
+
+## 18. Print an order, a packing slip or a write-off record
+
+1. For an order, open the purchase and press **Print the order**. You need **Read** or **Edit**.
+2. For a packing slip, open the purchase and press **Print the slip** on that slip. It shows no price, so
+   **Receive** is enough.
+3. For a write-off record, open the written-off item on **Parts › On hand** and press **Print the write-off record**.
+4. In the preview choose the paper, press **Print**, and choose **Save as PDF** in the browser's dialog if you
+   want a file.
+
+## 19. Record when a warranty ends, and be reminded
+
+1. Open a spare on **Parts › On hand**, or a device's page, and set **Warranty ends** to the last day covered.
+   A card's date is beside its serial, and so is a power supply's, on the device's **Ports** tab. An ended or
+   close date is said in words.
+2. Fit the spare, or take the part out again: the date goes with it. A fitted optic has nowhere to keep one.
+3. If you kept these dates in a field of your own called "Warranty end", the lists offer **Copy dates into
+   Warranty ends**. It fills only the empty ones, keeps your field, and **Undo** takes it back.
+4. Home › **Work** lists what ends in the next 90 days and what ended in the last 30. Press a name to open it.
+5. Under **Your account › Mail**, choose **At once**, **Daily** or **Off** for **A warranty is ending**. The
+   mail comes 30 and 7 days before, to people who can draw in the design, and says only how many items. Your
+   server needs mail set up; the list does not.

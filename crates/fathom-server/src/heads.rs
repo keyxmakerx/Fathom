@@ -68,6 +68,9 @@ pub struct Applied {
     pub stop_facts: Vec<crate::plan_stops::StartFacts>,
     /// What the change says, for a shipped trail entry (sign-off d49).
     pub facts: crate::log_ship::facts::ChangeFacts,
+    /// The nodes this change makes live, or adds, by comparing the design before and after
+    /// (ADR-0111 7.3): the caller looks them up among the ids Purchases gave out.
+    pub arrivals: Vec<crate::purchase_placing::Arrival>,
 }
 
 /// In-memory bytes are several times the serialised size.
@@ -256,6 +259,8 @@ impl Shard {
         let renamed_tags = fathom_workspace::tags::tags_renamed(&head.graph, &next);
         let stop_facts = crate::plan_stops::start_facts(&next, &starting);
         let facts = crate::log_ship::facts::facts(&head.graph, &next, &doc);
+        // Taken before `next` is compacted for a checkpoint.
+        let arrivals = crate::purchase_placing::arrivals(&head.graph, &next);
         let mut cost = head.cost.saturating_add(change.len() * COST_FACTOR);
         // A checkpoint is only worth having if it reads back; one that does
         // not is skipped (the change itself still stands) and logged. It is
@@ -301,6 +306,7 @@ impl Shard {
             renamed_tags,
             stop_facts,
             facts,
+            arrivals,
         })
     }
 }

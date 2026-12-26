@@ -62,13 +62,15 @@ import { linkTarget } from './links';
 import { listKey, loadMemory, saveMemory, type ListMemory } from './listView';
 import { parseHash, placeLabel, type ListState } from './listState';
 import { FindBox } from './FindBox';
-import { buildSearchIndex, type Hit } from './search';
+import { buildSearchIndex, stockSearchRows, type Hit } from './search';
 import { useWorkKinds } from './useWorkKinds';
 import { WhereBar } from './WhereBar';
 import { CountPage, CountsList } from '../verify/CountsPage';
 import { ReceiveSheet } from '../receive/ReceiveSheet';
 import { UnsortedPage } from '../receive/UnsortedPage';
 import { useUnsorted } from '../receive/useUnsorted';
+import { useOffers } from '../receive/useOffers';
+import type { PlaceRequest } from '../purchases/placeRequest';
 import { ReceiveOrder } from '../receive/receiveOrder';
 import { useReceiving } from '../receive/useReceiving';
 import type { VerifyApi } from '../verify/useVerify';
@@ -113,6 +115,8 @@ import { EmptyState } from '../ui/EmptyState';
 import { SkeletonRows } from '../ui/Skeleton';
 import { loadSheet, saveSheet } from './sheetPref';
 import { StockPanel, StoreBinPage } from './StockPanel';
+import { WarrantyCopyOffer } from '../warranty/WarrantyCopyOffer';
+import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
 import { TagsPanel } from './TagsPanel';
 import { listTags } from '../../document/tags';
 import { saveLook } from '../drawing/look';
@@ -183,6 +187,10 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   accountId: string | null;
   /** The organisation the design is in, for the corrections store. */
   organisationId: string;
+  /** Units chosen on a slip to put into this design (ADR-0111): Unsorted opens holding them. */
+  placeRequest?: PlaceRequest | null;
+  onPlaceRequestDone?: () => void;
+  onOpenPurchase?: (purchase: string) => void;
   /** Ids an open AI idea names, marked in the list (ADR-0072 decision 7). */
   aiTargets?: ReadonlySet<string>;
   /** The design as its first save made it, for the Sample chip's reset. */
@@ -242,7 +250,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onOpenPlan, onShowFilter, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onOpenPlan, onShowFilter, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, placeRequest, onPlaceRequestDone, onOpenPurchase, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -307,6 +315,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     if (shared.error) setNotice(shared.error);
   }, [shared.error]);
   const unsorted = useUnsorted(organisationId, verify ? (session.designId ?? undefined) : undefined);
+  const offers = useOffers(organisationId, verify ? (session.designId ?? undefined) : undefined);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -493,7 +502,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     maintenance: scopedCount(plansList),
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
-    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length : 0,
+    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length + offers.list.length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -506,14 +515,32 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   const searchIndex = useMemo(
     () =>
       findArmed || ls.find
-        ? buildSearchIndex({ devices: rowsByKind.devices ?? [], ports: rowsByKind.ports ?? [], racks: rowsByKind.racks ?? [], cables: rowsByKind.cables ?? [], idx: placeIdx, prefixes: background?.prefixData, vlans: background?.vlans })
+        ? buildSearchIndex({ devices: rowsByKind.devices ?? [], ports: rowsByKind.ports ?? [], racks: rowsByKind.racks ?? [], cables: rowsByKind.cables ?? [], idx: placeIdx, prefixes: background?.prefixData, vlans: background?.vlans, stock: doc ? stockSearchRows(doc) : [] })
         : null,
-    [findArmed, ls.find, rowsByKind, placeIdx, background],
+    [findArmed, ls.find, rowsByKind, placeIdx, background, doc],
   );
+  // The stock item find asked for: On hand opens it.
+  const [stockFocus, setStockFocus] = useState<string | undefined>(undefined);
+  // An address naming one spare (the Work tab's warranties) opens it in On hand, as find does.
+  const spareAsked = kind === 'parts' && openKey?.startsWith('stock-item:') ? openKey : null;
+  useEffect(() => {
+    if (spareAsked === null) return;
+    setStockFocus(spareAsked);
+    setOnHand(true);
+    go({ open: '' }, 'replace');
+    // Only a new ask; `go` and the setter are not what it waits for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spareAsked]);
   const openHit = (h: Hit) => {
     setPrefs(null);
     setNotice(null);
     setAdding(null);
+    if (h.row.key.startsWith('stock-item:')) {
+      setStockFocus(h.row.key);
+      setOnHand(true);
+      push({ kind: 'parts', q: '', sorts: [], view: '', open: '', tab: '', find: '' });
+      return;
+    }
     push({ kind: h.kind, q: '', sorts: [], view: '', open: h.row.key, tab: '', find: '' });
   };
 
@@ -670,11 +697,19 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   }, [onPrintableChange, doc, kind, kindLabel, columns, rows, q]);
 
   const switchKind = (next: Kind) => {
+    setStockFocus(undefined);
     push({ kind: next, q: '', sorts: [], view: '', open: '', tab: '' });
     setPrefs(null);
     setNotice(null);
     setAdding(null);
   };
+  // What was chosen on a slip is sorted on Unsorted, so this place goes there as it arrives.
+  const asked = placeRequest ?? null;
+  useEffect(() => {
+    if (asked !== null) switchKind('unsorted');
+    // Once for each request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
 
   const openPage = (row: InvRow) => {
     push({ open: row.key, tab: '' }, { lastOpened: row.key });
@@ -797,8 +832,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
 
   const checkedRows = rows.filter((r) => checked.has(r.key));
 
+  // ADR-0110: the write-off dialog, opened from a device's menu or its page.
+  const [writingOff, setWritingOff] = useState<WriteOffTarget | null>(null);
+  const onWriteOff = canDraw ? (chassisId: string, keep: boolean) => setWritingOff({ kind: 'device', chassisId, keep }) : undefined;
+
   const editorActions = {
     onEdit: canDraw ? handleEdit : undefined,
+    onWriteOff,
     // A link inside a page is a history entry like any other, so the browser's Back works.
     onSelect: (s: Selection) => {
       const t = linkTarget(s);
@@ -994,6 +1034,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       : undefined,
     onRemoveDevice: canDraw ? (id) => void handleEdit(removeDeviceChange(id)) : undefined,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
+    onWriteOff,
     ...deviceMenuActions({
       doc: doc ?? null,
       view,
@@ -1112,6 +1153,9 @@ export function InventoryPlace(props: InventoryPlaceProps) {
       doing={doc != null ? doing : undefined}
     >
       {labels ? <LabelsPreview items={labels.items} note={labels.note} cables={labels.cables} brotherRows={labels.brotherRows} onClose={() => setLabels(null)} /> : null}
+      {writingOff != null && doc != null ? (
+        <WriteOffDialog doc={doc} target={writingOff} actor={actorOpts} onApply={applyDocChange} onClose={() => setWritingOff(null)} />
+      ) : null}
       {receiving.open && verify ? <ReceiveSheet store={unsorted} place={receiving.place} order={receiving.order} onClose={receiving.close} /> : null}
       {doc == null ? (
         <div className="inventory-place__loading">{loadError ?? <SkeletonRows label="Opening the design…" rows={9} />}</div>
@@ -1188,15 +1232,20 @@ export function InventoryPlace(props: InventoryPlaceProps) {
               ) : (
                 <UnsortedPage
                   store={unsorted}
+                  offers={offers}
+                  request={placeRequest}
+                  onRequestDone={onPlaceRequestDone}
+                  onOpenPurchase={onOpenPurchase}
+                  catalogue={catalogue}
                   doc={doc}
-                  getDoc={() => liveDoc.current}
+                  getDoc={() => session.currentDoc?.() ?? liveDoc.current}
                   canDraw={canDraw}
                   accountId={accountId ?? ''}
                   actor={ctx.actor ?? undefined}
                   organisationId={organisationId}
                   designId={session.designId}
                   premisesId={addTo}
-                  apply={(next) => session.applyAndConfirm(next)}
+                  apply={(next, onRefused) => session.applyAndConfirm(next, onRefused)}
                   onReceive={receiving.start}
                   receiveInto={receiving.place?.label ?? null}
                 />
@@ -1251,7 +1300,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
               <ReceiveOrder.Provider value={verify ? receiving.startOrder : null}>
-                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} />
+                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} focus={stockFocus} designId={session.designId ?? undefined} />
               </ReceiveOrder.Provider>
             </div>
           ) : kind === 'everywhere' ? (
@@ -1319,6 +1368,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             <div className="inv-list">
               {refusal}
               {kind === 'parts' ? <PartsSwitch onHand={onHand} onChange={setOnHand} /> : null}
+              {doc && (kind === 'devices' || kind === 'parts') ? <WarrantyCopyOffer doc={doc} defs={fieldDefs} canDraw={canDraw} apply={applyDocChange} actor={actorOpts} /> : null}
               <ListHead
                 title={currentView ? `${kindLabel} › ${currentView.name}` : kindLabel}
                 shown={rows.length}

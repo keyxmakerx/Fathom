@@ -1,13 +1,14 @@
 // Proves INV-3 (#376, ADR-0096) against the real compiled client: On hand lists In transit; an order is marked
 // Shipped with a carrier and tracking number (typed only); a shipment arrives into a store and bin; a switch on
-// order arrives as a device to place on the canvas; the level line says what is on order and in transit. Light,
-// dark and phone. Usage: node scripts/drive-shipments.mjs  (FATHOM_SHOTS picks the screenshot dir)
+// order arrives as a device to place on the canvas; the level line says what is on order and in transit. A
+// spare written off prints its record (step 3). Light, dark and phone. Usage: node scripts/drive-shipments.mjs  (FATHOM_SHOTS picks the screenshot dir)
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check, fails, waitForServer } from './drive-lib/kit.mjs';
+import { A4_POINTS, printedPages } from './drive-lib/printed.mjs';
 import { copyHarness, freePort, harnessFiles } from './drive-lib/run.mjs';
 
 const pw = await import(
@@ -194,6 +195,50 @@ try {
     await chip(page, 'In transit').click();
     check('phone: In transit lists the DHL shipment', /DHL/.test(await page.locator('.stock__row').first().innerText()));
     await shotOf(page)('inv3-08-phone.png');
+    await page.context().close();
+  }
+
+  // A spare written off, and its record printed.
+  {
+    const page = await open({ viewport: { width: 1280, height: 900 } });
+    const spare = page.locator('.stock__row[data-state=spare] .stock__row-head').first();
+    const spareWords = (await spare.locator('.stock__row-name').innerText()).split(/\s*×|\n/)[0].trim();
+    await spare.click();
+    check('a spare has no write-off record to print', (await page.getByRole('button', { name: 'Print the write-off record' }).count()) === 0);
+    await page.getByTestId('stock-item-detail').getByRole('button', { name: /^Write off/ }).click();
+    const dialog = page.getByTestId('write-off');
+    await dialog.getByRole('button', { name: 'Broken', exact: true }).click();
+    await dialog.getByLabel('Note, if you want one').fill('Made-up note: <dropped> & cracked');
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    const count = dialog.getByLabel('How many');
+    if ((await count.count()) === 1) await count.fill('1');
+    await dialog.getByRole('button', { name: 'Write it off' }).click();
+    await chip(page, 'Written off').click();
+    const written = page.locator('.stock__row-head').first();
+    await written.waitFor();
+    // It may still be open from before it was written off.
+    if ((await written.getAttribute('aria-expanded')) !== 'true') await written.click();
+    const press = page.getByRole('button', { name: 'Print the write-off record' });
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      for (const [suffix, size] of [[scheme, { width: 1280, height: 900 }], [`phone-${scheme}`, { width: 390, height: 844 }]]) {
+        await page.setViewportSize(size);
+        await press.scrollIntoViewIfNeeded();
+        await shotOf(page)(`3-print-write-off-button-${suffix}.png`);
+        await press.click();
+        await page.getByTestId('print-preview').getByTestId('print-page').waitFor();
+        await page.waitForTimeout(400);
+        await shotOf(page)(`3-print-write-off-${suffix}.png`);
+        await page.getByTestId('print-preview-close').click();
+      }
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await press.click();
+    const out = await printedPages(page, tmpdir(), 'write-off');
+    check('the record is one A4 sheet with the item, reason, note, wiping, who and when',
+      out.sheets === 1 && out.paper === A4_POINTS && out.pages[0].cut === 0 && out.text.includes(spareWords) &&
+        [/Write-off record/, /Serial/, /Reason Broken/, /Data wiped Yes/, /Written off \d{1,2} \w{3} \d{4}/, /By \S/, /<dropped> & cracked/, /Page 1 of 1/].every((w) => w.test(out.text)),
+      `${out.sheets} ${out.paper} ${out.text}`);
     await page.context().close();
   }
 

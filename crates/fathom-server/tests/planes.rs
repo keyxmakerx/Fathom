@@ -84,6 +84,9 @@ const OPERATOR_MAY_SELECT: &[&str] = &[
     // freeze's reason (0139) is sealed the same way.
     "plan_rules",
     "plan_approvals",
+    // Purchase grants (0323, ADR-0111): part of the authority head, as team_acts. Words,
+    // fingerprints and seals. The Purchases tables themselves are not readable.
+    "purchase_grants",
 ];
 
 /// Every privilege that is not `SELECT`. The operator plane holds none of

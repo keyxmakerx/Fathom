@@ -43,7 +43,7 @@ import {
   type Document,
   type GraphNode, fieldStr } from './model';
 import { memberInterfaces } from './portTies';
-import { reservedFor, swapFromStock, type OldPartTo } from './stock';
+import { missingSinceOf, reservedFor, setMissing, swapFromStock, type OffReason, type OldPartTo, type Wiped } from './stock';
 import { truncateUtf8 } from './undo';
 
 interface Actor {
@@ -294,6 +294,8 @@ function swapPart(doc: Document, e: Extract<StepEdit, { t: 'part' }>, opts?: Act
       working = setOptic(working, e.id, { ...had, ...(model !== '' ? { part: model } : {}), ...(serial !== '' ? { serial } : {}) }, opts);
     }
   }
+  // The new part is in: a "not found" mark on the old one does not carry to it.
+  if (missingSinceOf(working, e.id) !== null) working = setMissing(working, e.id, null, opts);
   const folded = foldFrom(working, from);
   const last = folded.batches.length - 1;
   return { ...folded, batches: [...folded.batches.slice(0, last), { ...folded.batches[last]!, label: 'swap part' }] };
@@ -929,10 +931,17 @@ function relabelLast(doc: Document, from: number, label: string): Document {
 export interface MarkDoneOptions extends Actor {
   /** Dry-runs the step's edit against the checks (`OP_CHECK_GESTURE`). Required, so no caller skips it. */
   check: StepCheck;
-  /** A swap step with a spare reserved for it (ADR-0076): where the part that comes out goes. Left out, it is
-   * retired, so it is never counted as a spare nobody checked; the Inventory moves it on. */
+  /** A swap step with a spare reserved for it (ADR-0076): where the part that comes out goes. The screen asks
+   * (ADR-0110). Left out, it is kept as a spare with a note that nobody checked it: nothing is written off
+   * without being told. */
   oldPartTo?: OldPartTo;
+  /** With `oldPartTo: 'retired'`: why it is written off (required), and whether its data was wiped. */
+  reason?: OffReason;
+  wiped?: Wiped;
 }
+
+/** The note on a part that came out of a swap when nobody said where it goes. */
+export const UNCHECKED_SWAP_NOTE = 'Came out in a swap, not checked';
 
 /** Applies the step's edit through the normal command, then marks it done: one undo step. A swap step with a
  * spare reserved for it fits that spare from stock, so the spare leaves stock and the old part goes in. */
@@ -948,7 +957,14 @@ export function markDone(doc: Document, stepId: string, opts: MarkDoneOptions): 
   const spare = step.edit?.t === 'part' ? reservedFor(doc, stepId) : null;
   const applied =
     spare && step.edit?.t === 'part'
-      ? swapFromStock(doc, step.edit.id, spare.id, { actor: opts.actor, now, oldTo: opts.oldPartTo ?? 'retired' })
+      ? swapFromStock(doc, step.edit.id, spare.id, {
+          actor: opts.actor,
+          now,
+          oldTo: opts.oldPartTo ?? 'spare',
+          ...(opts.oldPartTo === undefined ? { note: UNCHECKED_SWAP_NOTE } : {}),
+          reason: opts.reason,
+          wiped: opts.wiped,
+        })
       : step.edit
         ? applyEdit(doc, step.edit, { actor: opts.actor, now })
         : doc;

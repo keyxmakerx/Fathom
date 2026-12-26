@@ -668,7 +668,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 54;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 56;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -12491,6 +12491,7 @@ async fn estate_search_keeps_its_answers_and_an_older_rebuild_never_wins() {
         place: String::new(),
         addresses: Vec::new(),
         ports: Vec::new(),
+        warranty: Vec::new(),
         work: None,
         touch: None,
         point: None,
@@ -16822,4 +16823,347 @@ async fn the_count_stops_short_when_its_budget_is_spent_and_says_where_to_go_on(
     }
     // Every design was looked at once, and the answers add up to the whole.
     assert_eq!((requests, checked, with_metadata), (3, 3, 6));
+}
+
+// ---------------------------------------------------------------------------
+// Warranties ending (ADR-0110): the Work tab's list, and what a save puts in the index
+// ---------------------------------------------------------------------------
+
+/// The list's items as `(end, name)`, the items themselves, and the cursor of the next page.
+fn warranty_page(body: &[u8]) -> (Vec<(String, String)>, Vec<Obj>, fathom_canon::Json) {
+    use fathom_canon::Json;
+    let m = parsed(body);
+    let items: Vec<Obj> = match &m["items"] {
+        Json::Arr(items) => items
+            .iter()
+            .map(|i| match i {
+                Json::Obj(o) => o.clone(),
+                other => panic!("an item: {other:?}"),
+            })
+            .collect(),
+        other => panic!("items: {other:?}"),
+    };
+    let short = items
+        .iter()
+        .map(|i| (text_of(i, "end"), text_of(i, "name")))
+        .collect();
+    (short, items, m["next"].clone())
+}
+
+#[tokio::test]
+async fn the_warranty_list_is_what_the_reader_may_read_sorted_windowed_and_paged() {
+    use fathom_canon::Json;
+    use fathom_ir::generated::ir_types::{ChassisField, StockItemField, StockItemState};
+    use fathom_server::mail::warranty::date_of;
+    use std::collections::BTreeSet;
+    use support::drawing::Drawing;
+
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let (_, closed) = a_scope_and_design(&pool, &estate).await;
+    let reader = a_member_with(&pool, &ring, &estate, "warranty-reader", None).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    share(addr, &estate, scope, &reader, "read").await;
+    let org = estate.organisation;
+    let t = now_unix().div_euclid(86_400);
+
+    let mut d = Drawing::new(201);
+    for (name, day) in [
+        ("left the list", t - 31),
+        ("ended long", t - 30),
+        ("ends today", t),
+        ("ahead", t + 90),
+        ("too far", t + 91),
+    ] {
+        d.spare(name, StockItemState::Spare, &date_of(day));
+    }
+    d.spare("written off", StockItemState::Retired, &date_of(t + 1));
+    d.spare("not found", StockItemState::Missing, &date_of(t + 1));
+    for i in 0..105 {
+        let item = d.spare(
+            &format!("lead {i:03}"),
+            StockItemState::Spare,
+            &date_of(t + 10),
+        );
+        d.set(
+            item,
+            StockItemField::Serial.key(),
+            scalar::Identifier(format!("SN-PAGE-{i:03}")),
+        );
+    }
+    let device = d.device("core-sw1");
+    let first = d.chassis(device, &date_of(t + 5));
+    d.set(
+        first,
+        ChassisField::Model.key(),
+        scalar::Identifier("EX4300-48T".into()),
+    );
+    d.chassis(device, &date_of(t + 60));
+    let mut other = Drawing::new(202);
+    other.spare(
+        "behind a closed door",
+        StockItemState::Spare,
+        &date_of(t + 2),
+    );
+
+    for (design, payload) in [(design, d.bytes()), (closed, other.bytes())] {
+        let path = format!("/organisations/{org}/designs/{design}/versions?base=0");
+        let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &payload);
+        let (status, why) = call(addr, &estate.steward, "POST", &path, &body).await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&why));
+    }
+
+    let list = format!("/organisations/{org}/work/warranties");
+    // The index is rebuilt a moment after the save goes quiet.
+    let mut indexed = false;
+    let mut last = String::new();
+    for _ in 0..60 {
+        let (status, body) = call(addr, &estate.steward, "POST", &list, &canon(vec![])).await;
+        last = String::from_utf8_lossy(&body).into_owned();
+        assert_eq!(status, "200", "{last}");
+        if int_of(&parsed(&body), "behind") == 0 && !warranty_page(&body).0.is_empty() {
+            indexed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(indexed, "the designs reached the index: {last}");
+    assert!(
+        last.contains("behind a closed door"),
+        "the Steward reads both designs: {last}"
+    );
+
+    // The reader: one design, a page of 100 and the rest, soonest first.
+    let (status, body) = call(addr, &reader, "POST", &list, &canon(vec![])).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert_eq!(int_of(&parsed(&body), "designs"), 1);
+    let (mut all, mut items, next) = warranty_page(&body);
+    assert_eq!(all.len(), 100);
+    assert!(matches!(next, Json::Arr(_)), "{next:?}");
+    let (status, body) = call(addr, &reader, "POST", &list, &canon(vec![("after", next)])).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (rest, more, next) = warranty_page(&body);
+    assert!(matches!(next, Json::Null), "{next:?}");
+    all.extend(rest);
+    items.extend(more);
+    // Three spares in the window, 105 leads and two chassis.
+    assert_eq!(all.len(), 110);
+    assert!(all.windows(2).all(|w| w[0].0 <= w[1].0), "sorted by date");
+    let names: BTreeSet<&str> = all.iter().map(|i| i.1.as_str()).collect();
+    assert_eq!(names.len(), 109, "each item once");
+    for name in [
+        "ended long",
+        "ends today",
+        "ahead",
+        "lead 000",
+        "lead 104",
+        "core-sw1",
+    ] {
+        assert!(names.contains(name), "{name}");
+    }
+    for name in [
+        "left the list",
+        "too far",
+        "written off",
+        "not found",
+        "behind a closed door",
+    ] {
+        assert!(!names.contains(name), "{name}");
+    }
+
+    // One item's shape: a chassis of a device, and nothing that is not listed.
+    let unit = items
+        .iter()
+        .find(|i| text_of(i, "kind") == "device")
+        .expect("the device's first chassis");
+    assert_eq!(
+        unit.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "design",
+            "designName",
+            "element",
+            "end",
+            "kind",
+            "model",
+            "name",
+            "open",
+            "place"
+        ]
+    );
+    assert_eq!(text_of(unit, "design"), design.to_string());
+    assert!(text_of(unit, "element").starts_with("device:"));
+    assert!(text_of(unit, "open").starts_with("chassis:"));
+    assert_eq!(text_of(unit, "model"), "EX4300-48T");
+    assert_eq!(text_of(unit, "end"), date_of(t + 5));
+    assert!(!String::from_utf8_lossy(&body).contains("SN-PAGE"));
+
+    // The save put the organisation on the list the daily pass walks.
+    let su = support::superuser_client_on_test_database().await;
+    let listed: i64 = su
+        .query_one(
+            "SELECT count(*) FROM mail_organisations WHERE organisation_id = $1",
+            &[&org.to_string()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(listed, 1);
+
+    let bad = canon(vec![("after", jstr("x"))]);
+    let (status, _) = call(addr, &reader, "POST", &list, &bad).await;
+    assert_eq!(status, "400");
+    let outsider = bootstrap(&pool, &ring).await;
+    let (status, _) = call(addr, &outsider.steward, "POST", &list, &canon(vec![])).await;
+    assert_eq!(status, "403");
+}
+
+/// Save spares of these names, all ending in ten days, as the design's next version.
+async fn save_spares(
+    addr: SocketAddr,
+    estate: &Estate,
+    design: DesignId,
+    base: u32,
+    names: &[&str],
+) {
+    use fathom_ir::generated::ir_types::StockItemState;
+    use fathom_server::mail::warranty::date_of;
+
+    let end = date_of(now_unix().div_euclid(86_400) + 10);
+    let mut d = support::drawing::Drawing::new(204);
+    for name in names {
+        d.spare(name, StockItemState::Spare, &end);
+    }
+    let path = format!(
+        "/organisations/{}/designs/{design}/versions?base={base}",
+        estate.organisation
+    );
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &d.bytes());
+    let (status, why) = call(addr, &estate.steward, "POST", &path, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&why));
+}
+
+/// The names on the first page of `person`'s warranty list, sorted, and how many designs the
+/// index is behind on.
+async fn warranty_names(addr: SocketAddr, estate: &Estate, person: &Person) -> (Vec<String>, i64) {
+    let list = format!("/organisations/{}/work/warranties", estate.organisation);
+    let (status, body) = call(addr, person, "POST", &list, &canon(vec![])).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let mut names: Vec<String> = warranty_page(&body).0.into_iter().map(|i| i.1).collect();
+    names.sort();
+    (names, int_of(&parsed(&body), "behind"))
+}
+
+/// The sorted list is kept for a minute. A changed design and changed access both miss it, and
+/// two organisations never share one.
+#[tokio::test]
+async fn a_kept_warranty_list_never_outlives_a_change_of_design_or_access() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (near, first) = a_scope_and_design(&pool, &estate).await;
+    let (_, second) = a_scope_and_design(&pool, &estate).await;
+    let narrow = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "warranty-narrow",
+        near,
+        Capability::Read,
+    )
+    .await;
+    let (leaving, grant) =
+        a_member_with_revocable_grant(&pool, &ring, &estate, "warranty-leaving", Capability::Read)
+            .await;
+    let other = bootstrap(&pool, &ring).await;
+    let (_, theirs) = a_scope_and_design(&pool, &other).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    /// Ask until the index has caught up and lists `want`, well inside the minute a list is
+    /// kept, so an answer from a list that should have been missed fails here.
+    macro_rules! comes_to {
+        ($ask:expr, $want:expr) => {{
+            let mut last = None;
+            for _ in 0..60 {
+                let (got, behind) = $ask.await;
+                if behind == 0 && got == $want {
+                    last = None;
+                    break;
+                }
+                last = Some((got, behind));
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            assert_eq!(last, None, "wanted {:?}", $want);
+        }};
+    }
+
+    save_spares(addr, &estate, first, 0, &["near lead"]).await;
+    save_spares(addr, &estate, second, 0, &["far lead"]).await;
+    save_spares(addr, &other, theirs, 0, &["their lead"]).await;
+    let both = vec!["far lead".to_string(), "near lead".to_string()];
+    comes_to!(warranty_names(addr, &estate, &estate.steward), both);
+    comes_to!(
+        warranty_names(addr, &other, &other.steward),
+        vec!["their lead".to_string()]
+    );
+
+    // Readers of less, in the same organisation: nothing of the Steward's kept list.
+    assert_eq!(
+        warranty_names(addr, &estate, &narrow).await.0,
+        ["near lead"]
+    );
+    assert_eq!(warranty_names(addr, &estate, &leaving).await.0, both);
+    revoke(&pool, &ring, &estate, &grant).await;
+    assert!(warranty_names(addr, &estate, &leaving).await.0.is_empty());
+
+    // Asked again with nothing changed, the answer is the kept one: the index is not read.
+    let su = support::superuser_client_on_test_database().await;
+    su.execute(
+        "DELETE FROM estate_terms WHERE organisation_id = $1",
+        &[&estate.organisation.to_string()],
+    )
+    .await
+    .expect("take the terms away");
+    assert_eq!(warranty_names(addr, &estate, &estate.steward).await.0, both);
+    assert_eq!(
+        warranty_names(addr, &other, &other.steward).await.0,
+        ["their lead"]
+    );
+
+    // A changed design is read afresh once its rows are rebuilt.
+    save_spares(addr, &estate, first, 1, &["near lead", "new lead"]).await;
+    comes_to!(
+        warranty_names(addr, &estate, &narrow),
+        vec!["near lead".to_string(), "new lead".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn a_save_with_a_warranty_date_that_is_no_day_is_refused() {
+    use fathom_ir::generated::ir_types::StockItemState;
+    use support::drawing::Drawing;
+
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_, design) = a_scope_and_design(&pool, &estate).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let mut d = Drawing::new(203);
+    d.spare("lead", StockItemState::Spare, "2028-02-29");
+    let good = String::from_utf8(d.bytes()).unwrap();
+    let path = format!(
+        "/organisations/{}/designs/{design}/versions?base=0",
+        estate.organisation
+    );
+    let bad = good.replace("2028-02-29", "2027-02-29");
+    assert_ne!(bad, good);
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, bad.as_bytes());
+    let (status, why) = call(addr, &estate.steward, "POST", &path, &body).await;
+    assert_eq!(status, "422", "{}", String::from_utf8_lossy(&why));
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, good.as_bytes());
+    let (status, why) = call(addr, &estate.steward, "POST", &path, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&why));
 }

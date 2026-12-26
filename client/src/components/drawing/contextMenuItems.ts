@@ -86,6 +86,9 @@ export const DEVICE_WORDS = {
   copyLink: 'Copy link',
   printLabel: 'Print label',
   remove: 'Remove device',
+  /** ADR-0110: out of the drawing and into stock, written off or kept as a spare. */
+  writeOff: 'Write off…',
+  keepSpare: 'Take out, keep as a spare…',
 } as const;
 
 /** The groups a device's menu is divided into (r116: a rule between them, no heading); removal sits apart. */
@@ -132,6 +135,8 @@ export interface MenuActions {
   onRemoveDevice?(chassisId: string): void;
   /** Takes a device out of its rack, shelf or wall when its spot is not known: it stays whole, drawn on the canvas. */
   onTakeOut?(chassisId: string): void;
+  /** ADR-0110: opens the write-off dialog; `keep` takes it out as a spare instead. */
+  onWriteOff?(chassisId: string, keep: boolean): void;
   /** Sign-off r58: opens the device's own page in Inventory. */
   onShowInInventory?(chassisId: string): void;
   /** Opens Swap model (or Give it a catalogue model, for a device with none) in its panel. */
@@ -461,6 +466,10 @@ export function deviceMenuItems(id: string, actions: MenuActions, where: DeviceM
   if (duplicate) items.push({ group: copy, label: w.duplicate, onSelect: duplicate, keys: shortcutText('duplicate'), disabled: where.free === true ? undefined : actions.duplicateRefusal?.(id) ?? undefined });
   if (actions.onCopyLink) items.push({ group: copy, label: w.copyLink, onSelect: () => actions.onCopyLink?.(id) });
   if (actions.onPrintLabel) items.push({ group: copy, label: w.printLabel, onSelect: () => actions.onPrintLabel?.(id) });
+  if (actions.onWriteOff) {
+    items.push({ label: w.keepSpare, onSelect: () => actions.onWriteOff?.(id, true) });
+    items.push({ label: w.writeOff, onSelect: () => actions.onWriteOff?.(id, false), danger: true });
+  }
   const remove = where.free === true ? (actions.onRemoveFree ? () => actions.onRemoveFree?.([id]) : null) : actions.onRemoveDevice ? () => actions.onRemoveDevice?.(id) : null;
   if (remove) items.push({ label: w.remove, onSelect: remove, danger: true, keys: shortcutText('delete') });
   return items;

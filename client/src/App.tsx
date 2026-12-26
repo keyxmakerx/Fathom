@@ -36,11 +36,14 @@ import { Reset, tokenFromLocation } from './components/Reset';
 import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
+import { homeOrganisationKey } from './components/home/organisationKey';
+import { writePref } from './prefs';
+import { askToOpenPurchase, askToStartOrder } from './components/purchases/placeRequest';
 
-/** The Home tab the address asks for (`#admin/…`, `#steward/…`; r71), else Designs. */
+/** The Home tab the address asks for (`#admin/…`, `#steward/…`, `#purchases/…`; r71), else Designs. */
 function tabFromLink(): HomeTab {
   const link = initialPageLink();
-  return link?.tab === 'admin' ? 'admin' : link?.tab === 'steward' ? 'organisation' : 'designs';
+  return link?.tab === 'admin' ? 'admin' : link?.tab === 'steward' ? 'organisation' : link?.tab === 'purchases' ? 'purchases' : 'designs';
 }
 import type { DirectEntry } from './components/home';
 import { Shell } from './components/Shell';
@@ -1033,6 +1036,19 @@ export default function App() {
     setView({ kind: 'home' });
     setPlane(ACCOUNT_PLANE);
   };
+  // ADR-0111: from a design's page to Purchases, in the organisation the design is in.
+  const toPurchases = () => {
+    if (view.kind === 'place') writePref(homeOrganisationKey(getSessionOn(ACCOUNT_PLANE)?.accountId ?? null), view.organisation.organisationId);
+    backToHome('purchases');
+  };
+  const openPurchase = (purchase: string) => {
+    askToOpenPurchase(purchase);
+    toPurchases();
+  };
+  const startOrder = (lines: { model: string; quantity: number }[]) => {
+    if (view.kind === 'place') askToStartOrder({ organisation: view.organisation.organisationId, lines });
+    toPurchases();
+  };
   // "Claim it now" (ADR-0057 decision 5): switches to the account plane and
   // carries the freshly minted claim across so ClaimOrganisation needs no typing.
   // The bar's four views from Home or Admin: the design last open, in that
@@ -1384,6 +1400,8 @@ export default function App() {
         capability={view.design.capability}
         scopeId={view.design.scopeId}
         openDevice={view.openDevice}
+        onOpenPurchase={openPurchase}
+        onStartOrder={startOrder}
         scanRequest={scanRequest}
         onOpenScan={setPendingScan}
       />

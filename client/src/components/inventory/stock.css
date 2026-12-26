@@ -36,6 +36,14 @@
   font-size: var(--t-small);
 }
 
+.stock__short {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
 .stock__notice {
   border-left-color: var(--ink);
 }
@@ -107,7 +115,7 @@
 
 .stock__row-head {
   display: grid;
-  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr minmax(140px, 1.5fr);
+  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr minmax(90px, 0.7fr) minmax(140px, 1.5fr);
   gap: var(--s3);
   width: 100%;
   min-height: var(--row-min);
@@ -121,7 +129,7 @@
 }
 
 .stock__row-head--verified {
-  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr minmax(140px, 1.5fr) minmax(130px, 1fr);
+  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr minmax(90px, 0.7fr) minmax(140px, 1.5fr) minmax(130px, 1fr);
 }
 
 .stock__verified {
@@ -179,6 +187,23 @@
   flex: 1 1 240px;
 }
 
+.stock__date-head {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--s2);
+}
+
+.stock__date {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.stock__date .stock__input {
+  flex: 1;
+  min-width: 0;
+}
+
 .stock__input {
   height: var(--control-h-sm);
   padding: 0 var(--s1);
@@ -220,6 +245,11 @@
 .stock__danger {
   color: var(--danger);
   margin-left: auto;
+}
+
+.stock__writeoff {
+  color: var(--danger);
+  border-color: var(--danger);
 }
 
 .stock__link {
@@ -340,4 +370,95 @@
 .stock__fw--behind {
   color: var(--caution);
   font-weight: 700;
+}
+
+/* ADR-0110: Missing reads as a warning when there is something to find, in words as well as colour. */
+.stock__chip--warn,
+.stock__chip--warn[aria-pressed='true'],
+.stock__chip--warn .stock__count,
+.stock__state--missing {
+  color: var(--caution);
+  font-weight: 700;
+}
+
+.stock__row[data-state='missing'] .stock__row-name {
+  color: var(--caution);
+}
+
+/* The write-off dialog. */
+.writeoff__words {
+  margin: 0;
+}
+
+.writeoff__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+}
+
+.writeoff__label {
+  padding: 0;
+  font-size: var(--t-small);
+  color: var(--muted);
+}
+
+.writeoff__part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s1);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+.writeoff__foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.writeoff__foot :where(button.btn-danger:not(:disabled)) {
+  border-color: var(--danger);
+}
+
+@media (max-width: 600px) {
+  .writeoff__group .stock__chip {
+    height: 44px;
+  }
+}
+
+/* ADR-0110: fitted things not found, listed with where each was; the spare page's photo and docs. */
+.stock__fitted-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 2fr) 1fr 1fr 1fr;
+  gap: var(--s3);
+  align-items: center;
+  padding: var(--s1) var(--s2);
+}
+
+.stock__fitted-row .stock__verbs {
+  grid-column: 1 / -1;
+  margin-top: 0;
+}
+
+.stock__pictures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s3);
+  margin-top: var(--s2);
+}
+
+.stock__pictures > * {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+@media (max-width: 600px) {
+  .stock__fitted-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
 }

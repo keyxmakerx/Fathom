@@ -6,7 +6,7 @@ import './docs.css';
 /** Round 15 (r15-qol), device photo: what the box really looks like, on its panel. The picture is
  * the newest image on the device's own docs (a doc called "Photo" first). Dropping or choosing one
  * adds it to that doc. A photo cannot be checked for passwords, so the person says it shows none. */
-export function DevicePhoto({ ownerId, name, folded = false }: { ownerId: string; name: string; folded?: boolean }) {
+export function DevicePhoto({ ownerId, name, folded = false, spare = false }: { ownerId: string; name: string; folded?: boolean; spare?: boolean }) {
   const api = useContext(DocsContext);
   const photo = api?.photoOf(ownerId) ?? null;
   const [url, setUrl] = useState<{ fileId: string; url: string } | null>(null);
@@ -73,7 +73,7 @@ export function DevicePhoto({ ownerId, name, folded = false }: { ownerId: string
             void add(e.dataTransfer.files[0]);
           }}
         >
-          Drop a photo · shown on the device panel
+          {spare ? 'Drop a photo of it here' : 'Drop a photo · shown on the device panel'}
         </div>
       )}
       {api.canEdit ? (
@@ -90,7 +90,7 @@ export function DevicePhoto({ ownerId, name, folded = false }: { ownerId: string
             onChange={(e) => void add(e.target.files?.[0])}
           />
           <p className="docs-note" id={hintId}>
-            {photo ? 'Not checked for passwords. Older photos stay in the Photo doc.' : "Handy when you're standing in front of the rack."}
+            {photo ? 'Not checked for passwords. Older photos stay in the Photo doc.' : spare ? 'Shows what it looks like, and what state it is in.' : "Handy when you're standing in front of the rack."}
           </p>
         </div>
       ) : null}

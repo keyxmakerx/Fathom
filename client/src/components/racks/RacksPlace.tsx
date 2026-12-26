@@ -10,6 +10,7 @@ import { createShelfChange, takeOutChange } from '../drawing/editorChanges';
 import { LINK_SITE_EVENT } from '../drawing/SiteLink';
 import { SHOW_DETAILS_EVENT } from '../shell/useRightTab';
 import { DEVICE_WORDS, PASTE_NEIGHBOURS, deviceMenuItems, type MenuActions } from '../drawing/contextMenuItems';
+import { WriteOffDialog, type WriteOffTarget } from '../inventory/WriteOffDialog';
 import { deviceMenuActions, firmwareNeedsVersion as firmwareNeedsVersionOf } from '../drawing/deviceMenuActions';
 import { useTermix } from '../termix/useTermix';
 import { LabelsPreview } from '../../print/LabelsPreview';
@@ -424,6 +425,8 @@ const PALETTE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   [DEVICE_WORDS.fitCard]: ['module', 'line card', 'slot', 'linecard', 'nim', 'fpc'],
   [DEVICE_WORDS.duplicate]: ['copy', 'clone'],
   [DEVICE_WORDS.remove]: ['remove', 'delete'],
+  [DEVICE_WORDS.writeOff]: ['retire', 'scrap', 'broken', 'sold', 'lost', 'stolen', 'recycle', 'dispose'],
+  [DEVICE_WORDS.keepSpare]: ['stock', 'spare', 'store', 'shelf'],
   [DEVICE_WORDS.copyLink]: ['qr', 'url', 'share'],
   [DEVICE_WORDS.printLabel]: ['qr', 'sticker', 'tape'],
   [DEVICE_WORDS.swapModel]: ['model', 'replace', 'catalogue'],
@@ -2037,6 +2040,8 @@ export function RacksPlace(props: RacksPlaceProps) {
   // The canvas adds what only it knows (where a box sits on it); the rest is here.
   const termix = useTermix();
   const [deviceLabels, setDeviceLabels] = useState<LabelItem[] | null>(null);
+  // ADR-0110: the write-off dialog, opened from a device's menu or its panel.
+  const [writingOff, setWritingOff] = useState<WriteOffTarget | null>(null);
   const showInPanel = (id: string, event: string) => {
     setSelection({ kind: 'chassis', id });
     askPanel(event, id);
@@ -2057,6 +2062,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     onPullOut: handlePullOut,
     onShowInInventory: onOpenInventory,
     onTakeOut: canDraw ? (id) => void handleEdit(takeOutChange(id)) : undefined,
+    onWriteOff: canDraw ? (chassisId, keep) => setWritingOff({ kind: 'device', chassisId, keep }) : undefined,
     // r116: the rack, port and cable menus' own actions.
     onAddShelf: canDraw ? handleAddShelf : undefined,
     onHideCable: handleToggleCableHidden,
@@ -2219,6 +2225,7 @@ export function RacksPlace(props: RacksPlaceProps) {
           displayView,
           {
             onEdit: canDraw ? handleEdit : undefined,
+            onWriteOff: canDraw ? (chassisId, keep) => setWritingOff({ kind: 'device', chassisId, keep }) : undefined,
             onSelect: setSelection,
             onOpenShelf: shelfOpen == null ? handleOpenShelf : undefined,
             estate:
@@ -2699,6 +2706,9 @@ export function RacksPlace(props: RacksPlaceProps) {
       {/* The peek card sits above a paste card; the Docker card is wide enough to meet it, so it waits. */}
       {pasteState?.kind === 'docker' ? null : <QuickCard view={displayView} doc={doc} />}
       {deviceLabels != null ? <LabelsPreview items={deviceLabels} onClose={() => setDeviceLabels(null)} /> : null}
+      {writingOff != null && doc != null ? (
+        <WriteOffDialog doc={doc} target={writingOff} actor={actorOpts(accountId)} onApply={applyDocChange} onClose={() => setWritingOff(null)} />
+      ) : null}
       {drawerAsk != null && pasteState == null ? (
         <PasteCard
           state={{ kind: 'which', candidates: drawerAsk.candidates }}

@@ -24,11 +24,13 @@ export interface ScanSheetProps {
   message?: string | null;
   /** The sheet's name; Verify's count mode says what is being counted (ADR-0094). */
   title?: string;
+  /** Said above the camera: what is being read, when that comes first. */
+  lead?: ReactNode;
   /** Count mode keeps its results here, under the camera and above the typing box. */
   children?: ReactNode;
 }
 
-export function ScanSheet({ onResult, onClose, message, title = 'Scan', children }: ScanSheetProps) {
+export function ScanSheet({ onResult, onClose, message, title = 'Scan', lead, children }: ScanSheetProps) {
   const [state, setState] = useState<CameraState>('starting');
   const [typed, setTyped] = useState('');
   /** Fathom's own reader is reading: striped codes only, so Fathom labels go to the Camera app. */
@@ -114,6 +116,7 @@ export function ScanSheet({ onResult, onClose, message, title = 'Scan', children
         <span className="phone-scan__title">{title}</span>
         <CloseButton className="phone-scan__close" what={title} onClick={onClose} />
       </div>
+      {lead}
       {(state === 'starting' || state === 'looking') && (
         <div className="phone-scan__camera">
           <video ref={video} muted playsInline aria-label="What the camera sees" />

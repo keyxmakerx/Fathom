@@ -43,10 +43,11 @@ pub enum NoticeKind {
     WorkDue,
     OrderPlaced,
     OrderDone,
+    WarrantyEnding,
 }
 
 impl NoticeKind {
-    pub const ALL: [NoticeKind; 7] = [
+    pub const ALL: [NoticeKind; 8] = [
         Self::WorkAssigned,
         Self::WorkDifferently,
         Self::WorkStarted,
@@ -54,6 +55,7 @@ impl NoticeKind {
         Self::WorkDue,
         Self::OrderPlaced,
         Self::OrderDone,
+        Self::WarrantyEnding,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -65,6 +67,7 @@ impl NoticeKind {
             Self::WorkDue => "work_due",
             Self::OrderPlaced => "order_placed",
             Self::OrderDone => "order_done",
+            Self::WarrantyEnding => "warranty_ending",
         }
     }
 
@@ -78,7 +81,9 @@ impl NoticeKind {
             Self::WorkAssigned | Self::WorkDifferently | Self::OrderPlaced | Self::OrderDone => {
                 How::Now
             }
-            Self::WorkStarted | Self::WorkDone | Self::WorkDue => How::Digest,
+            Self::WorkStarted | Self::WorkDone | Self::WorkDue | Self::WarrantyEnding => {
+                How::Digest
+            }
         }
     }
 }
@@ -578,7 +583,7 @@ mod tests {
         for k in [WorkAssigned, WorkDifferently, OrderPlaced, OrderDone] {
             assert_eq!(k.default_how(), How::Now, "{k:?}");
         }
-        for k in [WorkStarted, WorkDone, WorkDue] {
+        for k in [WorkStarted, WorkDone, WorkDue, WarrantyEnding] {
             assert_eq!(k.default_how(), How::Digest, "{k:?}");
         }
     }

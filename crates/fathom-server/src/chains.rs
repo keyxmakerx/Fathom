@@ -226,6 +226,21 @@ fn with_origin(metadata: &[u8], origin: Option<crate::access_log::Origin>) -> Op
     Some(fathom_canon::Json::Obj(map).to_canonical_bytes())
 }
 
+/// A site entry's metadata as its caller built it: [`with_origin`]'s `client` and `via` taken
+/// off again, for a reader that compares the whole entry. Only that pair goes, both present and
+/// both text, which is all `with_origin` writes; anything else comes back byte for byte.
+pub(crate) fn without_origin(metadata: &[u8]) -> Vec<u8> {
+    use fathom_canon::Json;
+    if let Ok(Json::Obj(mut map)) = Json::parse_canonical(metadata) {
+        if let (Some(Json::Str(_)), Some(Json::Str(_))) = (map.get("client"), map.get("via")) {
+            map.remove("client");
+            map.remove("via");
+            return Json::Obj(map).to_canonical_bytes();
+        }
+    }
+    metadata.to_vec()
+}
+
 /// Append a sealed entry to an **organisation** chain, writing `org_genesis`
 /// first if the chain is empty.
 ///
@@ -1259,4 +1274,82 @@ fn open_activity(
     let sub = chain::Subkeys::derive(&ck);
     (chain::metadata_binding(&sub.content, &metadata).as_slice() == entry.metadata_binding)
         .then_some(metadata)
+}
+
+#[cfg(test)]
+mod tests {
+    use fathom_canon::Json;
+
+    use super::{with_origin, without_origin};
+
+    fn entry(fields: &[(&str, Json)]) -> Vec<u8> {
+        Json::Obj(
+            fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+        .to_canonical_bytes()
+    }
+
+    fn s(v: &str) -> Json {
+        Json::Str(v.into())
+    }
+
+    #[test]
+    fn only_the_requests_own_addresses_come_off_an_entry() {
+        let built = entry(&[("change", s("c1")), ("key", s("smtp"))]);
+        let origin = crate::access_log::Origin {
+            client: "203.0.113.9".into(),
+            via: "127.0.0.1".into(),
+        };
+        let stamped = with_origin(&built, Some(origin)).expect("stamped");
+        assert_ne!(stamped, built);
+        assert_eq!(without_origin(&stamped), built);
+        assert_eq!(without_origin(&built), built, "written outside a request");
+
+        let (client, via) = (("client", s("203.0.113.9")), ("via", s("127.0.0.1")));
+        let (change, key) = (("change", s("c1")), ("key", s("smtp")));
+        let refused: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "another key beside them",
+                entry(&[
+                    client.clone(),
+                    via.clone(),
+                    change.clone(),
+                    key.clone(),
+                    ("note", s("x")),
+                ]),
+            ),
+            (
+                "another key without them",
+                entry(&[change.clone(), key.clone(), ("note", s("x"))]),
+            ),
+            (
+                "a changed value",
+                entry(&[
+                    client.clone(),
+                    via.clone(),
+                    change.clone(),
+                    ("key", s("other")),
+                ]),
+            ),
+            (
+                "a missing key",
+                entry(&[client.clone(), via.clone(), change.clone()]),
+            ),
+            (
+                "only one of the pair",
+                entry(&[client.clone(), change.clone(), key.clone()]),
+            ),
+            (
+                "one of the pair not text",
+                entry(&[client, ("via", Json::Int(1)), change, key]),
+            ),
+            ("not canonical", [b" ", stamped.as_slice()].concat()),
+        ];
+        for (what, metadata) in refused {
+            assert_ne!(without_origin(&metadata), built, "{what}");
+        }
+    }
 }

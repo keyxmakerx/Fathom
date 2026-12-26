@@ -27,6 +27,7 @@ import {
   currentStep,
   listPlans,
   markDone,
+  type MarkDoneOptions,
   markWentDifferently,
   setSeen,
   moveStep,
@@ -188,7 +189,8 @@ export interface PlansController {
   /** Leaves a note on the other plan or issue naming the clash and, for a plan, a time after this one (r105: offer
    * a solution). It changes nothing of theirs. One undo step. */
   offer(clash: WorkClash): Promise<boolean>;
-  done(stepId: string): Promise<boolean>;
+  /** `old`: where the part that comes out of a swap goes, as the person answered (ADR-0110). */
+  done(stepId: string, old?: Pick<MarkDoneOptions, 'oldPartTo' | 'reason' | 'wiped'>): Promise<boolean>;
   wentDifferently(stepId: string, note: string, pasted?: boolean): Promise<boolean>;
   /** What the device answered for a check step (ADR-0080 decision 5). Always gated: it is device output, never typed prose. */
   saveSeen(stepId: string, seen: string, compare: (raw: string) => Comparison): Promise<boolean>;
@@ -684,7 +686,7 @@ export function usePlansController({
         const text = offerNote({ title: plan.title, window: { start: plan.windowStart, end: plan.windowEnd } }, clash);
         return addNote(doc0, clash.id, { text, how: 'typed', ...stamp() });
       }),
-    done: (stepId) => {
+    done: (stepId, old) => {
       setRefused(null);
       return run((doc0, _gate, mirror) => {
         if (mirror == null) return null;
@@ -700,7 +702,7 @@ export function usePlansController({
           doc0,
         );
         try {
-          return markDone(doc0, stepId, { check, ...stamp() });
+          return markDone(doc0, stepId, { check, ...old, ...stamp() });
         } catch (e) {
           if (kept.finding != null) {
             setRefused({ stepId, finding: kept.finding });

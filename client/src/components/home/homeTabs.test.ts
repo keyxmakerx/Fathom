@@ -27,6 +27,12 @@ describe('homeTabs', () => {
     expect(homeTabs({ organisationAdmin: true, admin: false, member: true, work: true, teams: false })).toEqual(['designs', 'work', 'passwords', 'organisation']);
   });
 
+  it('gives Purchases, between Work and Teams, only to someone the server gave a level (ADR-0111)', () => {
+    expect(homeTabs({ organisationAdmin: true, admin: false, member: true, work: true, purchases: true, teams: true })).toEqual(['designs', 'work', 'purchases', 'teams', 'passwords', 'organisation']);
+    expect(homeTabs({ organisationAdmin: true, admin: true, member: true, work: true })).not.toContain('purchases');
+    expect(homeTabs({ organisationAdmin: false, admin: false, purchases: true, waitingInvitee: true })).toEqual(['designs']);
+  });
+
   it('gives every member their own Passwords, admins included', () => {
     expect(homeTabs({ organisationAdmin: false, admin: false, member: true })).toEqual(['designs', 'passwords']);
     expect(homeTabs({ organisationAdmin: false, admin: true, member: true })).toEqual(['designs', 'passwords', 'admin']);

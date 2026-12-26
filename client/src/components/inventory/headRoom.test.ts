@@ -22,6 +22,8 @@ const MEASURED: ReadonlyArray<readonly [string, number]> = [
   ['State', 39.33], ['Window', 54.88], ['Steps done', 81.91], ['Assigned to', 86.89], ['Clashes', 59.06],
   // #59's Docs head, measured the same way on 2026-12-11 (Links measured 33.91 alongside it, as above).
   ['Links to', 58.53],
+  // ADR-0110's Condition head, measured the same way on 2026-12-25 (Serial and Model measured as above alongside it).
+  ['Condition', 71.63],
 ];
 
 describe('the head size the room is worked out for', () => {

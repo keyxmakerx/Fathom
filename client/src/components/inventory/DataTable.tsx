@@ -492,6 +492,11 @@ export function DataTable(props: DataTableProps) {
                             —
                           </span>
                         )}
+                        {colIndex === 0 && row.mark && !isEditing ? (
+                          <span className="inv-table__notfound" title={row.mark.title}>
+                            {row.mark.words}
+                          </span>
+                        ) : null}
                       </div>
                     );
                   })}

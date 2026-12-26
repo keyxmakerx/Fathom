@@ -17,6 +17,7 @@ pub mod outbox;
 pub mod people;
 pub mod sealed;
 pub mod smtp;
+pub mod warranty;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -391,34 +392,55 @@ pub async fn tick(
     Ok(n)
 }
 
-/// The worker: a tick every [`TICK`], the digest pass every half hour, and the 90-day clear-out
-/// once an hour. Errors are logged and the loop goes on.
+/// The worker: a send tick every [`TICK`], the digest pass every half hour, and the 90-day
+/// clear-out once an hour. Errors are logged and the loops go on.
 pub async fn run(
     pool: Pool,
     ring: Arc<KeyRing>,
     operators: Arc<OperatorStore>,
     tls: Arc<smtp::Tls>,
 ) {
-    let mut interval = tokio::time::interval(TICK);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut ticks: u64 = 0;
-    loop {
-        interval.tick().await;
-        if let Err(e) = tick(&pool, &ring, &operators, &tls).await {
-            tracing::warn!(error = %e, "the mail worker could not finish a pass");
-        }
-        if ticks.is_multiple_of(180) {
-            if let Err(e) = outbox::prune(&pool).await {
-                tracing::warn!(error = %e, "the mail worker could not clear old mail");
+    run_every(TICK, pool, ring, operators, tls).await
+}
+
+/// [`run`] with the tick given, so a test need not wait for one.
+pub async fn run_every(
+    tick_every: Duration,
+    pool: Pool,
+    ring: Arc<KeyRing>,
+    operators: Arc<OperatorStore>,
+    tls: Arc<smtp::Tls>,
+) {
+    let sending = async {
+        let mut interval = tokio::time::interval(tick_every);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticks: u64 = 0;
+        loop {
+            interval.tick().await;
+            if let Err(e) = tick(&pool, &ring, &operators, &tls).await {
+                tracing::warn!(error = %e, "the mail worker could not finish a pass");
             }
+            if ticks.is_multiple_of(180) {
+                if let Err(e) = outbox::prune(&pool).await {
+                    tracing::warn!(error = %e, "the mail worker could not clear old mail");
+                }
+            }
+            ticks = ticks.wrapping_add(1);
         }
-        if ticks.is_multiple_of(90) {
+    };
+    // Beside the sending, not inside it: on a large estate the daily passes take a while, and a
+    // password reset or a security mail does not wait for them.
+    let digests = async {
+        let mut interval = tokio::time::interval(tick_every * 90);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
             if let Err(e) = notices::digest_pass(&pool, &ring).await {
                 tracing::warn!(error = %e, "the mail worker could not finish a digest pass");
             }
         }
-        ticks = ticks.wrapping_add(1);
-    }
+    };
+    tokio::join!(sending, digests);
 }
 
 #[cfg(test)]

@@ -360,6 +360,11 @@ lettre = { version = "0.11.26", default-features = false, features = ["smtp-tran
 aes = { version = "0.9.3", default-features = false }
 cbc = { version = "0.2.1", default-features = false, features = ["block-padding"] }
 
+# NFKC, for the one form a supplier's name and a PO number are compared in (ADR-0111 decision
+# 1.5). Already in Cargo.lock under the PostgreSQL driver (stringprep), so it adds no package.
+# Record: deps/decisions/unicode-normalization.md.
+unicode-normalization = { version = "=0.1.25", default-features = false }
+
 [dev-dependencies]
 # `tests/ai_reading_opnsense.rs` pastes a real OPNsense config through the
 # reader and welds it into a graph, so the AI reading is proved over what a

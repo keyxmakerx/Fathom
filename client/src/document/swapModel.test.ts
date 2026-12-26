@@ -11,6 +11,7 @@ import { setChassisField } from './edit';
 import { addEdge, addNode, begin, finish } from './freeform';
 import { edgesIn, edgesOut, emptyDocument, findNode, interfaceName, token, readChassisFields, readMountedInFields, readPhysicalPortFields, readPowerSupplyFields, type Document } from './model';
 import { tiePorts } from './portTies';
+import { setWarrantyEnd, warrantyEndOf } from './stock';
 import { SwapDoesNotFitError, planModelSwap, swapModel } from './swapModel';
 import { undo } from './undo';
 
@@ -79,6 +80,7 @@ describe('swapping a device for another model, keeping its ports', () => {
     let doc = connectPorts(r.doc, p1, r.portOf(r.peer, '1'), {}, step());
     doc = connectPorts(doc, p3, r.portOf(r.peer, '3'), {}, step());
     doc = setChassisField(doc, r.box, 'serial', 'SN-OLD', step());
+    doc = setWarrantyEnd(doc, r.box, '2027-03-19', step());
     const cable1 = edgesIn(doc, p1, 'Terminates')[0]!.from;
     const cable3 = edgesIn(doc, p3, 'Terminates')[0]!.from;
 
@@ -98,6 +100,7 @@ describe('swapping a device for another model, keeping its ports', () => {
     const chassis = readChassisFields(findNode(swapped, r.box)!);
     expect(chassis.model).toBe('NEW-2C');
     expect(chassis.serial).toBeUndefined();
+    expect(warrantyEndOf(swapped, r.box)).toBeNull();
     expect(readMountedInFields(edgesOut(swapped, r.box, 'MountedIn')[0]!).heightU).toBe(2);
     expect(portsOn(swapped, r.box)).toEqual(['1', '2', 'PSU', 'console']);
 

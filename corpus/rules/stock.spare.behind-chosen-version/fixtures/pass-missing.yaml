@@ -1,0 +1,6 @@
+# Missing: nobody can fit a spare that cannot be found (ADR-0110).
+nodes:
+  - { id: s1, kind: StockItem, set: { part: device, model: ex4300-48t, serial: DEMO-SW-0110, state: missing, version: "20.4R3-S2", platform: junos-ex } }
+  - { id: t1, kind: FirmwareTarget, set: { model: ex4300-48t, version: "21.4R3-S5" } }
+edges: []
+anchor: s1

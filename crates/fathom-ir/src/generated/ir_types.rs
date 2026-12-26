@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.54";
+    pub const SCHEMA_VERSION: &str = "0.56";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -1410,7 +1410,7 @@ mod body {
             match self {
                 NodeKind::Site => &[crate::bag::FieldKey(1), crate::bag::FieldKey(2), crate::bag::FieldKey(3), crate::bag::FieldKey(4), crate::bag::FieldKey(5)],
                 NodeKind::Device => &[crate::bag::FieldKey(6), crate::bag::FieldKey(7), crate::bag::FieldKey(8), crate::bag::FieldKey(9), crate::bag::FieldKey(10), crate::bag::FieldKey(11), crate::bag::FieldKey(12), crate::bag::FieldKey(13), crate::bag::FieldKey(14), crate::bag::FieldKey(15), crate::bag::FieldKey(16), crate::bag::FieldKey(17), crate::bag::FieldKey(411), crate::bag::FieldKey(542), crate::bag::FieldKey(902)],
-                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21), crate::bag::FieldKey(790), crate::bag::FieldKey(791), crate::bag::FieldKey(901)],
+                NodeKind::Chassis => &[crate::bag::FieldKey(18), crate::bag::FieldKey(19), crate::bag::FieldKey(20), crate::bag::FieldKey(21), crate::bag::FieldKey(790), crate::bag::FieldKey(791), crate::bag::FieldKey(901), crate::bag::FieldKey(913), crate::bag::FieldKey(914), crate::bag::FieldKey(921)],
                 NodeKind::RedundancyGroup => &[crate::bag::FieldKey(22), crate::bag::FieldKey(23), crate::bag::FieldKey(24), crate::bag::FieldKey(25), crate::bag::FieldKey(26), crate::bag::FieldKey(900)],
                 NodeKind::ExternalPeer => &[crate::bag::FieldKey(27), crate::bag::FieldKey(28), crate::bag::FieldKey(29), crate::bag::FieldKey(30), crate::bag::FieldKey(31), crate::bag::FieldKey(543), crate::bag::FieldKey(544)],
                 NodeKind::Interface => &[crate::bag::FieldKey(32), crate::bag::FieldKey(33), crate::bag::FieldKey(34), crate::bag::FieldKey(35), crate::bag::FieldKey(36), crate::bag::FieldKey(37), crate::bag::FieldKey(38), crate::bag::FieldKey(39), crate::bag::FieldKey(40), crate::bag::FieldKey(710)],
@@ -1449,7 +1449,7 @@ mod body {
                 NodeKind::SyslogTarget => &[crate::bag::FieldKey(204), crate::bag::FieldKey(205), crate::bag::FieldKey(206), crate::bag::FieldKey(207)],
                 NodeKind::PhysicalPort => &[crate::bag::FieldKey(208), crate::bag::FieldKey(209), crate::bag::FieldKey(210), crate::bag::FieldKey(211), crate::bag::FieldKey(325), crate::bag::FieldKey(412), crate::bag::FieldKey(413), crate::bag::FieldKey(462), crate::bag::FieldKey(553), crate::bag::FieldKey(660), crate::bag::FieldKey(661), crate::bag::FieldKey(662), crate::bag::FieldKey(212), crate::bag::FieldKey(213), crate::bag::FieldKey(214), crate::bag::FieldKey(215)],
                 NodeKind::Cable => &[crate::bag::FieldKey(216), crate::bag::FieldKey(217), crate::bag::FieldKey(218), crate::bag::FieldKey(219), crate::bag::FieldKey(220), crate::bag::FieldKey(221), crate::bag::FieldKey(222), crate::bag::FieldKey(223), crate::bag::FieldKey(224), crate::bag::FieldKey(312), crate::bag::FieldKey(478)],
-                NodeKind::PassiveNode => &[crate::bag::FieldKey(225), crate::bag::FieldKey(226), crate::bag::FieldKey(227), crate::bag::FieldKey(228), crate::bag::FieldKey(229), crate::bag::FieldKey(350)],
+                NodeKind::PassiveNode => &[crate::bag::FieldKey(225), crate::bag::FieldKey(226), crate::bag::FieldKey(227), crate::bag::FieldKey(228), crate::bag::FieldKey(229), crate::bag::FieldKey(350), crate::bag::FieldKey(917)],
                 NodeKind::Premises => &[crate::bag::FieldKey(230), crate::bag::FieldKey(231), crate::bag::FieldKey(232), crate::bag::FieldKey(233), crate::bag::FieldKey(234), crate::bag::FieldKey(235), crate::bag::FieldKey(236)],
                 NodeKind::Tenant => &[crate::bag::FieldKey(237), crate::bag::FieldKey(238), crate::bag::FieldKey(239), crate::bag::FieldKey(240), crate::bag::FieldKey(241), crate::bag::FieldKey(242)],
                 NodeKind::Service => &[crate::bag::FieldKey(243), crate::bag::FieldKey(244), crate::bag::FieldKey(245), crate::bag::FieldKey(246), crate::bag::FieldKey(247), crate::bag::FieldKey(248), crate::bag::FieldKey(249), crate::bag::FieldKey(250)],
@@ -1460,7 +1460,7 @@ mod body {
                 NodeKind::LayoutPin => &[crate::bag::FieldKey(300), crate::bag::FieldKey(301)],
                 NodeKind::Rack => &[crate::bag::FieldKey(302), crate::bag::FieldKey(303), crate::bag::FieldKey(304), crate::bag::FieldKey(313), crate::bag::FieldKey(314)],
                 NodeKind::DhcpRelay => &[crate::bag::FieldKey(308), crate::bag::FieldKey(309), crate::bag::FieldKey(310), crate::bag::FieldKey(311)],
-                NodeKind::PowerSupply => &[crate::bag::FieldKey(315), crate::bag::FieldKey(316), crate::bag::FieldKey(317)],
+                NodeKind::PowerSupply => &[crate::bag::FieldKey(315), crate::bag::FieldKey(316), crate::bag::FieldKey(317), crate::bag::FieldKey(916), crate::bag::FieldKey(923)],
                 NodeKind::Surface => &[crate::bag::FieldKey(319), crate::bag::FieldKey(320), crate::bag::FieldKey(321), crate::bag::FieldKey(322)],
                 NodeKind::Capture => &[crate::bag::FieldKey(326), crate::bag::FieldKey(327), crate::bag::FieldKey(328), crate::bag::FieldKey(329)],
                 NodeKind::Note => &[crate::bag::FieldKey(330), crate::bag::FieldKey(331), crate::bag::FieldKey(332)],
@@ -1484,12 +1484,12 @@ mod body {
                 NodeKind::OverlayNetwork => &[crate::bag::FieldKey(479), crate::bag::FieldKey(480), crate::bag::FieldKey(481), crate::bag::FieldKey(482)],
                 NodeKind::Lesson => &[crate::bag::FieldKey(486), crate::bag::FieldKey(487), crate::bag::FieldKey(488), crate::bag::FieldKey(489), crate::bag::FieldKey(490)],
                 NodeKind::LessonStep => &[crate::bag::FieldKey(491), crate::bag::FieldKey(492), crate::bag::FieldKey(493), crate::bag::FieldKey(494), crate::bag::FieldKey(495), crate::bag::FieldKey(496), crate::bag::FieldKey(497), crate::bag::FieldKey(498), crate::bag::FieldKey(499), crate::bag::FieldKey(500), crate::bag::FieldKey(501), crate::bag::FieldKey(502), crate::bag::FieldKey(503), crate::bag::FieldKey(504), crate::bag::FieldKey(505), crate::bag::FieldKey(506), crate::bag::FieldKey(507), crate::bag::FieldKey(870)],
-                NodeKind::Card => &[crate::bag::FieldKey(508), crate::bag::FieldKey(509), crate::bag::FieldKey(510), crate::bag::FieldKey(511)],
+                NodeKind::Card => &[crate::bag::FieldKey(508), crate::bag::FieldKey(509), crate::bag::FieldKey(510), crate::bag::FieldKey(511), crate::bag::FieldKey(915), crate::bag::FieldKey(922)],
                 NodeKind::FloorPlan => &[crate::bag::FieldKey(512), crate::bag::FieldKey(513), crate::bag::FieldKey(514), crate::bag::FieldKey(515), crate::bag::FieldKey(516), crate::bag::FieldKey(517), crate::bag::FieldKey(518)],
                 NodeKind::Room => &[crate::bag::FieldKey(519), crate::bag::FieldKey(520)],
                 NodeKind::RoomCorner => &[crate::bag::FieldKey(521), crate::bag::FieldKey(522), crate::bag::FieldKey(523)],
                 NodeKind::Store => &[crate::bag::FieldKey(524), crate::bag::FieldKey(525), crate::bag::FieldKey(526)],
-                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771), crate::bag::FieldKey(772), crate::bag::FieldKey(773)],
+                NodeKind::StockItem => &[crate::bag::FieldKey(527), crate::bag::FieldKey(528), crate::bag::FieldKey(529), crate::bag::FieldKey(530), crate::bag::FieldKey(531), crate::bag::FieldKey(532), crate::bag::FieldKey(533), crate::bag::FieldKey(534), crate::bag::FieldKey(535), crate::bag::FieldKey(536), crate::bag::FieldKey(537), crate::bag::FieldKey(538), crate::bag::FieldKey(539), crate::bag::FieldKey(560), crate::bag::FieldKey(561), crate::bag::FieldKey(770), crate::bag::FieldKey(771), crate::bag::FieldKey(772), crate::bag::FieldKey(773), crate::bag::FieldKey(910), crate::bag::FieldKey(911), crate::bag::FieldKey(912), crate::bag::FieldKey(918), crate::bag::FieldKey(920)],
                 NodeKind::StockLevel => &[crate::bag::FieldKey(540), crate::bag::FieldKey(541)],
                 NodeKind::IpamVrf => &[crate::bag::FieldKey(562), crate::bag::FieldKey(563), crate::bag::FieldKey(564), crate::bag::FieldKey(565), crate::bag::FieldKey(566), crate::bag::FieldKey(567)],
                 NodeKind::IpamRouteTarget => &[crate::bag::FieldKey(568), crate::bag::FieldKey(569)],
@@ -4721,6 +4721,45 @@ mod body {
         }
     }
 
+    /// Inline enum on `Chassis.condition` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ChassisCondition {
+        New,
+        Refurbished,
+        Used,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl ChassisCondition {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "new",
+            "refurbished",
+            "used",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> ChassisCondition {
+            match token {
+                "new" => ChassisCondition::New,
+                "refurbished" => ChassisCondition::Refurbished,
+                "used" => ChassisCondition::Used,
+                other => ChassisCondition::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                ChassisCondition::New => "new",
+                ChassisCondition::Refurbished => "refurbished",
+                ChassisCondition::Used => "used",
+                ChassisCondition::Unknown(t) => t,
+            }
+        }
+    }
+
     /// Inline enum on `Interface.form` (62 §7 rule 4; codegen-named).
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum InterfaceForm {
@@ -7188,6 +7227,7 @@ mod body {
         InRepair,
         Lent,
         Retired,
+        Missing,
         /// The generated unknown arm (62 §7 rule 2) — carries the
         /// unrecognised token verbatim; what makes a new variant a minor
         /// bump an old client survives (62 §16.2).
@@ -7196,7 +7236,7 @@ mod body {
 
     impl StockItemState {
         /// Declared tokens, declaration order.
-        pub const DECLARED: [&'static str; 7] = [
+        pub const DECLARED: [&'static str; 8] = [
             "spare",
             "reserved",
             "on_order",
@@ -7204,6 +7244,7 @@ mod body {
             "in_repair",
             "lent",
             "retired",
+            "missing",
         ];
         /// Neutral token → variant; anything undeclared lands in `Unknown`.
         pub fn from_token(token: &str) -> StockItemState {
@@ -7215,6 +7256,7 @@ mod body {
                 "in_repair" => StockItemState::InRepair,
                 "lent" => StockItemState::Lent,
                 "retired" => StockItemState::Retired,
+                "missing" => StockItemState::Missing,
                 other => StockItemState::Unknown(other.to_owned()),
             }
         }
@@ -7228,7 +7270,137 @@ mod body {
                 StockItemState::InRepair => "in_repair",
                 StockItemState::Lent => "lent",
                 StockItemState::Retired => "retired",
+                StockItemState::Missing => "missing",
                 StockItemState::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `StockItem.off_reason` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum StockItemOffReason {
+        Broken,
+        Lost,
+        Stolen,
+        Sold,
+        Recycled,
+        SentBack,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl StockItemOffReason {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 6] = [
+            "broken",
+            "lost",
+            "stolen",
+            "sold",
+            "recycled",
+            "sent_back",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> StockItemOffReason {
+            match token {
+                "broken" => StockItemOffReason::Broken,
+                "lost" => StockItemOffReason::Lost,
+                "stolen" => StockItemOffReason::Stolen,
+                "sold" => StockItemOffReason::Sold,
+                "recycled" => StockItemOffReason::Recycled,
+                "sent_back" => StockItemOffReason::SentBack,
+                other => StockItemOffReason::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                StockItemOffReason::Broken => "broken",
+                StockItemOffReason::Lost => "lost",
+                StockItemOffReason::Stolen => "stolen",
+                StockItemOffReason::Sold => "sold",
+                StockItemOffReason::Recycled => "recycled",
+                StockItemOffReason::SentBack => "sent_back",
+                StockItemOffReason::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `StockItem.wiped` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum StockItemWiped {
+        Yes,
+        No,
+        NothingOnIt,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl StockItemWiped {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "yes",
+            "no",
+            "nothing_on_it",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> StockItemWiped {
+            match token {
+                "yes" => StockItemWiped::Yes,
+                "no" => StockItemWiped::No,
+                "nothing_on_it" => StockItemWiped::NothingOnIt,
+                other => StockItemWiped::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                StockItemWiped::Yes => "yes",
+                StockItemWiped::No => "no",
+                StockItemWiped::NothingOnIt => "nothing_on_it",
+                StockItemWiped::Unknown(t) => t,
+            }
+        }
+    }
+
+    /// Inline enum on `StockItem.condition` (62 §7 rule 4; codegen-named).
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum StockItemCondition {
+        New,
+        Refurbished,
+        Used,
+        /// The generated unknown arm (62 §7 rule 2) — carries the
+        /// unrecognised token verbatim; what makes a new variant a minor
+        /// bump an old client survives (62 §16.2).
+        Unknown(String),
+    }
+
+    impl StockItemCondition {
+        /// Declared tokens, declaration order.
+        pub const DECLARED: [&'static str; 3] = [
+            "new",
+            "refurbished",
+            "used",
+        ];
+        /// Neutral token → variant; anything undeclared lands in `Unknown`.
+        pub fn from_token(token: &str) -> StockItemCondition {
+            match token {
+                "new" => StockItemCondition::New,
+                "refurbished" => StockItemCondition::Refurbished,
+                "used" => StockItemCondition::Used,
+                other => StockItemCondition::Unknown(other.to_owned()),
+            }
+        }
+        /// The neutral token (the carried one for `Unknown`).
+        pub fn token(&self) -> &str {
+            match self {
+                StockItemCondition::New => "new",
+                StockItemCondition::Refurbished => "refurbished",
+                StockItemCondition::Used => "used",
+                StockItemCondition::Unknown(t) => t,
             }
         }
     }
@@ -8304,6 +8476,18 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for ChassisCondition {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(ChassisCondition::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for InterfaceForm {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -8976,6 +9160,42 @@ mod body {
         }
     }
 
+    impl crate::canon::CanonicalValue for StockItemOffReason {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(StockItemOffReason::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for StockItemWiped {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(StockItemWiped::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
+    impl crate::canon::CanonicalValue for StockItemCondition {
+        fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
+            Ok(fathom_canon::Json::Str(self.token().to_owned()))
+        }
+        fn from_canon(j: &fathom_canon::Json) -> Result<Self, crate::canon::CanonError> {
+            match j {
+                fathom_canon::Json::Str(t) => Ok(StockItemCondition::from_token(t)),
+                _ => Err(crate::canon::CanonError::Shape { expected: "a schema enum token" }),
+            }
+        }
+    }
+
     impl crate::canon::CanonicalValue for IpamPrefixStatus {
         fn to_canon(&self) -> Result<fathom_canon::Json, crate::canon::CanonError> {
             Ok(fathom_canon::Json::Str(self.token().to_owned()))
@@ -9366,12 +9586,15 @@ mod body {
         DrawnModel,
         DrawnVersion,
         Hostname,
+        Condition,
+        MissingSince,
+        WarrantyEnd,
     }
 
     impl ChassisField {
-        pub const COUNT: usize = 7;
+        pub const COUNT: usize = 10;
         /// Every field, declaration order.
-        pub const ALL: [ChassisField; 7] = [
+        pub const ALL: [ChassisField; 10] = [
             ChassisField::MemberIndex,
             ChassisField::Model,
             ChassisField::Serial,
@@ -9379,6 +9602,9 @@ mod body {
             ChassisField::DrawnModel,
             ChassisField::DrawnVersion,
             ChassisField::Hostname,
+            ChassisField::Condition,
+            ChassisField::MissingSince,
+            ChassisField::WarrantyEnd,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -9392,6 +9618,9 @@ mod body {
                 ChassisField::DrawnModel => "drawn_model",
                 ChassisField::DrawnVersion => "drawn_version",
                 ChassisField::Hostname => "hostname",
+                ChassisField::Condition => "condition",
+                ChassisField::MissingSince => "missing_since",
+                ChassisField::WarrantyEnd => "warranty_end",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -9404,6 +9633,9 @@ mod body {
                 ChassisField::DrawnModel => crate::bag::FieldKey(790),
                 ChassisField::DrawnVersion => crate::bag::FieldKey(791),
                 ChassisField::Hostname => crate::bag::FieldKey(901),
+                ChassisField::Condition => crate::bag::FieldKey(913),
+                ChassisField::MissingSince => crate::bag::FieldKey(914),
+                ChassisField::WarrantyEnd => crate::bag::FieldKey(921),
             }
         }
     }
@@ -11233,18 +11465,20 @@ mod body {
         Model,
         Serial,
         Slots,
+        MissingSince,
     }
 
     impl PassiveNodeField {
-        pub const COUNT: usize = 6;
+        pub const COUNT: usize = 7;
         /// Every field, declaration order.
-        pub const ALL: [PassiveNodeField; 6] = [
+        pub const ALL: [PassiveNodeField; 7] = [
             PassiveNodeField::Label,
             PassiveNodeField::Form,
             PassiveNodeField::SplitRatio,
             PassiveNodeField::Model,
             PassiveNodeField::Serial,
             PassiveNodeField::Slots,
+            PassiveNodeField::MissingSince,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11257,6 +11491,7 @@ mod body {
                 PassiveNodeField::Model => "model",
                 PassiveNodeField::Serial => "serial",
                 PassiveNodeField::Slots => "slots",
+                PassiveNodeField::MissingSince => "missing_since",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11268,6 +11503,7 @@ mod body {
                 PassiveNodeField::Model => crate::bag::FieldKey(228),
                 PassiveNodeField::Serial => crate::bag::FieldKey(229),
                 PassiveNodeField::Slots => crate::bag::FieldKey(350),
+                PassiveNodeField::MissingSince => crate::bag::FieldKey(917),
             }
         }
     }
@@ -11766,15 +12002,19 @@ mod body {
         Slot,
         Serial,
         Model,
+        MissingSince,
+        WarrantyEnd,
     }
 
     impl PowerSupplyField {
-        pub const COUNT: usize = 3;
+        pub const COUNT: usize = 5;
         /// Every field, declaration order.
-        pub const ALL: [PowerSupplyField; 3] = [
+        pub const ALL: [PowerSupplyField; 5] = [
             PowerSupplyField::Slot,
             PowerSupplyField::Serial,
             PowerSupplyField::Model,
+            PowerSupplyField::MissingSince,
+            PowerSupplyField::WarrantyEnd,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -11784,6 +12024,8 @@ mod body {
                 PowerSupplyField::Slot => "slot",
                 PowerSupplyField::Serial => "serial",
                 PowerSupplyField::Model => "model",
+                PowerSupplyField::MissingSince => "missing_since",
+                PowerSupplyField::WarrantyEnd => "warranty_end",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -11792,6 +12034,8 @@ mod body {
                 PowerSupplyField::Slot => crate::bag::FieldKey(315),
                 PowerSupplyField::Serial => crate::bag::FieldKey(316),
                 PowerSupplyField::Model => crate::bag::FieldKey(317),
+                PowerSupplyField::MissingSince => crate::bag::FieldKey(916),
+                PowerSupplyField::WarrantyEnd => crate::bag::FieldKey(923),
             }
         }
     }
@@ -12859,16 +13103,20 @@ mod body {
         Name,
         Model,
         Serial,
+        MissingSince,
+        WarrantyEnd,
     }
 
     impl CardField {
-        pub const COUNT: usize = 4;
+        pub const COUNT: usize = 6;
         /// Every field, declaration order.
-        pub const ALL: [CardField; 4] = [
+        pub const ALL: [CardField; 6] = [
             CardField::Slot,
             CardField::Name,
             CardField::Model,
             CardField::Serial,
+            CardField::MissingSince,
+            CardField::WarrantyEnd,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -12879,6 +13127,8 @@ mod body {
                 CardField::Name => "name",
                 CardField::Model => "model",
                 CardField::Serial => "serial",
+                CardField::MissingSince => "missing_since",
+                CardField::WarrantyEnd => "warranty_end",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -12888,6 +13138,8 @@ mod body {
                 CardField::Name => crate::bag::FieldKey(509),
                 CardField::Model => crate::bag::FieldKey(510),
                 CardField::Serial => crate::bag::FieldKey(511),
+                CardField::MissingSince => crate::bag::FieldKey(915),
+                CardField::WarrantyEnd => crate::bag::FieldKey(922),
             }
         }
     }
@@ -13070,12 +13322,17 @@ mod body {
         Tracking,
         Version,
         Platform,
+        OffReason,
+        Wiped,
+        Condition,
+        MissingSince,
+        WarrantyEnd,
     }
 
     impl StockItemField {
-        pub const COUNT: usize = 19;
+        pub const COUNT: usize = 24;
         /// Every field, declaration order.
-        pub const ALL: [StockItemField; 19] = [
+        pub const ALL: [StockItemField; 24] = [
             StockItemField::Part,
             StockItemField::Model,
             StockItemField::Name,
@@ -13095,6 +13352,11 @@ mod body {
             StockItemField::Tracking,
             StockItemField::Version,
             StockItemField::Platform,
+            StockItemField::OffReason,
+            StockItemField::Wiped,
+            StockItemField::Condition,
+            StockItemField::MissingSince,
+            StockItemField::WarrantyEnd,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -13120,6 +13382,11 @@ mod body {
                 StockItemField::Tracking => "tracking",
                 StockItemField::Version => "version",
                 StockItemField::Platform => "platform",
+                StockItemField::OffReason => "off_reason",
+                StockItemField::Wiped => "wiped",
+                StockItemField::Condition => "condition",
+                StockItemField::MissingSince => "missing_since",
+                StockItemField::WarrantyEnd => "warranty_end",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -13144,6 +13411,11 @@ mod body {
                 StockItemField::Tracking => crate::bag::FieldKey(771),
                 StockItemField::Version => crate::bag::FieldKey(772),
                 StockItemField::Platform => crate::bag::FieldKey(773),
+                StockItemField::OffReason => crate::bag::FieldKey(910),
+                StockItemField::Wiped => crate::bag::FieldKey(911),
+                StockItemField::Condition => crate::bag::FieldKey(912),
+                StockItemField::MissingSince => crate::bag::FieldKey(918),
+                StockItemField::WarrantyEnd => crate::bag::FieldKey(920),
             }
         }
     }
@@ -14843,7 +15115,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 647] = [
+    pub const FIELD_KEYS: [(&str, u32); 660] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -15491,12 +15763,25 @@ mod body {
         ("RedundancyGroup.name", 900),
         ("Chassis.hostname", 901),
         ("Device.ha_group", 902),
+        ("StockItem.off_reason", 910),
+        ("StockItem.wiped", 911),
+        ("StockItem.condition", 912),
+        ("Chassis.condition", 913),
+        ("Chassis.missing_since", 914),
+        ("Card.missing_since", 915),
+        ("PowerSupply.missing_since", 916),
+        ("PassiveNode.missing_since", 917),
+        ("StockItem.missing_since", 918),
+        ("StockItem.warranty_end", 920),
+        ("Chassis.warranty_end", 921),
+        ("Card.warranty_end", 922),
+        ("PowerSupply.warranty_end", 923),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit
     /// per key, least-significant bit first. Read it through [`field_required`];
     /// the array is public only so a test can pin its length.
-    pub const FIELD_REQUIRED_BITS: [u8; 113] = [
+    pub const FIELD_REQUIRED_BITS: [u8; 116] = [
         0xc2, 0x00, 0x46, 0x08, 0x03, 0x02, 0x82, 0x09, 0x8c, 0x0c, 0x02, 0x0f, 0x00, 0x04, 0x76, 0x80,
         0x25, 0xde, 0x0c, 0x42, 0x80, 0x20, 0xa1, 0x23, 0x00, 0x12, 0x80, 0x00, 0x46, 0xa0, 0x10, 0xd8,
         0xc3, 0x30, 0x06, 0x06, 0x40, 0xf0, 0x11, 0xc8, 0xc1, 0x6d, 0x8e, 0xa3, 0xfb, 0x1d, 0x59, 0x64,
@@ -15504,7 +15789,7 @@ mod body {
         0x81, 0x9e, 0x10, 0x30, 0x00, 0x00, 0x14, 0x45, 0x87, 0x8e, 0x02, 0xc0, 0x40, 0x3c, 0x8e, 0x80,
         0x01, 0x86, 0x81, 0x03, 0x00, 0x41, 0x4c, 0x00, 0x80, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00,
+        0x00, 0x00, 0x00, 0x00,
     ];
 
     /// Whether `schema/schema.yaml` declares this field `card: "1"` —

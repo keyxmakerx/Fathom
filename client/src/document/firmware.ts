@@ -374,7 +374,7 @@ export function schemeOfModel(doc: Document, model: string): string {
   return '';
 }
 
-/** A spare as the firmware pages read it: not retired, with a model. */
+/** A spare as the firmware pages read it: not written off or missing, with a model. */
 export interface FwSpare {
   itemId: string;
   model: string;
@@ -398,7 +398,7 @@ export function allSpares(doc: Document): FwSpare[] {
     if (!live(n) || !n.id.startsWith(STOCK_PREFIX)) continue;
     const stockState = fieldStr(n, 'StockItem.state');
     const model = fieldStr(n, 'StockItem.model');
-    if (stockState === 'retired' || model === '') continue;
+    if (stockState === 'retired' || stockState === 'missing' || model === '') continue;
     out.push({
       itemId: n.id,
       model,
@@ -426,7 +426,7 @@ export function spareStateOf(spare: Pick<FwSpare, 'version' | 'platform'>, targe
 
 /** A spare's firmware in words for its On hand row, or null when its model has no chosen version. */
 export function spareFirmwareWords(doc: Document, item: { model: string | null; version: string | null; platform: string | null; state: string }): { state: FwState; words: string } | null {
-  if (item.model === null || item.state === 'retired') return null;
+  if (item.model === null || item.state === 'retired' || item.state === 'missing') return null;
   const t = targetFor(doc, item.model);
   if (t === null) return item.version ? { state: 'no-target', words: `Firmware ${item.version}` } : null;
   const state = spareStateOf({ version: item.version ?? '', platform: item.platform ?? '' }, t);
@@ -459,7 +459,7 @@ export interface FwModelRow {
   devices: FwDeviceLine[];
   behind: number;
   held: number;
-  /** Spares of this model, not retired (INV-4), and how many are behind. */
+  /** Spares of this model that are not written off or missing (INV-4), and how many are behind. */
   spares: FwSpareLine[];
   sparesBehind: number;
 }

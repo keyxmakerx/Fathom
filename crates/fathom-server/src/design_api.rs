@@ -431,6 +431,7 @@ pub fn router(state: DesignApiState) -> Router {
         .merge(device_read_routes::routes())
         .merge(discovery_routes::routes())
         .merge(orders_routes::routes())
+        .merge(purchase_routes::routes())
         .merge(drawn_model_routes::routes())
         .merge(engine_pin_routes::routes())
         .merge(mail_routes::routes())
@@ -497,6 +498,8 @@ mod estate_routes;
 mod overview_routes;
 // Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
 mod work_clash_routes;
+// Warranties ending, for the Work tab (ADR-0110).
+mod warranty_routes;
 // Organisation-wide tags (sign-off d86): the Steward's list, and edits that reach every design.
 mod tag_routes;
 
@@ -509,6 +512,8 @@ mod vault_routes;
 mod mail_routes;
 // Orders (ADR-0084 piece 2): order types, orders and acting on them.
 mod orders_routes;
+// Purchases (ADR-0111): suppliers, purchases, lines, prices and who may see them.
+mod purchase_routes;
 // Inventory views shared with the organisation (INV-1, migration 0105).
 mod shared_view_routes;
 // Teams (ADR-0081): propose, sign, list, rename, history.
@@ -536,6 +541,8 @@ impl crate::signed::SignedRoutes for DesignApiState {
     fn shape(&self, method: &str, route_path: &str) -> crate::signed::RouteShape {
         let body_cap = if is_file_route(method, route_path) {
             MAX_FILE_BODY
+        } else if purchase_routes::is_upload_route(method, route_path) {
+            purchase_routes::MAX_FILE_BODY
         } else if is_large_body_route(method, route_path) {
             MAX_SIGNED_BODY
         } else if is_change_route(method, route_path) {
@@ -648,6 +655,14 @@ pub enum RouteError {
     Ai(crate::ai::AiError),
     /// A vault act refused: `vault_routes::vault_error_response`.
     Vault(crate::vault::VaultError),
+    /// A Purchases act refused (ADR-0111): `purchase_routes::purchase_error_response`.
+    Purchase(crate::purchases::PurchaseError),
+}
+
+impl From<crate::purchases::PurchaseError> for RouteError {
+    fn from(e: crate::purchases::PurchaseError) -> Self {
+        Self::Purchase(e)
+    }
 }
 
 impl From<crate::vault::VaultError> for RouteError {
@@ -696,6 +711,7 @@ impl IntoResponse for RouteError {
             Self::Invite(e) => invite_error_response(e),
             Self::Ai(e) => e.response(),
             Self::Vault(e) => vault_routes::vault_error_response(e),
+            Self::Purchase(e) => purchase_routes::purchase_error_response(e),
         }
     }
 }
@@ -935,6 +951,30 @@ pub(crate) fn design_error_response(e: DesignError) -> Response {
             format!("that change was refused: {reason}\n"),
         )
             .into_response(),
+        // ADR-0111 7.3: JSON, so the browser can leave the named items out and send the rest.
+        DesignError::PlacingRefused(items) => {
+            let refused = items
+                .iter()
+                .map(|item| {
+                    let mut m = BTreeMap::new();
+                    m.insert("node".to_string(), Json::Str(item.node.clone()));
+                    m.insert("why".to_string(), Json::Str(item.why.to_string()));
+                    Json::Obj(m)
+                })
+                .collect();
+            let mut m = BTreeMap::new();
+            m.insert(
+                "message".to_string(),
+                Json::Str("that change was refused: some items cannot be added".to_string()),
+            );
+            m.insert("refused".to_string(), Json::Arr(refused));
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                Json::Obj(m).to_canonical_bytes(),
+            )
+                .into_response()
+        }
         DesignError::BatchIdUsed => (
             StatusCode::CONFLICT,
             "that batch id was already used by a different change\n",

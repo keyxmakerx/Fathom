@@ -674,6 +674,20 @@ if (process.env.FATHOM_CI_EXPECT_BACKUP) {
   if (notices.trim() !== '') fail('backups', `the banner would say:\n${notices}`);
   console.log(`backups: the screen reads ok, a keys file, ${files.trim().split('\n').length} data file(s), no notice`);
 }
+// 12. Only where a drive asks (FATHOM_CI_SMTP, "host:port:from", no TLS and no login, which the server allows to
+// loopback alone): the operator sets the mail settings, signed with their key. The first `smtp` version applies at
+// once (decision 11).
+if (process.env.FATHOM_CI_SMTP) {
+  const [host, port, from] = process.env.FATHOM_CI_SMTP.split(':');
+  const value = concat(...[host, port, 'none', '', '', from].map((v) => lp(utf8(v))));
+  const assertion = await sign(
+    browserKey,
+    concat(lp(utf8('fathom/site/setting/request/v1')), lp(bareChallenge.deploymentId), lp(utf8(operatorId)), lp(utf8('smtp')), lp(await sha256(value))),
+  );
+  const set = await signedPost(op, '/admin/settings', concat(lp(utf8('smtp')), lp(value), lp(assertion)));
+  if (set.status !== 200) fail('smtp', `status ${set.status}: ${set.text.trim()}`);
+  console.log(`mail settings: set to ${host}:${port}`);
+}
 console.log(
   'OK: the deployment said setup was pending, the setup password named its own address, the first ' +
     'operator set a password, enrolled an authenticator app, was asked for a verification ' +

@@ -131,6 +131,18 @@
   overflow-wrap: anywhere;
 }
 
+/* An item sent from a purchase stands where a photo would. */
+.unsorted-item__bought {
+  border-style: solid;
+  color: var(--ink);
+  text-align: center;
+  line-height: 1.25;
+}
+.unsorted-item__warn {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 /* The Sort dialog: what they become, then one serial per row. */
 .unsorted-sort {
   display: flex;
@@ -166,6 +178,19 @@
 .unsorted-sort__kinds label:has(input:checked) {
   border-color: var(--ink);
   font-weight: 700;
+}
+.unsorted-sort__ordered {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--s2) var(--s3);
+  border: var(--rule-hair) solid var(--ink);
+}
+.unsorted-sort__ordered legend {
+  padding: 0 var(--s1);
+}
+.unsorted-sort__ordered p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .unsorted-sort__field {
   display: flex;
@@ -206,5 +231,16 @@
 @media (max-width: 760px) {
   .unsorted-sort__serials li {
     grid-template-columns: 1fr;
+  }
+  /* A part from a purchase has two choices: the serial takes a line of its own. */
+  .unsorted-sort__row:has(select ~ select) {
+    flex-wrap: wrap;
+  }
+  .unsorted-sort__row:has(select ~ select) input {
+    flex: 1 1 100%;
+  }
+  .unsorted-sort__row:has(select ~ select) select {
+    flex: 1 1 0;
+    min-width: 0;
   }
 }

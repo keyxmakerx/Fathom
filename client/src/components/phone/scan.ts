@@ -89,6 +89,14 @@ export function scanHash(doc: Document, nodeId: string): string | null {
   return null;
 }
 
+/** The Inventory address that shows one spare, its details open (the Work tab's warranties, ADR-0110). A spare
+ * has no row of its own in the list's pages, so this is not one of {@link scanHash}'s. */
+export function spareHash(doc: Document, nodeId: string): string | null {
+  const node = findNode(doc, nodeId);
+  if (!node || node.absentSince !== undefined || !isNodeOfKind(nodeId, 'StockItem')) return null;
+  return formatHash({ ...EMPTY_STATE, kind: 'parts', open: nodeId });
+}
+
 /** Sign-off r60: the canvas selection for a thing, so what is picked in Inventory is picked on the canvas
  * too. A device is selected the way it is placed, as `scanHash` names its row. Null for anything the canvas
  * does not select. */

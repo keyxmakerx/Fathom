@@ -626,6 +626,9 @@ together, even though they must never be *stored* together. Restore the database
 server. A mismatch tells you immediately which key or which database is the wrong one; it never
 guesses.
 
+**After a restore, review Purchases access** in each organisation: the restored grants are those of
+the dump, so access removed since then is back.
+
 ## Rekey
 
 **There is no `rekey` verb in the binary today.** `fathom-server`'s subcommands are `healthcheck
@@ -681,8 +684,8 @@ not off this page.
 
 Fathom mails (ADR-0085, ADR-0106): a **password reset**, to an account whose sign-in is an email
 address and which has an authenticator app, when someone asks on the sign-in page; an **invitation
-link**, when a Steward ticks *Email them the link* while adding someone; **work and order notices**,
-as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
+link**, when a Steward ticks *Email them the link* while adding someone; **work, order and warranty
+notices**, as each person chooses under Your account › Mail; and **security notices** (a sign-in from a new
 place, an AI key stopped, a changed notice address, and a changed password, authenticator app or
 passkey). A mail about a changed credential goes to the address the person added **and** to their
 sign-in address. `recover-operator` mails nobody: tell the person yourself. The invitation mail never carries the sign-in

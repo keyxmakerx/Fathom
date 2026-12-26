@@ -60,9 +60,11 @@ type FieldState = 'idle' | 'selected' | 'editing';
 
 interface EditableValueProps {
   value: string;
+  /** What is read at rest, when it differs from what is typed (a date). */
+  shown?: string;
   placeholder: string;
   placeholderClassName?: string;
-  editorKind: 'text' | 'select';
+  editorKind: 'text' | 'select' | 'date';
   options?: readonly string[];
   /** Returns the refusal beside a value the schema refused
    * (`EditorActions.onEdit`, `contract.ts`) — see its doc for why this is a
@@ -85,7 +87,7 @@ interface EditableValueProps {
  * `<input>`/`<select>` is ever rendered, only the same text a writer sees at
  * rest.
  */
-export function EditableValue({ value, placeholder, placeholderClassName, editorKind, options, onCommit }: EditableValueProps) {
+export function EditableValue({ value, shown, placeholder, placeholderClassName, editorKind, options, onCommit }: EditableValueProps) {
   const [state, setState] = useState<FieldState>('idle');
   const [draft, setDraft] = useState(value);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -150,6 +152,7 @@ export function EditableValue({ value, placeholder, placeholderClassName, editor
     return (
       <input
         autoFocus
+        type={editorKind === 'date' ? 'date' : undefined}
         className="drawing-editor__field-value"
         value={draft}
         onChange={(e) => {
@@ -173,7 +176,7 @@ export function EditableValue({ value, placeholder, placeholderClassName, editor
         className={hasValue ? undefined : placeholderClassName}
         onClick={readOnly ? undefined : () => setState(state === 'selected' ? 'editing' : 'selected')}
       >
-        {hasValue ? value : placeholder}
+        {hasValue ? (shown ?? value) : placeholder}
       </span>
       {refusal != null ? <div style={CAUTION_STYLE}>{refusal}</div> : null}
     </>

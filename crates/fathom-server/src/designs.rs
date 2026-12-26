@@ -36,6 +36,7 @@ use crate::crypto::{self};
 use crate::grants::{self, Authority, AuthorityError};
 use crate::heads::{self, HeadError, HeadKey, HeadStore, Rebuild};
 use crate::keys::{self, DataKey, KeyRing, KeyStoreError};
+use crate::purchase_placing::{self, Placed};
 use crate::repo::{self, AccountId, DesignId, OrganisationId, RepoError, ScopeId, TenantContext};
 
 /// The domain tag in a payload seal's associated data.
@@ -327,6 +328,9 @@ pub enum DesignError {
     /// string so the caller answers exactly as every other authority
     /// refusal in this crate does.
     Authority(AuthorityError),
+    /// ADR-0111 7.3: the write adds items Purchases gave out that it may not add. Every one is
+    /// named, so the rest can be sent again without them. Nothing was written.
+    PlacingRefused(Vec<crate::purchase_placing::Refused>),
     /// ADR-0063: the head refused a change; the reason is one sentence.
     ChangeRefused(String),
     /// ADR-0063 #9: a batch id already stored under a different change.
@@ -457,6 +461,14 @@ impl fmt::Display for DesignError {
             Self::InvalidName => write!(f, "invalid design name"),
             Self::Authority(e) => write!(f, "{e}"),
             Self::ChangeRefused(reason) => f.write_str(reason),
+            Self::PlacingRefused(items) => {
+                f.write_str("some items cannot be added:")?;
+                for (i, item) in items.iter().enumerate() {
+                    let and = if i == 0 { " " } else { "; " };
+                    write!(f, "{and}{}: {}", item.node, item.why)?;
+                }
+                Ok(())
+            }
             Self::BatchIdUsed => f.write_str(
                 "that batch id was already used for a different change; a retry must send the                  same bytes",
             ),
@@ -652,6 +664,7 @@ pub async fn create_design_with_first_version_in_tx(
     // the new row before anything is stored, so a refusal leaves no design behind.
     refuse_starts_in_version(tx, auth, id, Some(scope), payload).await?;
 
+    // A new design is not checked against the ids Purchases gave out (ADR-0111 7.7).
     let version = write_version_locked(
         tx,
         auth.ring,
@@ -661,6 +674,7 @@ pub async fn create_design_with_first_version_in_tx(
         payload_schema_version,
         batch_tail,
         None,
+        PlacingGate::NewDesign,
     )
     .await?;
 
@@ -712,6 +726,8 @@ pub async fn rename_design_in_tx(
         )
         .await?
     } else {
+        // Before the key's write count: a placing write holds the design and then counts one.
+        lock_design(tx, &design_text, &tenant).await?;
         let key = keys::org_content_key(tx, auth.ctx, auth.tenant_key).await?;
         let nonce = crypto::random_nonce()?;
         let aad = name_aad(&tenant, &design_text, key.epoch);
@@ -915,6 +931,8 @@ pub async fn write_version_under(
         payload_schema_version,
         None,
         None,
+        // No authority here, so nothing is placed by this path: a claimed id is refused.
+        PlacingGate::Write(None),
     )
     .await?;
 
@@ -969,6 +987,7 @@ pub async fn write_version_in_tx(
         payload_schema_version,
         batch_tail,
         Some(base),
+        PlacingGate::Write(Some(auth)),
     )
     .await
 }
@@ -1093,7 +1112,7 @@ fn refuse_guarded(head: Option<&[u8]>, payload: &[u8]) -> Result<(), DesignError
 /// that already calls [`write_version_under`] or
 /// [`create_design_with_first_version_in_tx`] had to change its own
 /// signature for this task. `batch_tail` is the payload's last batch id (#140), `None` where the
-/// caller did not read it.
+/// caller did not read it. `gate` is the check of ADR-0111 7.3.
 #[allow(clippy::too_many_arguments)]
 async fn write_version_locked(
     tx: &Transaction<'_>,
@@ -1104,6 +1123,7 @@ async fn write_version_locked(
     payload_schema_version: i32,
     batch_tail: Option<&str>,
     expected_base: Option<i64>,
+    gate: PlacingGate<'_>,
 ) -> Result<i64, DesignError> {
     let tenant_text = ctx.tenant().to_string();
     let design_text = design.to_string();
@@ -1119,6 +1139,14 @@ async fn write_version_locked(
         }
     }
     let version = current + 1;
+
+    let (placed, placer) = match gate {
+        PlacingGate::NewDesign => (Placed::default(), None),
+        PlacingGate::Write(auth) => (
+            check_whole_version(tx, ring, ctx, auth, design, current, payload).await?,
+            auth,
+        ),
+    };
 
     let nonce = crypto::random_nonce()?;
     let aad = payload_aad(
@@ -1178,8 +1206,72 @@ async fn write_version_locked(
         },
     )
     .await?;
+    if let Some(auth) = placer {
+        placed.record(tx, auth).await?;
+    }
 
     Ok(version)
+}
+
+/// Whether a whole version is checked against the ids Purchases gave out, and whose authority a
+/// placing in it would be.
+enum PlacingGate<'a> {
+    /// A new design's first version.
+    NewDesign,
+    /// Over an existing design. `None`: no one here may place a unit.
+    Write(Option<&'a Authority<'a>>),
+}
+
+/// ADR-0111 7.3 for a whole version: `payload` against the head at `current`. The head is read
+/// only when the payload holds an id Purchases gave out, so a save without one costs one query.
+async fn check_whole_version(
+    tx: &Transaction<'_>,
+    ring: &KeyRing,
+    ctx: &TenantContext,
+    auth: Option<&Authority<'_>>,
+    design: DesignId,
+    current: i64,
+    payload: &[u8],
+) -> Result<Placed, DesignError> {
+    // A graph is not `Send`: each is built, read and dropped before the next await.
+    let nodes = node_ids_of(payload, auth.is_some())?;
+    let nodes: Vec<&str> = nodes.iter().map(String::as_str).collect();
+    let tenant = ctx.tenant().to_string();
+    let given = purchase_placing::given_out(tx, &tenant, &nodes).await?;
+    if given.is_empty() {
+        return Ok(Placed::default());
+    }
+    let head = if current == 0 {
+        None
+    } else {
+        Some(
+            read_version_locked(tx, ring, ctx, design, None, None)
+                .await?
+                .payload,
+        )
+    };
+    let arrived = {
+        let after =
+            fathom_workspace::read_plain(payload).map_err(DesignError::InvalidPlainPayload)?;
+        let before = match &head {
+            Some(bytes) => fathom_workspace::read_plain(bytes)
+                .map_err(|_| DesignError::Corrupt("design head"))?,
+            None => fathom_graph::Graph::new(),
+        };
+        purchase_placing::arrivals(&before, &after)
+    };
+    purchase_placing::decide(tx, ctx, auth, &design.to_string(), &arrived, given).await
+}
+
+/// The ids of the nodes in a whole version. A payload that is no graph is refused when there is
+/// an authority to place by. The path without one ([`write_version_under`]) stores it as holding
+/// none: nothing is placed there.
+fn node_ids_of(payload: &[u8], has_authority: bool) -> Result<Vec<String>, DesignError> {
+    match fathom_workspace::read_plain(payload) {
+        Ok(graph) => Ok(graph.nodes().map(|n| n.id.to_string()).collect()),
+        Err(e) if has_authority => Err(DesignError::InvalidPlainPayload(e)),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2504,6 +2596,15 @@ async fn write_change_as(
             }
         }
     }
+    // ADR-0111 7.3: under the design's lock, after the retry lookup above.
+    let placed = match purchase_placing::check(tx, ctx, auth, &design_text, &applied.arrivals).await
+    {
+        Ok(placed) => placed,
+        Err(e) => {
+            store.abort(&design_text, applied.ticket);
+            return Err(e);
+        }
+    };
     let stored = store_change(
         tx,
         auth.ring,
@@ -2529,6 +2630,10 @@ async fn write_change_as(
             store.abort(&design_text, applied.ticket);
             return Err(e);
         }
+    }
+    if let Err(e) = placed.record(tx, auth).await {
+        store.abort(&design_text, applied.ticket);
+        return Err(e);
     }
     Ok(ChangeWritten {
         version,
@@ -2986,14 +3091,22 @@ async fn append_entry(
 /// the bad case is a rotation walking a version list another transaction is
 /// still adding to.
 ///
-/// `FOR UPDATE` on the `designs` row rather than an advisory lock: it is
+/// A row lock on the `designs` row rather than an advisory lock: it is
 /// scoped to the transaction, released on commit or rollback with no `unlock`
 /// to forget, and it is the row every one of these operations already has to
 /// exist for. A design id from another tenant locks nothing and reads as
 /// absent, which is the same answer every other path here gives.
-async fn lock_design(tx: &Transaction<'_>, design: &str, tenant: &str) -> Result<(), DesignError> {
+///
+/// `FOR NO KEY UPDATE`: writers still take turns, and inserting a row that only refers to the
+/// design (an Unsorted entry, a file) does not wait. A write that places a unit goes on to the
+/// organisation's chain and its key counter, which such an insert may already hold.
+pub(crate) async fn lock_design(
+    tx: &Transaction<'_>,
+    design: &str,
+    tenant: &str,
+) -> Result<(), DesignError> {
     tx.query_opt(
-        "SELECT 1 FROM designs WHERE id = $1 AND organisation_id = $2 FOR UPDATE",
+        "SELECT 1 FROM designs WHERE id = $1 AND organisation_id = $2 FOR NO KEY UPDATE",
         &[&design, &tenant],
     )
     .await?
@@ -3565,5 +3678,24 @@ mod file_sniff_tests {
         assert_eq!(sniff_file(b"text with a nul\x00inside"), None);
         assert_eq!(sniff_file(&[0xc3, 0x28]), None); // invalid UTF-8
         assert_eq!(sniff_file(b"escape \x1b[31m"), None);
+    }
+}
+
+#[cfg(test)]
+mod whole_version_tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_version_that_is_no_graph_is_refused_when_someone_could_place_by_it() {
+        for junk in [&b""[..], b"one", b"{}"] {
+            assert!(matches!(
+                node_ids_of(junk, true),
+                Err(DesignError::InvalidPlainPayload(_))
+            ));
+            // The library's own path, which places nothing, still stores it.
+            assert!(node_ids_of(junk, false).unwrap().is_empty());
+        }
+        let empty = fathom_workspace::write_plain(&fathom_graph::Graph::new()).unwrap();
+        assert!(node_ids_of(&empty, true).unwrap().is_empty());
     }
 }
