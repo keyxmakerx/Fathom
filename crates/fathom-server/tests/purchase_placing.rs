@@ -3048,3 +3048,158 @@ async fn a_slip_says_placed_to_all_names_the_design_to_its_readers_and_opens_ten
         |tx, auth| { purchase_units::came_from(&tx, &auth, placed[1].0, &placed[1].1) }
     ));
 }
+
+#[tokio::test]
+async fn an_offer_is_held_to_the_unsorted_caps_all_or_none() {
+    let site = Site::new().await;
+    let stock = site.stock(2).await;
+    let (a, steward) = (site.design().await, site.steward());
+    let first = site
+        .offer(steward, a, &stock.units[0])
+        .await
+        .expect("offered");
+    site.take_back(steward, &stock, &stock.units[0])
+        .await
+        .expect("taken back");
+    // 299 waiting entries of the Steward's: room for one more of theirs.
+    superuser(
+        "INSERT INTO unsorted_entries (organisation_id, id, design_id, added_by, ciphertext, \
+                                       nonce, key_epoch) \
+         SELECT organisation_id, '01JQZ' || lpad(i::text, 21, '0'), design_id, added_by, \
+                ciphertext, nonce, key_epoch \
+           FROM unsorted_entries, generate_series(1, 299) i WHERE id = $1",
+        &[&first],
+    )
+    .await;
+    let units = stock.units.clone();
+    let out = run!(&site.pool, &site.ring, site.org.id, steward, |tx, auth| {
+        purchase_units::offer(&tx, &auth, a, &units)
+    });
+    assert!(
+        matches!(out, Err(PurchaseError::Store(DesignError::UnsortedCap(_)))),
+        "{out:?}"
+    );
+    for unit in &stock.units {
+        assert_eq!(site.row(unit).await.offer, None, "all or none");
+    }
+    site.offer(steward, a, &stock.units[0])
+        .await
+        .expect("the three hundredth");
+}
+
+fn keys_of(json: &Json) -> Vec<&str> {
+    match json {
+        Json::Obj(m) => m.keys().map(String::as_str).collect(),
+        other => panic!("not an object: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_names() {
+    let site = Site::new().await;
+    let stock = site.stock(2).await;
+    let (a, steward, unit) = (site.design().await, site.steward(), stock.units[0].clone());
+    let addr = serve(&site.pool, Arc::clone(&site.ring)).await;
+    let editor = sign_in(addr, &site.org.stewards[0]).await;
+    let org = format!("/organisations/{}", site.org.id);
+    let design = format!("{org}/designs/{a}");
+    let units = format!("{org}/purchases/{}/units", stock.purchase);
+    let read = |answer: (String, Vec<u8>)| {
+        assert_eq!(answer.0, "200", "{}", String::from_utf8_lossy(&answer.1));
+        Json::parse_canonical(&answer.1).expect("canonical")
+    };
+    const UNIT: [&str; 8] = [
+        "checked",
+        "claimMine",
+        "claimUntil",
+        "design",
+        "entry",
+        "id",
+        "node",
+        "state",
+    ];
+
+    let made = editor
+        .made(
+            &format!("{design}/purchase-offers"),
+            obj(&[("units", Json::Arr(vec![s(&unit)]))]),
+        )
+        .await;
+    assert_eq!(keys_of(at(&made, &["offered", "0"])), ["entry", "unit"]);
+    let waiting = read(editor.get(&format!("{units}/{unit}")).await);
+    assert_eq!(keys_of(at(&waiting, &["unit"])), UNIT);
+    assert_eq!(text_at(&waiting, &["unit", "state"]), "unsorted");
+    let back = editor
+        .made(&format!("{units}/{unit}/take-back"), obj(&[]))
+        .await;
+    assert_eq!(text_at(&back, &["unit", "state"]), "waiting");
+
+    let claimed = editor
+        .made(
+            &format!("{design}/purchase-claims"),
+            obj(&[(
+                "items",
+                Json::Arr(vec![obj(&[("unit", s(&unit)), ("kind", s("chassis"))])]),
+            )]),
+        )
+        .await;
+    assert_eq!(
+        keys_of(at(&claimed, &["claims", "0"])),
+        ["node", "unit", "until"]
+    );
+    let node = text_at(&claimed, &["claims", "0", "node"]);
+    assert!(node.starts_with("chassis:"));
+    let released = editor
+        .made(
+            &format!("{design}/purchase-claims/release"),
+            obj(&[("nodes", Json::Arr(vec![s(&node)]))]),
+        )
+        .await;
+    assert_eq!(text_at(&released, &["released", "0"]), node);
+
+    let node = site.placed(a, &unit).await;
+    let from = read(editor.get(&format!("{design}/came-from/{node}")).await);
+    assert_eq!(
+        keys_of(at(&from, &["cameFrom"])),
+        [
+            "poNumber",
+            "purchase",
+            "receivedAt",
+            "receivedBy",
+            "slip",
+            "slipNumber",
+            "supplier",
+            "unit"
+        ]
+    );
+    let slip = read(
+        editor
+            .get(&format!(
+                "{org}/purchases/{}/slips/{}",
+                stock.purchase, stock.slip
+            ))
+            .await,
+    );
+    let listed = keys_of(at(&slip, &["slip", "units", "0"]));
+    assert!(UNIT.iter().all(|k| listed.contains(k)), "{listed:?}");
+
+    site.write(steward, Way::Change, a, &Edit::end(&node))
+        .await
+        .expect("ended");
+    let (status, _) = editor
+        .post(
+            &format!("{units}/{unit}/put-back"),
+            obj(&[("reason", s(""))]),
+        )
+        .await;
+    assert_eq!(status, "422", "a reason is needed");
+    let back = editor
+        .made(
+            &format!("{units}/{unit}/put-back"),
+            obj(&[("reason", s("Made up: not wanted there"))]),
+        )
+        .await;
+    assert_eq!(text_at(&back, &["unit", "state"]), "waiting");
+    let from = read(editor.get(&format!("{design}/came-from/{node}")).await);
+    assert_eq!(at(&from, &["cameFrom"]), &Json::Null);
+}
