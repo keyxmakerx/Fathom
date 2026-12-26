@@ -454,10 +454,14 @@ pub fn shipped_roots() -> RootCertStore {
 
 /// Everything one read needs to open a connection.
 pub struct Site {
-    /// The DNS name: for the handshake and the Host header.
+    /// The DNS name (or address): for the Host header.
     pub host: String,
     /// The one address the connection goes to.
     pub addr: SocketAddr,
+    /// What the handshake names.
+    name: ServerName<'static>,
+    /// What this system is called in a failure's words.
+    what: &'static str,
     check: Arc<Check>,
 }
 
@@ -487,14 +491,62 @@ impl Site {
                 "the reader has no roots to check against",
             ));
         }
+        let name = ServerName::try_from(host.to_string())
+            .map_err(|_| fail("refused", "the host is not a DNS name"))?;
         Ok(Site {
             host: host.to_string(),
             addr,
+            name,
+            what: "NetBird",
             check: Arc::new(Check {
                 trust,
                 roots,
                 seen: Mutex::new(Seen::default()),
                 provider,
+            }),
+        })
+    }
+
+    /// A system at a listed address, trusted by one pinned certificate (ADR-0115 §3). The name
+    /// the handshake carries is `tls_name` when there is one, else the address; with a pin it is
+    /// not what decides. `what` names the system in a failure's words.
+    pub fn pinned_at(
+        addr: SocketAddr,
+        tls_name: Option<&str>,
+        confirmed: Vec<String>,
+        what: &'static str,
+    ) -> Result<Site, Failure> {
+        if confirmed.len() > 1 {
+            return Err(fail("refused", "a pinned certificate is one certificate"));
+        }
+        let (host, name) = match tls_name {
+            Some(n) if host_ok(n) => (
+                n.to_string(),
+                ServerName::try_from(n.to_string())
+                    .map_err(|_| fail("refused", "the name is not a DNS name"))?,
+            ),
+            Some(_) => return Err(fail("refused", "the name is not a DNS name")),
+            None => (
+                match addr.ip() {
+                    IpAddr::V4(a) => format!("{a}:{}", addr.port()),
+                    IpAddr::V6(a) => format!("[{a}]:{}", addr.port()),
+                },
+                ServerName::IpAddress(addr.ip().into()),
+            ),
+        };
+        Ok(Site {
+            host,
+            addr,
+            name,
+            what,
+            check: Arc::new(Check {
+                trust: Trust {
+                    kind: Kind::Exact,
+                    confirmed,
+                },
+                roots: Arc::new(RootCertStore::empty()),
+                seen: Mutex::new(Seen::default()),
+                provider: Arc::new(rustls::crypto::ring::default_provider()),
             }),
         })
     }
@@ -528,9 +580,7 @@ impl Site {
                 format!("the reader could not reach {} at {}", self.host, self.addr),
             )
         })?;
-        let name = ServerName::try_from(self.host.clone())
-            .map_err(|_| fail("refused", "the host is not a DNS name"))?;
-        let conn = ClientConnection::new(Arc::new(config), name)
+        let conn = ClientConnection::new(Arc::new(config), self.name.clone())
             .map_err(|_| fail("tls_failed", "the reader could not start TLS"))?;
         let mut tls = rustls::StreamOwned::new(conn, Timed::new(tcp, deadline));
         while tls.conn.is_handshaking() {
@@ -539,7 +589,10 @@ impl Site {
                     e.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
                 ) {
-                    return Err(fail("timeout", "NetBird took too long to answer"));
+                    return Err(fail(
+                        "timeout",
+                        format!("{} took too long to answer", self.what),
+                    ));
                 }
                 return Err(self.handshake_failure(&e));
             }
@@ -602,24 +655,31 @@ impl Site {
         authorization: &str,
         deadline: Instant,
     ) -> Result<Got, Failure> {
+        self.get_with(path, shape, &[("Authorization", authorization)], deadline)
+    }
+
+    /// One GET with the headers given (none for an open API): the answer's JSON, or its status.
+    pub fn get_with(
+        &self,
+        path: &str,
+        shape: &Shape,
+        headers: &[(&str, &str)],
+        deadline: Instant,
+    ) -> Result<Got, Failure> {
         let mut tls = self.connect(deadline)?;
-        let mut out = fathom_http1::request(
-            "GET",
-            &self.host,
-            path,
-            &[("Authorization", authorization)],
-            &[],
-        )
-        .map_err(|_| fail("refused", "the request held a line break"))?;
+        let mut out = fathom_http1::request("GET", &self.host, path, headers, &[])
+            .map_err(|_| fail("refused", "the request held a line break"))?;
         let wrote = tls.write_all(&out).and_then(|()| tls.flush());
         out.iter_mut().for_each(|b| *b = 0);
         wrote.map_err(|_| fail("answer_bad", "the connection to the host broke"))?;
+        let what = self.what;
         let raw = fathom_http1::read_to_close(&mut tls, MAX_ANSWER).map_err(|e| match e {
-            fathom_http1::ReadFailed::TooLarge => {
-                fail("too_large", "NetBird answered more than the reader reads")
-            }
+            fathom_http1::ReadFailed::TooLarge => fail(
+                "too_large",
+                format!("{what} answered more than the reader reads"),
+            ),
             fathom_http1::ReadFailed::TimedOut => {
-                fail("timeout", "NetBird took too long to answer")
+                fail("timeout", format!("{what} took too long to answer"))
             }
             fathom_http1::ReadFailed::Broken => {
                 fail("answer_bad", "the connection to the host broke")
@@ -630,9 +690,10 @@ impl Site {
                 "refused",
                 "the host redirects; the reader follows no redirect",
             ),
-            fathom_http1::Refusal::TooLarge => {
-                fail("too_large", "NetBird answered more than the reader reads")
-            }
+            fathom_http1::Refusal::TooLarge => fail(
+                "too_large",
+                format!("{what} answered more than the reader reads"),
+            ),
             _ => fail(
                 "answer_bad",
                 "the host's answer was not HTTP the reader reads",
@@ -647,7 +708,7 @@ impl Site {
     }
 }
 
-enum Got {
+pub enum Got {
     Data(Value),
     Status(u16),
 }

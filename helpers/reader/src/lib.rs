@@ -25,6 +25,7 @@ pub mod address;
 pub mod ber;
 pub mod commands;
 pub mod gate;
+pub mod monitor;
 pub mod netbird;
 pub mod proxmox;
 pub mod purposes;
@@ -115,6 +116,10 @@ fn run(m: &Map<String, Value>) -> Result<Value, Refused> {
             only(m, &["op", "protocol", "job", "login"])?;
             proxmox_read(m)
         }
+        "monitor_read" => {
+            only(m, &["op", "protocol", "job", "login"])?;
+            monitor_read(m)
+        }
         "netbird_read" => {
             only(m, &["op", "protocol", "job", "login"])?;
             netbird_read(m)
@@ -132,6 +137,9 @@ fn only(m: &Map<String, Value>, allowed: &[&str]) -> Result<(), Refused> {
 
 /// How long one device's read may take, inside the server's 60-second wait.
 pub const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(50);
+
+/// A monitor read is two calls at most, inside the server's 60-second wait.
+pub const MONITOR_BUDGET: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// A NetBird read: four calls, two for each of up to 50 networks, services and optionally routes,
 /// with a 600 ms pause before each. About 110 calls, so about 66 s of pauses and the time to
@@ -819,6 +827,167 @@ fn netbird_read(m: &Map<String, Value>) -> Result<Value, Refused> {
             v["failed"] = Value::Object(partial);
             v["drops"] = json!(drops);
             v["notModelled"] = Value::Object(not_modelled);
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Err(f) => Ok(failed(f)),
+    }
+}
+
+/// `monitor_read` (ADR-0115). The job is `{version: 1, system, purpose, address, port, tlsName?,
+/// confirmed, auth, ranges, jobs?}` and the login `{token}` (bearer) or `{user, password}` (basic);
+/// none for `auth: none`. The address must sit inside a listed range and in no never-read block.
+/// With `confirmed` empty the reader only learns the certificate (`outcome: "learned"`) and sends
+/// no credential.
+fn monitor_read(m: &Map<String, Value>) -> Result<Value, Refused> {
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    let job = m
+        .get("job")
+        .and_then(Value::as_object)
+        .ok_or_else(|| refused("the request has no job"))?;
+    only(
+        job,
+        &[
+            "version",
+            "system",
+            "purpose",
+            "address",
+            "port",
+            "tlsName",
+            "confirmed",
+            "auth",
+            "ranges",
+            "jobs",
+        ],
+    )?;
+    if job.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(refused("this reader reads job version 1 only"));
+    }
+    let system = field(job, "system")?;
+    if !monitor::SYSTEMS.contains(&system) {
+        return Err(refused("the reader has no fixed calls for that system"));
+    }
+    let purpose = field(job, "purpose")?;
+    if !monitor::PURPOSES.contains(&purpose) {
+        return Err(refused(format!("unknown purpose {purpose}")));
+    }
+    let (ip, port) = target(job)?;
+    let tls_name = match job.get("tlsName") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(n)) if netbird::host_ok(n) => Some(n.clone()),
+        Some(_) => return Err(refused("the job's tlsName is not a host name")),
+    };
+    let confirmed: Vec<String> = match job.get("confirmed") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| match v {
+                Value::String(s) if netbird::fingerprint_ok(s) => Ok(s.clone()),
+                _ => Err(refused(
+                    "a confirmed certificate is not a SHA-256 fingerprint",
+                )),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(refused("the job's confirmed certificates are a list")),
+    };
+    let jobs: Vec<String> = match job.get("jobs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) if a.len() <= monitor::MAX_COUNTED => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<_>>()
+            .ok_or_else(|| refused("the job's jobs are names"))?,
+        Some(_) => return Err(refused("the job names too many jobs")),
+    };
+    let learning = confirmed.is_empty();
+    let cred = if learning {
+        monitor::Cred::none()
+    } else {
+        let login = |keys: &[&str]| -> Result<&Map<String, Value>, Refused> {
+            let l = m
+                .get("login")
+                .and_then(Value::as_object)
+                .ok_or_else(|| refused("the request has no login"))?;
+            only(l, keys)?;
+            Ok(l)
+        };
+        match field(job, "auth")? {
+            "none" => {
+                if m.contains_key("login") {
+                    return Err(refused("a job with no auth takes no login"));
+                }
+                monitor::Cred::none()
+            }
+            "bearer" => {
+                let l = login(&["token"])?;
+                monitor::Cred::bearer(field(l, "token")?).map_err(|f| refused(f.message))?
+            }
+            "basic" => {
+                let l = login(&["user", "password"])?;
+                monitor::Cred::basic(field(l, "user")?, field(l, "password")?)
+                    .map_err(|f| refused(f.message))?
+            }
+            _ => return Err(refused("the job's auth is none, bearer or basic")),
+        }
+    };
+    let started = Instant::now();
+    let base = |outcome: &str| json!({"system": system, "purpose": purpose, "address": ip.to_string(), "port": port, "outcome": outcome});
+    let elapsed = || json!(started.elapsed().as_millis() as u64);
+    let failed = |f: proxmox::Failure| {
+        let mut v = base("failed");
+        if let Some(c) = f.certificate {
+            v["certificate"] = json!(c);
+        }
+        v["failure"] = json!({"code": f.code, "message": f.message});
+        v["durationMs"] = elapsed();
+        v
+    };
+    let what = if system == "prometheus" {
+        "Prometheus"
+    } else {
+        "Alertmanager"
+    };
+    let site = match netbird::Site::pinned_at(
+        SocketAddr::new(ip, port),
+        tls_name.as_deref(),
+        confirmed,
+        what,
+    ) {
+        Ok(s) => s,
+        Err(f) => return Ok(failed(f)),
+    };
+    match monitor::read(
+        &site,
+        cred,
+        system,
+        purpose,
+        &jobs,
+        !learning,
+        started + MONITOR_BUDGET,
+    ) {
+        Ok(monitor::Outcome::Learned(seen)) => {
+            let mut v = base("learned");
+            v["certificate"] = json!(seen.certificate);
+            v["issuers"] = json!([]);
+            v["durationMs"] = elapsed();
+            Ok(v)
+        }
+        Ok(monitor::Outcome::Read {
+            seen,
+            reading,
+            incomplete,
+            drops,
+            notes,
+        }) => {
+            let mut v = base("read");
+            v["certificate"] = json!(seen.certificate);
+            v["digest"] = json!(digest(&reading));
+            v["reading"] = reading;
+            v["incomplete"] = json!(incomplete);
+            v["drops"] = json!(drops);
+            v["notModelled"] = Value::Object(notes);
             v["durationMs"] = elapsed();
             Ok(v)
         }
