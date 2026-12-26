@@ -90,6 +90,8 @@ export const purchaseName = (poNumber: string): string => (hasPo(poNumber) ? poN
 
 export const supplierWords = (p: { supplier: SupplierRef | null; typedSupplier: string | null }): string => p.supplier?.name ?? p.typedSupplier ?? 'No supplier';
 
+export const CONDITION_WORDS = { '': 'Not said', new: 'New', refurbished: 'Refurbished', used: 'Used' } as const;
+
 // ---------------------------------------------------------------------------
 // Dates
 // ---------------------------------------------------------------------------
@@ -150,13 +152,32 @@ export function amountWords(amount: string): string {
 
 export const moneyWords = (amount: string, currency: string): string => `${amountWords(amount)} ${currency}`;
 
-/** An amount times a count, in ten-thousandths, or `null` for text that is no amount. */
-export function timesQuantity(amount: string, quantity: number): string | null {
+const tenThousandths = (amount: string): bigint | null => {
   const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec(amount);
-  if (!m || !Number.isSafeInteger(quantity) || quantity < 0) return null;
-  const units = BigInt(m[1]! + (m[2] ?? '').padEnd(4, '0')) * BigInt(quantity);
+  return m ? BigInt(m[1]! + (m[2] ?? '').padEnd(4, '0')) : null;
+};
+
+const amountOf = (units: bigint): string => {
   const text = units.toString().padStart(5, '0');
   return `${text.slice(0, -4)}.${text.slice(-4)}`.replace(/\.?0+$/, '');
+};
+
+/** An amount times a count, in ten-thousandths, or `null` for text that is no amount. */
+export function timesQuantity(amount: string, quantity: number): string | null {
+  const units = tenThousandths(amount);
+  if (units === null || !Number.isSafeInteger(quantity) || quantity < 0) return null;
+  return amountOf(units * BigInt(quantity));
+}
+
+/** Amounts of one currency added up, exactly, or `null` if one is no amount. */
+export function sumAmounts(amounts: readonly string[]): string | null {
+  let sum = 0n;
+  for (const amount of amounts) {
+    const units = tenThousandths(amount);
+    if (units === null) return null;
+    sum += units;
+  }
+  return amountOf(sum);
 }
 
 /** ADR-0111 decision 3.7: text that looks like a price, in a field receivers read. It is

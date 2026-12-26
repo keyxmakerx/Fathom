@@ -25,6 +25,7 @@ import './purchases.css';
 
 export interface PurchasesPageProps {
   organisation: string;
+  organisationName: string;
   memory: PurchasesMemory;
   /** The designs items can be put into (ADR-0111). */
   ways?: PlaceWays;
@@ -38,7 +39,7 @@ function viewFromLink(): View | null {
   return { kind: 'one', id: link.page };
 }
 
-export function PurchasesPage({ organisation, memory, ways }: PurchasesPageProps) {
+export function PurchasesPage({ organisation, organisationName, memory, ways }: PurchasesPageProps) {
   // A purchase or an order asked for from a design's page comes before where this tab was left.
   const [view, setView] = useState<View>(() => {
     const order = orderToStart(organisation);
@@ -103,7 +104,7 @@ export function PurchasesPage({ organisation, memory, ways }: PurchasesPageProps
   return (
     <PasteGateBoundary redact={redact}>
       {view.kind === 'one' ? (
-        <OnePurchase key={`${view.id}:${view.slip ?? ''}`} organisation={organisation} id={view.id} slip={view.slip} me={me} memory={memory} ways={ways} onBack={back} onOpen={open} onReceive={receive} />
+        <OnePurchase key={`${view.id}:${view.slip ?? ''}`} organisation={organisation} organisationName={organisationName} id={view.id} slip={view.slip} me={me} memory={memory} ways={ways} onBack={back} onOpen={open} onReceive={receive} />
       ) : view.kind === 'receive' || view.kind === 'start' ? (
         <ReceivePage
           key={view.kind === 'receive' ? view.id : 'start'}

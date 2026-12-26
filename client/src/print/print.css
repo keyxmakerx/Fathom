@@ -541,3 +541,195 @@
     display: none !important;
   }
 }
+
+/* --- documents: a purchase order, a packing slip, a write-off record ------------------------------ */
+
+.print-preview__paper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.print-preview--doc .print-preview__bar {
+  flex-wrap: wrap;
+}
+.print-preview__paper select {
+  appearance: auto;
+  border: 1px solid var(--ink);
+  background: var(--page);
+  color: var(--ink);
+  padding: 3px 6px;
+}
+
+/* White paper with black words in both themes, as labels are. The margin and the foot are `paper.ts`'s. */
+.print-page--doc {
+  --ink: #14171a;
+  --muted: #5c6772;
+  --hairline: #d2d7dd;
+  --page: #ffffff;
+  color-scheme: light;
+  color: var(--ink);
+  padding: 14mm;
+  font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+/* The preview on a narrow screen shows the page's whole width; printing is at full size. */
+@media screen {
+  .print-preview--doc .print-preview__pages .print-page {
+    zoom: var(--print-fit, 1);
+    flex-shrink: 0;
+  }
+}
+
+/* Spacing is padding, so that a measured height holds it. */
+.printed-head__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 3px solid var(--ink);
+}
+.printed-title {
+  font-size: 21px;
+  font-weight: 700;
+}
+.printed-mark {
+  display: inline-block;
+  margin-left: 12px;
+  padding: 0 8px;
+  border: 2px solid var(--ink);
+  font-size: 15px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  vertical-align: 3px;
+}
+.printed-org {
+  font-weight: 700;
+  text-align: right;
+}
+.printed-head--next {
+  padding-bottom: 12px;
+}
+.printed-head--next .printed-head__top {
+  padding-bottom: 6px;
+  border-bottom-width: 1px;
+}
+.printed-head--next .printed-title {
+  font-size: 15px;
+}
+.printed-head--next .printed-mark {
+  font-size: 11px;
+  vertical-align: 1px;
+}
+.printed-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 16px;
+  margin: 0;
+  padding: 16px 0 18px;
+}
+.printed-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.printed-facts dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.printed-facts__wide {
+  grid-column: 1 / -1;
+}
+.printed-label,
+.printed-table th {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.printed-label {
+  padding-bottom: 8px;
+}
+.printed-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.printed-table th,
+.printed-table td {
+  padding: 7px 5px;
+  text-align: left;
+  vertical-align: top;
+}
+.printed-table th {
+  vertical-align: bottom;
+  border-bottom: 3px solid var(--ink);
+  overflow-wrap: normal;
+}
+.printed-table td {
+  border-bottom: 1px solid var(--hairline);
+}
+.printed-table .printed-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.printed-total td {
+  font-weight: 700;
+}
+.printed-sub {
+  color: var(--muted);
+}
+.printed-serials {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  font-family: 'DejaVu Sans Mono', Menlo, monospace;
+  font-size: 11px;
+}
+.printed-tail {
+  padding-top: 12px;
+}
+.printed-tail p {
+  margin: 0;
+}
+.printed-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+  padding-top: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* The chosen paper's own size, so that the print dialog and a saved PDF start on it (CSS `page` and
+   `@page size`, as `labels.css` uses them). */
+@page fathom-a4 {
+  size: A4;
+  margin: 0;
+}
+@page fathom-letter {
+  size: letter;
+  margin: 0;
+}
+
+@media print {
+  .print-preview--A4 {
+    page: fathom-a4;
+  }
+  .print-preview--Letter {
+    page: fathom-letter;
+  }
+  body.doc-printing > :not(.print-preview) {
+    display: none !important;
+  }
+  html:has(body.doc-printing),
+  body.doc-printing {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff;
+  }
+}

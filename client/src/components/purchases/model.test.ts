@@ -15,6 +15,7 @@ import {
   rebase,
   standing,
   standingWords,
+  sumAmounts,
   timesQuantity,
   underChip,
   type Standable,
@@ -125,6 +126,13 @@ describe('money', () => {
     expect(timesQuantity('999999999999.9999', 100000)).toBe('99999999999999990');
     expect(timesQuantity('0', 3)).toBe('0');
     expect(timesQuantity('x', 3)).toBe(null);
+  });
+
+  it('adds amounts without a float', () => {
+    expect(sumAmounts(['0.1', '0.2'])).toBe('0.3');
+    expect(sumAmounts(['999999999999999.9999', '0.0001'])).toBe('1000000000000000');
+    expect(sumAmounts([])).toBe('0');
+    expect(sumAmounts(['1', 'x'])).toBe(null);
   });
 
   it('points out text that looks like a price', () => {

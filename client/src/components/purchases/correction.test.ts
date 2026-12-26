@@ -98,7 +98,7 @@ describe('when it cannot be changed', () => {
     expect(whyNoChange(open, slip, ['receive'], 'TIA')).toContain('the person who recorded this slip');
     expect(whyNoChange(open, { ...slip, voidedAt: 1 }, ['edit'], 'ANN')).toContain('void');
     const purchase = { kind: 'receiver' as const, id: 'P1', version: 1, state: 'open' as const, supplier: null, typedSupplier: 'Example Supply', poNumber: '', deliverTo: '', contact: '', orderedOn: '', dueOn: '', supplierOrder: '', reference: '', slips: [slip], lines, files: [], createdAt: 0, updatedAt: 0 };
-    const rows = (me: string) => renderToStaticMarkup(createElement(Slips, { purchase, levels: ['receive'], acts: { organisation: 'O', me, memory: newMemory(), onAnswered: () => undefined, onOpen: () => undefined } }));
+    const rows = (me: string) => renderToStaticMarkup(createElement(Slips, { purchase, levels: ['receive'], acts: { organisation: 'O', organisationName: 'Example Org', me, memory: newMemory(), onAnswered: () => undefined, onOpen: () => undefined } }));
     expect(rows('ROB')).toContain('Counts and serials on Slip 77310');
     expect(rows('TIA')).not.toContain('Counts and serials');
   });

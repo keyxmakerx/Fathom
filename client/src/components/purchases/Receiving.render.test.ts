@@ -86,7 +86,13 @@ describe('the slip photo', () => {
 });
 
 describe('slips on a purchase', () => {
-  const acts = { organisation: 'O', me: 'ROB', memory: newMemory(), onAnswered: noop, onOpen: noop };
+  const acts = { organisation: 'O', organisationName: 'Example Org', me: 'ROB', memory: newMemory(), onAnswered: noop, onOpen: noop };
+
+  it('offers Print the slip to whoever sees the purchase', () => {
+    for (const levels of [['receive'], ['read'], ['edit']] as const) {
+      expect(html(createElement(Slips, { purchase, levels, acts }))).toContain('Print the slip');
+    }
+  });
 
   it('lets a receiver correct and void their own slip only', () => {
     const own = html(createElement(Slips, { purchase, levels: ['receive'], acts }));

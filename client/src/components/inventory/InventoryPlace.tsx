@@ -1289,7 +1289,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
             <div className="inventory-place__main">
               <PartsSwitch onHand={onHand} onChange={setOnHand} />
               <ReceiveOrder.Provider value={verify ? receiving.startOrder : null}>
-                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} focus={stockFocus} />
+                <StockPanel doc={doc} canDraw={canDraw} applyDocChange={applyDocChange} redact={redact} fieldDefs={fieldDefs} createField={createField} verified={verifiedAt} onOpenStore={(id) => push({ open: id, tab: '' })} focus={stockFocus} designId={session.designId ?? undefined} />
               </ReceiveOrder.Provider>
             </div>
           ) : kind === 'everywhere' ? (

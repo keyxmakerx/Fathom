@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { emptyDocument, type Document } from '../../document/model';
-import { addStock, addStore, setStockLevel } from '../../document/stock';
+import { addStock, addStore, setStockLevel, writeOff } from '../../document/stock';
 import { StockPanel, StoreBinPage } from './StockPanel';
 
 // Render-to-string smoke tests, as the other component tests here do: no DOM library is installed.
@@ -50,5 +50,15 @@ describe('On hand', () => {
     expect(out.indexOf('No bin')).toBeLessThan(out.indexOf('bin 3'));
     expect(out).toContain('2nd floor');
     expect(out).not.toContain('Change store');
+  });
+});
+
+describe('a written-off item', () => {
+  it('can be printed by whoever reads the design, and a spare cannot', () => {
+    const added = addStock(emptyDocument(), { part: 'optic', model: 'SFP-10G-SR', serial: 'DEMO-OPT-9' });
+    const open = (doc: Document) =>
+      renderToStaticMarkup(createElement(StockPanel, { doc, canDraw: false, applyDocChange: () => undefined, redact: async (t: string) => t, focus: added.ids[0]! }));
+    expect(open(added.doc)).not.toContain('Print the write-off record');
+    expect(open(writeOff(added.doc, added.ids[0]!, { reason: 'sold' }))).toContain('Print the write-off record');
   });
 });

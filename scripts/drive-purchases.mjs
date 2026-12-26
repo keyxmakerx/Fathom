@@ -26,6 +26,10 @@
 // yet), and the ids of the units that stay are compared. Then Ann takes Rob's access away and his
 // tab goes.
 //
+// Printing (step 3): Ann prints an order, on A4 and on Letter, at the desk and from a phone, and a draft and a
+// void one. Rob, who has no order to print, prints a slip, and then one of 400 serials that runs to several
+// pages. What prints is read from the print layout and from the PDF Chromium makes of it.
+//
 // Needs what drive-people.mjs needs: PostgreSQL on 127.0.0.1 with the `fathom_test` and
 // `fathom_app` roles (and the `postgres` superuser), a built client (`cd client && npm run
 // build`), the fathom-server binary (`cargo build -p fathom-server --locked`) and Playwright's
@@ -42,6 +46,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
+import { A4_POINTS, LETTER_POINTS, printedPages } from './drive-lib/printed.mjs';
 import { DESK, emptyDatabase, input, openPurchase, openPurchases, PHONE, runSeed, sh, startServer, tallShot, text } from './drive-lib/purchasesApp.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
@@ -449,6 +454,7 @@ async function runProof(browser, ctxA) {
   await A.getByRole('button', { name: /^Change line 20/ }).click();
   await shot(A, 'line-form-light');
   await A.getByTestId('line-form').getByRole('button', { name: 'Cancel' }).click();
+  await printOrders(A);
 
   // ---- Rob, who can only receive -------------------------------------------------------------
   R = watch(await ctxR.newPage());
@@ -483,6 +489,7 @@ async function runProof(browser, ctxA) {
   await receiving(R, A, seen);
   await pasteTheLines(R, seen);
   await countsAndSerials(R, A, seen);
+  await printSlips(R, seen);
   check('each purchase says Rob can receive on it', onPurchases.every((s) => s.includes('You can receive on this purchase. Prices are shown to people with Purchases access.')));
   check('nothing on Rob’s screens holds a price, a total or a currency', seen.every((s) => !/GBP|TOTAL|Total|EACH|Each|9,871|4,567|980\.00/.test(s)));
   const answers = wire.filter((w) => w.status === 200 && !/\/files\/[0-9A-Z]+$/.test(w.url));
@@ -1049,3 +1056,144 @@ try {
 }
 console.log(fails.length === 0 ? '\nall checks passed' : `\n${fails.length} failed:\n  ${fails.join('\n  ')}`);
 process.exit(fails.length === 0 ? 0 : 1);
+
+function shut(page) {
+  return page.getByTestId('print-preview-close').click();
+}
+
+async function shotOfScreen(page, name) {
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${SHOTS}3-print-${name}.png`, animations: 'disabled' });
+}
+
+/** The preview and the page's buttons, light and dark, at the desk and at phone width. */
+async function printShots(page, name) {
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await shotOfScreen(page, `${name}-${scheme}`);
+    await page.setViewportSize(PHONE);
+    await shotOfScreen(page, `${name}-phone-${scheme}`);
+    const wide = await page.evaluate(() => {
+      const over = (el) => (el ? el.scrollWidth - el.clientWidth : 0);
+      return Math.max(over(document.querySelector('.print-preview')), over(document.querySelector('.home__centre')), document.documentElement.scrollWidth - window.innerWidth);
+    });
+    check(`${name} at phone width does not scroll sideways (${scheme})`, wide <= 1, `${wide}px`);
+    await page.setViewportSize(DESK);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+}
+
+function today() {
+  const d = new Date();
+  return `${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function nothingCut(out) {
+  return out.pages.every((p) => p.cut === 0 && p.wide <= 1);
+}
+
+/** Ann, with PO-2041 open. Leaves it open. */
+async function printOrders(A) {
+  const button = A.getByRole('button', { name: 'Print the order' });
+  await shots3(A, 'order-button');
+  await button.click();
+  const preview = A.getByTestId('print-preview');
+  await preview.getByTestId('print-page').first().waitFor();
+  check('the preview takes the focus and the page behind it takes none', await A.evaluate(() => document.getElementById('root').inert && !!document.activeElement.closest('.print-preview')));
+  await printShots(A, 'order');
+  let out = await printedPages(A, WORK, 'order');
+  check('the order is one A4 sheet, with nothing cut off', out.sheets === 1 && out.pages.length === 1 && out.paper === A4_POINTS && nothingCut(out), JSON.stringify([out.sheets, out.paper, out.pages]));
+  check('it holds the number, the organisation, the supplier, the lines and an exact total',
+    ['Purchase order PO-2041', 'Northwind', 'Example Supply', '8,420.00 GBP', `Printed from Fathom, ${today()}`, 'Page 1 of 1'].every((w) => out.text.includes(w)), out.text);
+  check('nothing of the app around it is printed', !/Purchases|Sign out|Save as PDF|Print the|Paper/.test(out.text), out.text);
+  await preview.locator('select').selectOption('Letter');
+  await preview.getByText(/1 page · Letter/).waitFor();
+  out = await printedPages(A, WORK, 'order-letter');
+  check('on Letter it is one Letter sheet', out.sheets === 1 && out.paper === LETTER_POINTS && nothingCut(out), `${out.sheets} ${out.paper}`);
+  await A.evaluate(() => { window.print = () => (window.printAsked = (window.printAsked ?? 0) + 1); });
+  await preview.getByTestId('print-preview-print').click();
+  await A.keyboard.press('Control+p');
+  check('Print and Ctrl+P ask the browser to print', (await A.evaluate(() => window.printAsked)) === 2);
+  await A.keyboard.press('Escape');
+  await preview.waitFor({ state: 'detached' });
+  check('Escape closes the preview and the page is usable again, the button in focus',
+    await A.evaluate(() => !document.getElementById('root').inert && !document.body.classList.contains('doc-printing') && document.activeElement?.textContent === 'Print the order'));
+  await A.setViewportSize(PHONE);
+  await button.click();
+  out = await printedPages(A, WORK, 'order-from-phone');
+  check('from a 390px phone it is still one A4 sheet at full size', out.sheets === 1 && out.paper === A4_POINTS && nothingCut(out), `${out.sheets} ${out.paper}`);
+  await shut(A);
+  await A.setViewportSize(DESK);
+  await back(A);
+
+  for (const [row, mark, words] of [['PO-2051', /VOID/, 'a void order prints Void'], ['No PO yet', /DRAFT/, 'an order with no PO number prints Draft']]) {
+    await A.getByRole('button', { name: /^All \d/ }).click();
+    await openPurchase(A, row);
+    await A.getByRole('button', { name: 'Print the order' }).click();
+    out = await printedPages(A, WORK, `order-${row === 'PO-2051' ? 'void' : 'draft'}`);
+    check(words, mark.test(out.text), out.text);
+    await shut(A);
+    await back(A);
+  }
+  await openPurchase(A, 'PO-2041');
+}
+
+/** Light and dark, desk and phone, of the page with its print button. */
+async function shots3(page, name) {
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await tallShot(page, `${SHOTS}3-print-${name}-${scheme}.png`, DESK);
+    await page.setViewportSize(PHONE);
+    await tallShot(page, `${SHOTS}3-print-${name}-phone-${scheme}.png`, PHONE);
+    await page.setViewportSize(DESK);
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+}
+
+/** Rob, who can only receive. */
+async function printSlips(R, seen) {
+  await openPurchase(R, 'PO-2050');
+  check('Rob has no order to print', (await R.getByRole('button', { name: 'Print the order' }).count()) === 0);
+  await shots3(R, 'slip-button');
+  await R.getByRole('button', { name: 'Print the slip: Slip 77500' }).click();
+  await printShots(R, 'slip');
+  let out = await printedPages(R, WORK, 'slip');
+  seen.push(out.text);
+  check('his slip prints on one sheet with its number, supplier, serials and who received it',
+    out.sheets === 1 && nothingCut(out) && ['Packing slip 77500', 'Northwind', 'Demo Optics', 'PO-2050', 'DEMO-QFX-0002', RECEIVER].every((w) => out.text.includes(w)), out.text);
+  check('what Rob prints holds no price', !/GBP|EUR|USD|TOTAL|Total|EACH|Each|Price|9,871|4,567|980\.00|8,420/.test(out.text), out.text);
+  await R.keyboard.press('Escape');
+  await R.getByTestId('print-preview').waitFor({ state: 'detached' });
+  check('closed, the focus is back on the slip’s button', (await R.evaluate(() => document.activeElement?.getAttribute('aria-label'))) === 'Print the slip: Slip 77500');
+  await back(R);
+
+  // ---- a long slip --------------------------------------------------------------------------
+  await R.getByRole('button', { name: 'Start from a slip' }).click();
+  const page = R.getByTestId('receive-page');
+  await page.locator('.receive__columns').waitFor();
+  await input(page, /^Supplier, as on the slip$/).fill('Long Supply');
+  await input(page, /^Slip number$/).fill('90001');
+  const serials = [];
+  for (let n = 1; n <= 4; n += 1) {
+    if (n > 1) await page.getByRole('button', { name: /^(An item not on the order|Another item)$/ }).click();
+    const item = page.getByTestId('receive-item').nth(n - 1);
+    await input(item, /^Part number$/).fill(`LONG-PART-${n}`);
+    const mine = Array.from({ length: 100 }, (_, i) => `DEMO-LONG-${n}-${String(i + 1).padStart(3, '0')}`);
+    serials.push(...mine);
+    await page.getByLabel(`This slip, item ${n}`, { exact: true }).fill('100');
+    await page.getByLabel(`Serials on item ${n}`, { exact: true }).fill(mine.join('\n'));
+  }
+  await R.locator('.receive__send').click();
+  await R.locator('.receive-said').waitFor({ timeout: 60000 });
+  await R.getByRole('button', { name: 'Print the slip: Slip 90001' }).click();
+  out = await printedPages(R, WORK, 'slip-long');
+  seen.push(out.text);
+  check('a long slip runs to several pages, the PDF with as many as the preview',
+    out.pages.length > 2 && out.sheets === out.pages.length && nothingCut(out), JSON.stringify([out.sheets, out.pages.map((p) => [p.rows, p.cut, p.wide])]));
+  check('the table head is on every page, and each says which it is',
+    out.pages.every((p, i) => p.tableHeads === 1 && p.rows > 0 && /STILL TO COME/i.test(p.text) && p.text.includes(`Page ${i + 1} of ${out.pages.length}`) && p.text.includes('Packing slip 90001')));
+  const missing = serials.filter((s) => !out.text.includes(s));
+  check('every one of its 400 serials is on a page', missing.length === 0, `${missing.length} missing, ${missing.slice(0, 3)}`);
+  await shut(R);
+  await back(R);
+}

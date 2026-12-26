@@ -1,19 +1,21 @@
 // One purchase (mockups inv-3a and inv-3b). The price columns are drawn only from a
 // `FullPurchase`; a receiver's type has nothing to draw them from.
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { mayEdit, type FullPurchase, type PricedLine, type Purchase, type ReceiverLine, type Level } from '../../api/purchases';
+import { orderDocument, type DocumentSheet } from '../../print/documents';
+import { DocumentPrint } from '../../print/DocumentPrint';
 import { BackButton } from '../ui/NavButtons';
-import { dayWords, fromPurchase, moneyWords, purchaseName, standing, standingWords, supplierWords, timesQuantity } from './model';
+import { CONDITION_WORDS, dayWords, fromPurchase, moneyWords, purchaseName, standing, standingWords, supplierWords, timesQuantity } from './model';
 import { Slips, type SlipActs } from './Slips';
 
 export const RECEIVER_SENTENCE = 'You can receive on this purchase. Prices are shown to people with Purchases access.';
 
-const CONDITION_WORDS = { '': 'Not said', new: 'New', refurbished: 'Refurbished', used: 'Used' } as const;
-
 export interface PurchaseDetailProps {
   purchase: Purchase;
+  /** Printed at the head of an order. */
+  organisationName: string;
   levels: readonly Level[];
   busy: boolean;
   onBack: () => void;
@@ -32,7 +34,7 @@ export interface PurchaseDetailProps {
 
 export const purchaseTitle = (p: Purchase): string => `${purchaseName(p.poNumber)} · ${supplierWords(p)}`;
 
-export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onReceive, slipActs, onLine, onTurn, onEmptyContact, notes, lineForm, files }: PurchaseDetailProps) {
+export function PurchaseDetail({ purchase: p, organisationName, levels, busy, onBack, onEdit, onReceive, slipActs, onLine, onTurn, onEmptyContact, notes, lineForm, files }: PurchaseDetailProps) {
   const edit = mayEdit(levels);
   const stand = fromPurchase(p);
   const s = standing(stand);
@@ -47,6 +49,9 @@ export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onRe
   if (p.reference !== '') facts.push(['Reference', p.reference]);
   if (p.contact !== '') facts.push(['Contact', p.contact]);
   const voided = p.state === 'voided';
+  // Only the type with prices prints an order; a receiver's has none to print (ADR-0111 decision 3.2).
+  const priced = p.kind === 'full' ? p : null;
+  const [order, setOrder] = useState<DocumentSheet | null>(null);
   return (
     <section className="org-page" data-testid="purchase-page">
       <header className="page-head">
@@ -56,6 +61,11 @@ export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onRe
             {purchaseTitle(p)} <span className={`purchase__standing purchase__standing--${s} purchase__title-standing`}>{standingWords(s, stand.owed)}</span>
           </h2>
           <div className="page-head__actions">
+            {priced && (
+              <button type="button" className="btn" onClick={() => setOrder(orderDocument(priced, organisationName))}>
+                Print the order
+              </button>
+            )}
             {edit && !voided && (
               <button type="button" className="btn" onClick={onEdit}>
                 Edit
@@ -119,6 +129,7 @@ export function PurchaseDetail({ purchase: p, levels, busy, onBack, onEdit, onRe
           </button>
         </div>
       )}
+      {order && <DocumentPrint sheet={order} onClose={() => setOrder(null)} />}
     </section>
   );
 }

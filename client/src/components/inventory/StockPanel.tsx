@@ -56,6 +56,10 @@ import {
   type StockState,
 } from '../../document/stock';
 import { StartOrder } from '../purchases/StartOrder';
+import { isoDay } from '../purchases/model';
+import { writeOffDocument, writtenOffBy, type DocumentSheet } from '../../print/documents';
+import { DocumentPrint } from '../../print/DocumentPrint';
+import { SYSTEM_ACCOUNT_ID, SYSTEM_ACCOUNT_NAME, loadNames } from '../collab/changesSince';
 import { listIssues } from '../../document/issues';
 import { fieldsOf, listFieldDefs, setFieldValues, type FieldDefView, type FieldFor, type FieldType } from '../../document/fields';
 import { buildCanon } from '../checks/checksModel';
@@ -141,12 +145,27 @@ function levelWords(l: { model: string; have: number; atLeast: number; onOrder: 
 // ---------------------------------------------------------------------------
 // One item, opened
 
+/** A written-off item's record, with who wrote it off by the name this browser has for them, if it has one. */
+function recordOf(doc: Document, item: StockItemView, designId: string | undefined): DocumentSheet {
+  const by = writtenOffBy(doc, item.id);
+  const me = getSession();
+  const who =
+    by === null
+      ? null
+      : by.account === me?.accountId
+        ? me.address
+        : by.account === SYSTEM_ACCOUNT_ID
+          ? SYSTEM_ACCOUNT_NAME
+          : (loadNames(me?.accountId ?? null, designId).get(by.account) ?? null);
+  return writeOffDocument(item, who, by === null ? null : isoDay(by.at / 1000));
+}
+
 /** On order, in transit, away for repair or lent: the Work tab lists it. */
 function isOut(state: string): boolean {
   return state === 'on_order' || state === 'in_transit' || state === 'in_repair' || state === 'lent';
 }
 
-function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; item: StockItemView; canDraw: boolean; apply: (next: Document) => void; fieldDefs: readonly FieldDefView[] }) {
+function ItemDetail({ doc, item, canDraw, apply, fieldDefs, designId }: { doc: Document; item: StockItemView; canDraw: boolean; apply: (next: Document) => void; fieldDefs: readonly FieldDefView[]; designId?: string }) {
   const stores = listStores(doc);
   const issues = useMemo(() => listIssues(doc).filter((i) => i.stage !== 'closed'), [doc]);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +182,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
   });
   const [verb, setVerb] = useState<'' | 'repair' | 'lend' | 'order' | 'take' | 'missing'>('');
   const [writingOff, setWritingOff] = useState(false);
+  const [record, setRecord] = useState<DocumentSheet | null>(null);
   // ADR-0110: a written-off or missing item is brought back before anything else is done with it.
   const gone = item.state === 'retired' || item.state === 'missing';
   const [extra, setExtra] = useState({ rma: '', due: '', issue: '', to: '', take: '1' });
@@ -179,6 +199,14 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
     <>
       <CameFrom node={item.id} />
       {whyWords ? <p className="stock__note">{whyWords}</p> : null}
+      {item.state === 'retired' ? (
+        <div className="stock__verbs">
+          <button type="button" onClick={() => setRecord(recordOf(doc, item, designId))}>
+            Print the write-off record
+          </button>
+        </div>
+      ) : null}
+      {record ? <DocumentPrint sheet={record} onClose={() => setRecord(null)} /> : null}
       {item.state === 'missing' && item.missingSince ? <p className="stock__note">Missing since {item.missingSince}.</p> : null}
       {carried.length > 0 ? <p className="stock__note">{carried.map((r) => `${r.def.name}: ${r.value}`).join(' · ')}</p> : null}
     </>
@@ -509,7 +537,9 @@ function ItemRows({
   fieldDefs,
   verified,
   focus,
+  designId,
 }: {
+  designId?: string;
   doc: Document;
   items: StockItemView[];
   canDraw: boolean;
@@ -555,7 +585,7 @@ function ItemRows({
               </span>
             ) : null}
           </button>
-          {open === i.id ? <ItemDetail key={i.id} doc={doc} item={i} canDraw={canDraw} apply={apply} fieldDefs={fieldDefs} /> : null}
+          {open === i.id ? <ItemDetail key={i.id} doc={doc} item={i} canDraw={canDraw} apply={apply} fieldDefs={fieldDefs} designId={designId} /> : null}
         </li>
       ))}
     </ul>
@@ -1198,7 +1228,10 @@ export function StockPanel({
   onOpenStore,
   verified,
   focus,
+  designId,
 }: {
+  /** The open design, under whose key the names of other people are kept. */
+  designId?: string;
   doc: Document;
   canDraw: boolean;
   applyDocChange: (next: Document) => void;
@@ -1279,6 +1312,7 @@ export function StockPanel({
         fieldDefs={fieldDefs}
         verified={verified}
         focus={focus}
+        designId={designId}
         empty={
           show === 'missing' && fitted.length > 0 ? null : (
             <p className="stock__note">

@@ -4,12 +4,16 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
+import { slipDocument, slipSource, type DocumentSheet } from '../../print/documents';
+import { DocumentPrint } from '../../print/DocumentPrint';
+import { getSession } from '../../state/sessionState';
 import type { PlaceWays } from './PlaceItems';
 import { SlipItems } from './SlipItems';
 
 import {
   correctSlip,
   fetchPurchase,
+  fetchSlipUnits,
   mayEdit,
   mayReceive,
   voidSlip,
@@ -30,6 +34,8 @@ export const VOID_SLIP_WORDS =
 
 export interface SlipActs {
   organisation: string;
+  /** Printed at the head of a slip. */
+  organisationName: string;
   /** The signed-in account, to know which slips are its own. */
   me: string;
   memory: PurchasesMemory;
@@ -85,6 +91,8 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState<string | null>(null);
+  const [printing, setPrinting] = useState<DocumentSheet | null>(null);
+  const [reading, setReading] = useState(false);
   const chosen = acts?.choose === slip.id;
   useEffect(() => {
     if (chosen) setItems(true);
@@ -94,6 +102,23 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
     if (shown) row.current?.scrollIntoView({ block: 'nearest' });
   }, [shown]);
   const may = acts !== undefined && mayChangeSlip(p, slip, levels, acts.me);
+
+  /** The slip's items are read as they are now, then shown in the print preview. The button is not disabled
+   * meanwhile: it would lose the focus, which closing the preview gives back to it. */
+  async function print() {
+    if (!acts || reading) return;
+    setReading(true);
+    setWords(null);
+    try {
+      const held = await fetchSlipUnits(acts.organisation, p.id, slip.id);
+      // A name is known here only for the person signed in.
+      const by = slip.createdBy === acts.me ? (getSession()?.address ?? null) : null;
+      setPrinting(slipDocument(slipSource(p), slip, held, acts.organisationName, by));
+    } catch (error) {
+      setWords(refusalWords(error));
+    }
+    setReading(false);
+  }
 
   async function voidIt() {
     if (!acts) return;
@@ -137,6 +162,9 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
                 {items ? 'Hide items' : 'Items'}
               </button>
             )}
+            <button type="button" className="btn btn-small btn-quiet" aria-busy={reading} aria-label={`Print the slip: ${slipName(slip)}`} onClick={() => void print()}>
+              Print the slip
+            </button>
             {may && !units && (
               <button type="button" className="btn btn-small" aria-label={`Counts and serials on ${slipName(slip)}`} onClick={() => setUnits(true)}>
                 Counts and serials
@@ -161,6 +189,7 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
       {units && acts && <CorrectUnits purchase={p} slip={slip} acts={acts} why={whyNoChange(p, slip, levels, acts.me)} onDone={() => (setUnits(false), setItems(true))} />}
       {editing && acts && may && <SlipCorrection purchase={p} slip={slip} acts={acts} edit={mayEdit(levels)} draftKey={key} onDone={() => setEditing(false)} />}
       <Words text={words} />
+      {printing && <DocumentPrint sheet={printing} onClose={() => setPrinting(null)} />}
       {asking && (
         <Confirm title={`Void ${slipName(slip).toLowerCase()}?`} yes="Void the slip" danger busy={busy} onNo={() => setAsking(false)} onYes={() => void voidIt()}>
           <p>{VOID_SLIP_WORDS}</p>

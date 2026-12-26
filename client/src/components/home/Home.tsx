@@ -868,6 +868,7 @@ export function Home({
             <PurchasesPage
               key={selectedOrganisation.organisationId}
               organisation={selectedOrganisation.organisationId}
+              organisationName={selectedOrganisation.displayName}
               memory={purchasesFor(selectedOrganisation.organisationId)}
               ways={{
                 designs: designs.status === 'ready' ? designs.value : null,

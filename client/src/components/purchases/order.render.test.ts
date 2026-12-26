@@ -51,7 +51,7 @@ describe('the new purchase they start', () => {
     askToStartOrder({ organisation: 'org', lines });
     expect(orderToStart('another')).toBeNull();
     const memory = newMemory();
-    const html = renderToStaticMarkup(createElement(PurchasesPage, { organisation: 'org', memory }));
+    const html = renderToStaticMarkup(createElement(PurchasesPage, { organisation: 'org', organisationName: 'Example Org', memory }));
     expect(html).toContain('New purchase');
     expect(html).toContain('data-testid="order-lines"');
     expect(html).toMatch(/aria-label="Quantity of SFP-10G-SR"[^>]*value="2"/);

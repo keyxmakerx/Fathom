@@ -52,6 +52,7 @@ const page = (p: FullPurchase | ReceiverPurchase, levels: ('receive' | 'read' | 
   html(
     createElement(PurchaseDetail, {
       purchase: p,
+      organisationName: 'Example Org',
       levels,
       busy: false,
       onBack: noop,
@@ -98,6 +99,12 @@ describe('the list', () => {
 });
 
 describe('one purchase', () => {
+  it('offers Print the order to Read and Edit, never to a receiver', () => {
+    expect(page(receiver, ['receive'], noop)).not.toContain('Print the order');
+    expect(page(full, ['read'])).toContain('Print the order');
+    expect(page(full, ['edit'])).toContain('Print the order');
+  });
+
   it('shows a receiver the sentence, and no price column, total, order file or count of hidden files', () => {
     const out = page(receiver, ['receive']);
     expect(out).toContain(RECEIVER_SENTENCE);

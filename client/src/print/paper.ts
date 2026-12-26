@@ -27,6 +27,14 @@ export function pageHeightMm(paper: PaperSize): number {
   return PAPER_SIZES[paper].heightMm;
 }
 
+/** A document's margin, and the strip at its foot for the date and page number (`print.css`). */
+export const DOCUMENT_MARGIN_MM = 14;
+export const DOCUMENT_FOOT_MM = 9;
+
+export function documentContentHeightMm(paper: PaperSize): number {
+  return pageHeightMm(paper) - 2 * DOCUMENT_MARGIN_MM - DOCUMENT_FOOT_MM;
+}
+
 /** The vertical space left for a sheet's own drawing/table once the page
  * margins, the sheet header and the title block are taken out. */
 export function contentHeightMm(paper: PaperSize): number {

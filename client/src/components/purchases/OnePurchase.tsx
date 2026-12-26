@@ -19,6 +19,7 @@ const VOID_WORDS =
 
 export interface OnePurchaseProps {
   organisation: string;
+  organisationName: string;
   id: string;
   memory: PurchasesMemory;
   onBack: () => void;
@@ -39,7 +40,7 @@ function keptLine(memory: PurchasesMemory, id: string): string | null {
   return key === undefined ? null : key.slice(`line:${id}:`.length);
 }
 
-export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceive, me, slip, ways }: OnePurchaseProps) {
+export function OnePurchase({ organisation, organisationName, id, memory, onBack, onOpen, onReceive, me, slip, ways }: OnePurchaseProps) {
   const [data, setData] = useState<Answered<Purchase> | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [editing, setEditing] = useState(() => memory.drafts.has(`edit:${id}`));
@@ -120,12 +121,13 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
     <>
       <PurchaseDetail
         purchase={purchase}
+        organisationName={organisationName}
         levels={levels}
         busy={busy}
         onBack={onBack}
         onEdit={() => setEditing(true)}
         onReceive={mayReceive(levels) ? () => onReceive(id) : undefined}
-        slipActs={{ organisation, me, memory, onAnswered: setData, onOpen, show: slip, ways, choose }}
+        slipActs={{ organisation, organisationName, me, memory, onAnswered: setData, onOpen, show: slip, ways, choose }}
         onLine={(l) => setLine(l)}
         onTurn={(to) => (to === 'reopen' ? turn('reopen') : setAsking(to))}
         onEmptyContact={() => {
