@@ -440,9 +440,16 @@ async function runProof(browser) {
   slip = await slipItems(A);
   await slip.getByRole('button', { name: 'Take back SFP-10G-SR DEMO-SR-3002' }).waitFor({ timeout: 15000 });
   await shots(A, 'slip-states');
+  // A slow answer to the re-read: the page must not say it is done over the old list.
+  const reread = /\/purchases\/[^/]+\/slips\/[^/]+$/;
+  await A.route(reread, async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
   await slip.getByRole('button', { name: 'Take back SFP-10G-SR DEMO-SR-3002' }).click();
   await slip.getByText('Taken back. It waits on this purchase.').waitFor({ timeout: 15000 });
   check('an item sent to Unsorted can be taken back with Edit', !/In Unsorted/.test(await states(slip)), await states(slip));
+  await A.unroute(reread);
 
   check('no page error', errors.length === 0, errors.join(' | '));
 }

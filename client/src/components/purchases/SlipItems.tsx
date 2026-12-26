@@ -50,7 +50,6 @@ export function SlipItems({ organisation, purchase: p, slip, levels, why, ways, 
   const [units, setUnits] = useState<SlipUnit[] | null>(null);
   const [words, setWords] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const [turn, setTurn] = useState(0);
   const [choosing, setChoosing] = useState(choose === true);
   const [putting, setPutting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +65,7 @@ export function SlipItems({ organisation, purchase: p, slip, levels, why, ways, 
     return () => {
       cancelled = true;
     };
-  }, [organisation, p.id, p.version, slip.id, turn]);
+  }, [organisation, p.id, p.version, slip.id]);
   if (words !== null) return <Words text={words} />;
   if (units === null) return <p className="home__muted">Loading…</p>;
   const stopped = why ?? heldWords(units);
@@ -87,19 +86,29 @@ export function SlipItems({ organisation, purchase: p, slip, levels, why, ways, 
   const waiting = free(units);
   const mayPlace = mayReceive(levels) && ways !== undefined && slip.voidedAt === null && p.state !== 'voided';
 
-  /** One press that changes a unit: then the slip is read again. */
+  /** The slip is read again first, so that what is said matches what is shown. */
+  async function sayAfterReading(outcome: string) {
+    try {
+      setUnits((await fetchSlipUnits(organisation, p.id, slip.id)).units);
+    } catch (error) {
+      setWords(refusalWords(error));
+    }
+    setSaid(outcome);
+  }
+
+  /** One press that changes a unit. */
   async function act(run: () => Promise<unknown>, done: string) {
     setBusy(true);
     setSaid(null);
+    let outcome = done;
     try {
       await run();
-      setSaid(done);
       setPutting(null);
     } catch (error) {
-      setSaid(refusalSentence(error));
+      outcome = refusalSentence(error);
     }
+    await sayAfterReading(outcome);
     setBusy(false);
-    setTurn((n) => n + 1);
   }
 
   async function check(u: SlipUnit) {
@@ -220,8 +229,7 @@ export function SlipItems({ organisation, purchase: p, slip, levels, why, ways, 
           onClose={() => setChoosing(false)}
           onSent={(words) => {
             setChoosing(false);
-            setSaid(words);
-            setTurn((n) => n + 1);
+            void sayAfterReading(words);
           }}
         />
       )}
