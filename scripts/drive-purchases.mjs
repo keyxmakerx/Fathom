@@ -35,14 +35,14 @@
 // Screenshots: FATHOM_SHOTS (default docs/80-review/evidence/), at device scale 2.
 // Only the server this run started is stopped, by its process.
 
-import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, createWriteStream, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import { migrateUrl, runtimeUrl, superuserUrl } from './drive-lib/db.mjs';
 import { check, fails, waitForHttp, signIn as kitSignIn } from './drive-lib/kit.mjs';
 import { freePort } from './drive-lib/run.mjs';
+import { DESK, emptyDatabase, input, openPurchase, openPurchases, PHONE, runSeed, sh, startServer, tallShot, text } from './drive-lib/purchasesApp.mjs';
 
 const pw = await import(process.env.PW_PLAYWRIGHT || '/opt/node22/lib/node_modules/playwright/index.js');
 const { chromium } = pw.default ?? pw;
@@ -64,19 +64,11 @@ const RUNTIME_URL = runtimeUrl(DB_NAME);
 const MASTER_KEY = join(WORK, 'master.key');
 const CHAIN_KEY = join(WORK, 'chain.key');
 const SEED_OUT = join(WORK, 'seed.json');
-const SEED_SRC = join(ROOT, 'scripts/drive-lib/seed_purchases.rs');
 const SEED_DST = join(ROOT, 'crates/fathom-server/tests/seed_purchases.rs');
-const SETUP_PASSWORD = 'amber-kestrel-harbour-0057';
-const OPERATOR = 'operator@fathom.invalid';
 const STEWARD = 'ann.alder@northwind.example';
 const RECEIVER = 'rob.reece@northwind.example';
 const TEAM_MEMBER = 'tia.tran@northwind.example';
 const PASSWORD = 'people-steward-passphrase-kept-for-this-proof-only';
-
-const DESK = { width: 1440, height: 1000 };
-const PHONE = { width: 390, height: 844 };
-
-const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', ...opts });
 
 let serverProc = null;
 /** Every uncaught error any page raised. */
@@ -84,9 +76,7 @@ const errors = [];
 
 async function main() {
   console.log(`==> resetting the ${DB_NAME} schema`);
-  sh('psql', [MIGRATE_URL, '-qc', 'DROP SCHEMA IF EXISTS vault CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public;']);
-  rmSync(MASTER_KEY, { force: true });
-  rmSync(CHAIN_KEY, { force: true });
+  emptyDatabase(MIGRATE_URL, [MASTER_KEY, CHAIN_KEY]);
 
   const camera = join(WORK, 'camera.y4m');
   writeFileSync(camera, barcodeVideo());
@@ -99,26 +89,20 @@ async function main() {
     const pubkey = await makeBrowserKey(ctxA, STEWARD);
 
     console.log('==> seeding: Ann with the key her browser made, two members and four purchases');
-    copyFileSync(SEED_SRC, SEED_DST);
-    writeFileSync(SEED_DST, readFileSync(SEED_DST, 'utf8').replaceAll('@@STEWARD_PW@@', PASSWORD));
-    const env = { ...process.env };
-    delete env.DATABASE_URL;
-    Object.assign(env, {
-      FATHOM_MIGRATE_DATABASE_URL: MIGRATE_URL,
-      FATHOM_MASTER_KEY: `file://${MASTER_KEY}`,
-      FATHOM_CHAIN_KEY: `file://${CHAIN_KEY}`,
-      SEED_OUTPUT: SEED_OUT,
-      SEED_STEWARD_ADDRESS: STEWARD,
-      SEED_STEWARD_PUBKEY: pubkey,
-      SEED_RECEIVER_ADDRESS: RECEIVER,
-      SEED_TEAM_ADDRESS: TEAM_MEMBER,
+    runSeed({
+      root: ROOT,
+      name: 'seed_purchases',
+      replace: { STEWARD_PW: PASSWORD },
+      env: { SEED_STEWARD_ADDRESS: STEWARD, SEED_STEWARD_PUBKEY: pubkey, SEED_RECEIVER_ADDRESS: RECEIVER, SEED_TEAM_ADDRESS: TEAM_MEMBER },
+      migrateUrl: MIGRATE_URL,
+      masterKey: MASTER_KEY,
+      chainKey: CHAIN_KEY,
+      output: SEED_OUT,
     });
-    try {
-      sh('cargo', ['test', '-p', 'fathom-server', '--locked', '--test', 'seed_purchases', '--', '--nocapture'], { cwd: ROOT, env, stdio: 'inherit' });
-    } finally {
-      rmSync(SEED_DST, { force: true });
-    }
-    await startServer();
+    await startServer({
+      root: ROOT, serverBin: SERVER_BIN, port: PORT, runtimeUrl: RUNTIME_URL, migrateUrl: MIGRATE_URL,
+      masterKey: MASTER_KEY, chainKey: CHAIN_KEY, log: join(WORK, 'server.log'), started: (proc) => (serverProc = proc),
+    });
     await runProof(browser, ctxA);
   } catch (error) {
     // What was on each screen when it stopped, for whoever reads the failure.
@@ -158,36 +142,6 @@ async function makeBrowserKey(ctx, address) {
   await page.close();
   await ctx.unroute('**/*');
   return hex;
-}
-
-async function startServer() {
-  console.log('==> starting fathom-server on ' + URL_);
-  serverProc = spawn(SERVER_BIN, [], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      DATABASE_URL: RUNTIME_URL,
-      FATHOM_MIGRATE_DATABASE_URL: MIGRATE_URL,
-      FATHOM_SCHEMA_ROOT: `${ROOT}/schema`,
-      FATHOM_CLIENT_ROOT: `${ROOT}/client/dist`,
-      FATHOM_MASTER_KEY: `file://${MASTER_KEY}`,
-      FATHOM_CHAIN_KEY: `file://${CHAIN_KEY}`,
-      FATHOM_OPERATOR_NOTICE_ADDRESS: OPERATOR,
-      FATHOM_SETUP_PASSWORD: SETUP_PASSWORD,
-      FATHOM_BIND: `127.0.0.1:${PORT}`,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const log = createWriteStream(join(WORK, 'server.log'));
-  serverProc.stdout.pipe(log);
-  serverProc.stderr.pipe(log);
-  const health = await waitForHttp(`${URL_}/health`);
-  check('the real fathom-server answers GET /health', health.status === 200);
-  const firstRun = await new Promise((res) => {
-    spawn('node', [`${ROOT}/scripts/ci/first-operator-signin.mjs`, SETUP_PASSWORD, OPERATOR, URL_], { stdio: 'inherit' }).on('exit', res);
-  });
-  check('the operator finished first run', firstRun === 0, `exit ${firstRun}`);
-  if (firstRun !== 0) throw new Error('first run did not complete');
 }
 
 // Code 128 "SN-4300-0001", its modules as zxing-cpp 3.2.2's encoder writes them
@@ -233,10 +187,6 @@ function slipPicture() {
 
 // ---- small helpers over the page --------------------------------------------------------------
 
-const field = (scope, label) => scope.locator('.org-field', { has: scope.page().locator('.org-field__label', { hasText: label }) }).first();
-const input = (scope, label) => field(scope, label).locator('input, select, textarea').first();
-const text = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ');
-
 async function paste(locator, value) {
   await locator.focus();
   await locator.evaluate((el, v) => {
@@ -246,32 +196,9 @@ async function paste(locator, value) {
   }, value);
 }
 
-async function openPurchases(page) {
-  await page.getByRole('tab', { name: 'Purchases' }).click();
-  await page.getByTestId('purchase-list').locator('[data-testid=purchase-row], .empty-state').first().waitFor({ timeout: 15000 });
-}
-
-async function openPurchase(page, name) {
-  await page.getByTestId('purchase-row').filter({ hasText: name }).locator('button').first().click();
-  await page.getByTestId('purchase-page').locator('.purchase__facts').waitFor({ timeout: 15000 });
-}
-
 const back = (page) => page.getByRole('button', { name: 'Back' }).first().click();
 
-/** The centre column, tall enough to hold the whole page, then as it was. */
-async function shot(page, name, viewport = DESK) {
-  await page.waitForTimeout(500);
-  const height = await page.evaluate(() => {
-    const centre = document.querySelector('.home__centre');
-    const home = document.querySelector('.home');
-    const over = (el) => (el ? el.scrollHeight - el.clientHeight : 0);
-    return Math.max(over(centre), over(home), over(document.documentElement), 0);
-  });
-  await page.setViewportSize({ width: viewport.width, height: viewport.height + height });
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: `${SHOTS}2c-${name}.png` });
-  await page.setViewportSize(viewport);
-}
+const shot = (page, name, viewport = DESK) => tallShot(page, `${SHOTS}2c-${name}.png`, viewport);
 
 /** Light and dark at the desk, and the same at phone width. */
 async function shots(page, name) {
@@ -703,7 +630,7 @@ async function receiving(R, A, seen) {
   await R.getByTestId('slip-items').getByText('DEMO-PO-2041-10-00').waitFor({ timeout: 15000 });
   await look();
   const theirSlip = R.getByTestId('purchase-slip').filter({ hasText: 'Slip 77310' });
-  check('someone else’s slip can be looked at, not corrected or voided', (await theirSlip.getByRole('button', { name: /Correct|Void/ }).count()) === 0);
+  check('someone else’s slip can be looked at, not corrected or voided', (await theirSlip.getByRole('button', { name: /Number and dates|Void/ }).count()) === 0);
   await R.getByTestId('slip-resume').getByRole('button', { name: 'Go back to it' }).click();
   await page.locator('.receive__columns').waitFor();
   check('after looking, what was typed is still there', (await slipNumber.inputValue()) === '77310' && (await serials('item 1').inputValue()) === 'DEMO-PSU-0007');
@@ -768,7 +695,7 @@ async function receiving(R, A, seen) {
 
   // ---- correcting and voiding his own slip -----------------------------------------------------
   const own = R.getByTestId('purchase-slip');
-  await own.getByRole('button', { name: /^Correct/ }).click();
+  await own.getByRole('button', { name: /^Number and dates/ }).click();
   const fix = R.getByTestId('slip-correct');
   await fix.getByLabel('Not on the box').uncheck();
   await input(fix, /^Slip number$/).fill('PS-104');
@@ -783,7 +710,7 @@ async function receiving(R, A, seen) {
   seen.push(await text(confirm));
   await confirm.getByRole('button', { name: 'Void the slip' }).click();
   await own.getByText('void', { exact: true }).waitFor({ timeout: 15000 });
-  check('a voided slip offers nothing more', (await own.getByRole('button', { name: /Correct|Void/ }).count()) === 0);
+  check('a voided slip offers nothing more', (await own.getByRole('button', { name: /Number and dates|Void/ }).count()) === 0);
   await look();
   await back(R);
 
@@ -869,7 +796,7 @@ async function receiving(R, A, seen) {
   await back(A);
   await openPurchase(A, 'PO-2041');
   const rob = A.getByTestId('purchase-slip').filter({ hasText: 'Slip 77312' });
-  await rob.getByRole('button', { name: /^Correct/ }).click();
+  await rob.getByRole('button', { name: /^Number and dates/ }).click();
   const annFix = A.getByTestId('slip-correct');
   await input(annFix, /^Slip number$/).fill('77 310');
   await annFix.getByRole('button', { name: 'Save the slip' }).click();
@@ -1081,7 +1008,7 @@ async function countsAndSerials(R, A, seen) {
   check('the slip’s own back-order count is sent with them', body.backorders.length === 1 && body.backorders[0].count === 1);
   await R.getByTestId('slip-items').getByText('DEMO-OPT-0003B').waitFor({ timeout: 15000 });
   const listed = await text(R.getByTestId('slip-items'));
-  check('the slip shows what was saved', /2 × SFP-DEMO-LR DEMO-OPT-0001, DEMO-OPT-0003B/.test(listed), listed);
+  check('the slip shows what was saved', /2 × SFP-DEMO-LR 2 Waiting DEMO-OPT-0001, DEMO-OPT-0003B/.test(listed), listed);
   check('the database kept those ids and marked the other removed',
     sql(`SELECT count(*) FILTER (WHERE removed_at IS NULL) || ',' || count(*) FROM purchase_units WHERE slip_id = (SELECT slip_id FROM purchase_units WHERE id = '${unit}')`) === '4,5');
 
