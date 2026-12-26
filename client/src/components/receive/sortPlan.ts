@@ -87,6 +87,8 @@ export interface RowPurchase {
   model: string;
   part: string;
   condition: Condition | null;
+  /** What sort of part, when the row is a part. */
+  sort?: Exclude<StockPart, 'device'>;
   /** The drawn item on order or in transit that the person said this is, or null. */
   ordered: string | null;
 }
@@ -111,6 +113,12 @@ export class SortRefusal extends Error {
     super(message);
     this.name = 'SortRefusal';
   }
+}
+
+/** A part from a purchase never takes a sort nobody said. */
+function boughtSort(bought: RowPurchase): Exclude<StockPart, 'device'> {
+  if (bought.sort === undefined) throw new SortRefusal('Say what part it is.');
+  return bought.sort;
 }
 
 /** The name for the i-th of n devices made at once: "edge" alone, or "edge-1", "edge-2"... */
@@ -239,7 +247,7 @@ export function planSort(
         const note = was?.note ?? row.note.trim();
         return {
           ...(bought ? { id: bought.node } : {}),
-          part: was?.part ?? (row.kind === 'spare' ? ('device' as const) : targets.part.part),
+          part: was?.part ?? (row.kind === 'spare' ? ('device' as const) : bought ? boughtSort(bought) : targets.part.part),
           state: 'spare',
           ...(model ? { model } : was?.model ? { model: was.model } : {}),
           ...(name ? { name } : {}),

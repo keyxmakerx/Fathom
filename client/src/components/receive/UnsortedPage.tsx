@@ -103,6 +103,8 @@ export interface UnsortedPageProps {
   premisesId: string | null;
   /** Writes an edit as one undo step and resolves once it is saved. */
   apply(next: Document, onRefused?: (report: RefusedReport) => void): Promise<{ refused: string } | void>;
+  /** The hardware catalogue, for what a unit from a purchase is. */
+  catalogue?: readonly { model: string }[];
   /** Opens Receive, with the Where bar's place if it names one. Absent: no Receive button. */
   onReceive?(): void;
   /** What Receive will say it is receiving into, for the button. */
@@ -248,7 +250,11 @@ export function UnsortedPage(props: UnsortedPageProps) {
     setSaid(null);
     const kindOf = (id: string): SortKind => choice.kinds.get(id) ?? 'spare';
     const rows = open.entries.map((entry) => ({ entry, kind: kindOf(entry.id), serial: choice.serials.get(entry.id) ?? entry.read }));
-    const units = open.units.map((row) => ({ row, kind: kindOf(row.id), serial: choice.serials.get(row.id) ?? row.serial, ordered: choice.ordered.get(row.id) ?? null }));
+    // The button waits until every unit has an answer.
+    const units = open.units.map((row) => {
+      const sort = choice.sorts.get(row.id);
+      return { row, kind: choice.kinds.get(row.id)!, ...(sort ? { sort } : {}), serial: choice.serials.get(row.id) ?? row.serial, ordered: choice.ordered.get(row.id) ?? null };
+    });
     const out = await sortInto(
       {
         store,
@@ -375,7 +381,7 @@ export function UnsortedPage(props: UnsortedPageProps) {
           ) : null}
         </p>
       ) : null}
-      {open ? <SortPanel doc={doc} entries={panel} busy={busy} onSort={(c) => void sort(c)} onCancel={close} /> : null}
+      {open ? <SortPanel doc={doc} entries={panel} catalogue={props.catalogue} busy={busy} onSort={(c) => void sort(c)} onCancel={close} /> : null}
       {total === 0 && !open ? <p className="inv-page__muted">Nothing is waiting.{onReceive ? ' Receive boxes on a phone, and sort them here later.' : ''}</p> : null}
       <ul className="unsorted-list" data-testid="unsorted-list">
         {waiting.map((e) => (

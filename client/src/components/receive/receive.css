@@ -232,4 +232,15 @@
   .unsorted-sort__serials li {
     grid-template-columns: 1fr;
   }
+  /* A part from a purchase has two choices: the serial takes a line of its own. */
+  .unsorted-sort__row:has(select ~ select) {
+    flex-wrap: wrap;
+  }
+  .unsorted-sort__row:has(select ~ select) input {
+    flex: 1 1 100%;
+  }
+  .unsorted-sort__row:has(select ~ select) select {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }

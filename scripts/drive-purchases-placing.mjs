@@ -295,17 +295,19 @@ async function runProof(browser) {
   await panel.waitFor({ timeout: 20000 });
   const asked = await text(panel);
   check('the panel asks whether these are what was on order, with nothing chosen', /Is this what was on order\?/i.test(asked) && (await panel.getByTestId('sort-ordered').locator('input:checked').count()) === 0 && (await panel.locator('button[type=submit]').isDisabled()), asked);
+  check('both are optics to the client, so each is chosen as a part of that sort',
+    (await panel.getByLabel('What SFP-10G-SR DEMO-SR-3007 becomes').inputValue()) === 'part' && (await panel.getByLabel('What part SFP-10G-SR DEMO-SR-3008 is').inputValue()) === 'optic');
   await shots(T, 'sort-panel');
   await panel.getByTestId('sort-ordered').getByLabel(/^No/).check();
   await panel.locator('button[type=submit]').click();
   await T.getByTestId('unsorted-said').waitFor({ timeout: 20000 });
   const sorted = await text(T.getByTestId('unsorted-said'));
-  check('both are sorted in, in one step', /^Added 2 spares, with serials\. One Undo takes them all back\./.test(sorted), sorted);
+  check('both are sorted in, in one step', /^Added 2 parts, with serials\. One Undo takes them all back\./.test(sorted), sorted);
   await saved(T);
   await T.getByTestId('unsorted-offer').first().waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
   check('and Unsorted holds neither', (await T.getByTestId('unsorted-offer').count()) === 0);
   const tiaStock = await stockText(T);
-  check('both are spares, and the one on order is still on order', /DEMO-SR-3007/.test(tiaStock) && /DEMO-SR-3008/.test(tiaStock) && /on order 1/i.test(tiaStock), tiaStock.slice(0, 500));
+  check('both are in stock as spare optics, and the one on order is still on order', /DEMO-SR-3007/.test(tiaStock) && /DEMO-SR-3008/.test(tiaStock) && /on order 1/i.test(tiaStock), tiaStock.slice(0, 500));
   await openItem(T, 'DEMO-SR-3007');
   await T.waitForTimeout(1500);
   check('Tia sees no sign of where it came from', (await T.getByTestId('came-from').count()) === 0 && !/Came from|Example Supply|PO-3001/.test(await body(T)));
@@ -333,18 +335,19 @@ async function runProof(browser) {
   await place.getByRole('button', { name: 'Put them in' }).click();
   let sort = A.getByTestId('unsorted-sort');
   await sort.waitFor({ timeout: 30000 });
-  await sort.getByLabel('What SFP-10G-SR DEMO-SR-3001 becomes').selectOption('part');
-  check('a part from a purchase is still asked what sort of part it is, though its model is known',
-    (await sort.getByLabel('What part').isVisible()) && (await sort.getByLabel('Part\u2019s model').count()) === 0 && (await sort.getByLabel("Part's model").count()) === 0);
-  await sort.getByLabel('What SFP-10G-SR DEMO-SR-3001 becomes').selectOption('spare');
-  await sort.getByLabel('What EX2300-24P DEMO-SW-3001 becomes').selectOption('device');
-  await sort.getByLabel(/^Device name/).fill('edge-01');
+  const switchKind = sort.getByLabel('What EX2300-24P DEMO-SW-3001 becomes');
+  check('a switch the catalogue does not know has nothing chosen, beside an optic chosen as a part',
+    (await switchKind.inputValue()) === '' && (await sort.getByLabel('What SFP-10G-SR DEMO-SR-3001 becomes').inputValue()) === 'part' && (await sort.getByLabel('What part SFP-10G-SR DEMO-SR-3001 is').inputValue()) === 'optic');
   await sort.getByTestId('sort-ordered').getByLabel('Yes, this is that one').check();
+  check('and the button waits for it', (await sort.locator('button[type=submit]').isDisabled()) && /Say what the one left is before going on\./.test(await text(sort)));
+  await shots(A, 'sort-unchosen');
+  await switchKind.selectOption('device');
+  await sort.getByLabel(/^Device name/).fill('edge-01');
   await shot(A, 'sort-device-and-order-light');
   await sort.locator('button[type=submit]').click();
   await A.getByTestId('unsorted-said').waitFor({ timeout: 20000 });
   const placedWords = await text(A.getByTestId('unsorted-said'));
-  check('a device and a spare go in, in one step', /^Made 1 device and added 1 spare, with serials\. One Undo takes them all back\./.test(placedWords), placedWords);
+  check('a device and a part go in, in one step', /^Made 1 device and added 1 part, with serials\. One Undo takes them all back\./.test(placedWords), placedWords);
   await shots(A, 'placed');
   await saved(A);
 
@@ -392,6 +395,7 @@ async function runProof(browser) {
   await place.getByRole('button', { name: 'Put them in' }).click();
   sort = A.getByTestId('unsorted-sort');
   await sort.waitFor({ timeout: 30000 });
+  check('one unknown item alone has nothing chosen either', (await sort.locator('.unsorted-sort__kinds input:checked').count()) === 0 && (await sort.locator('button[type=submit]').isDisabled()));
   await sort.getByLabel('Device to place').check();
   await sort.getByLabel(/^Device name/).fill('edge-02');
   await sort.locator('button[type=submit]').click();

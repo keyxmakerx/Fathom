@@ -14,6 +14,7 @@ import type { Document } from '../../document/model';
 import { imageMime } from '../docs/sniff';
 import { isRefused } from '../verify/useCounts';
 import type { RefusedReport } from '../design/liveSession';
+import type { PartSort } from './boughtKind';
 import { claimRanOut, type ClaimHold, type PlaceRow } from './placing';
 import { planSort, type SortKind, type SortRow, type SortTargets, type StoredPhoto } from './sortPlan';
 import type { UnsortedStore } from './useUnsorted';
@@ -33,7 +34,7 @@ export interface SortDeps {
 /** The ticked units from a purchase, and the claims held on them. */
 export interface Placing {
   hold: ClaimHold;
-  rows: ReadonlyArray<{ row: PlaceRow; kind: SortKind; serial: string; ordered: string | null }>;
+  rows: ReadonlyArray<{ row: PlaceRow; kind: SortKind; sort?: PartSort; serial: string; ordered: string | null }>;
 }
 
 export type SortResult =
@@ -100,7 +101,7 @@ export async function sortInto(
             serial: b.serial,
             note: '',
             photos: [],
-            purchase: { node: nodes.get(b.row.id)!, model: b.row.model, part: b.row.part, condition: b.row.condition, ordered: b.ordered },
+            purchase: { node: nodes.get(b.row.id)!, model: b.row.model, part: b.row.part, condition: b.row.condition, ordered: b.ordered, ...(b.sort ? { sort: b.sort } : {}) },
           }),
         ),
       ];

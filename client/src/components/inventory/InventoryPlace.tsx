@@ -1225,6 +1225,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
                   request={placeRequest}
                   onRequestDone={onPlaceRequestDone}
                   onOpenPurchase={onOpenPurchase}
+                  catalogue={catalogue}
                   doc={doc}
                   getDoc={() => session.currentDoc?.() ?? liveDoc.current}
                   canDraw={canDraw}
