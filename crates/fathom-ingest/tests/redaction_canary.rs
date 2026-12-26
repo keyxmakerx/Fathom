@@ -1019,3 +1019,22 @@ fn k_outside_a_netbird_command_is_not_a_key() {
         );
     }
 }
+
+/// A line of thousands of `-k` words costs time in proportion to its length (the director, 2026-12-26):
+/// a growth ratio across a 4x step, linear about 4, quadratic about 10 or more, bound 7.
+#[test]
+fn a_line_of_many_k_words_costs_linear_time() {
+    let time = |words: usize| {
+        let line = format!("{}\n", "-k x ".repeat(words));
+        let start = std::time::Instant::now();
+        let _ = ingest(line.as_bytes(), &dict()).expect("within the caps");
+        start.elapsed().as_secs_f64()
+    };
+    let _ = time(200);
+    let small = (0..3).map(|_| time(500)).fold(f64::MAX, f64::min);
+    let large = (0..3).map(|_| time(2000)).fold(f64::MAX, f64::min);
+    assert!(
+        large / small.max(1e-4) < 7.0,
+        "{large} s at 2,000 against {small} s at 500"
+    );
+}

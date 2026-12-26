@@ -4144,7 +4144,10 @@ fn netbird_key(texts: &[String], at: usize) -> bool {
         return false;
     }
     let cmd = || {
-        texts.iter().take(at).enumerate().any(|(i, t)| {
+        // At most 64 words back: a command's flags are near it, and a line of thousands of `-k`
+        // words must not cost a scan back to the start for each (linear time per line).
+        let from = at.saturating_sub(64);
+        texts.iter().enumerate().take(at).skip(from).any(|(i, t)| {
             nb_word(t)
                 .rsplit('/')
                 .next()
