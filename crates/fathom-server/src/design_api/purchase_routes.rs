@@ -8,8 +8,8 @@
 //!
 //! A purchase also has `"typedSupplier"` (until a supplier is joined), `"slips"` and `"files"`,
 //! and each line `"received"`, `"owed"`, `"backorder"` and `"backorderDiffers"`. `"quantity"`
-//! and `"owed"` are null on a line a slip started. A receiver's `"files"` are the `slip` ones not deleted;
-//! Read and Edit are listed every file, each with `"kind"` and `"revision"`.
+//! and `"owed"` are null on a line a slip started. A receiver's `"files"` are the `slip` ones not
+//! deleted; Read and Edit are listed every file, each with `"kind"` and `"revision"`.
 //!
 //! - `GET|POST /organisations/{o}/purchase-suppliers`: `{"suppliers": [{id, name, version}]}`;
 //!   create takes `{"name"}`.

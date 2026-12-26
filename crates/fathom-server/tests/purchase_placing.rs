@@ -3298,6 +3298,78 @@ async fn the_placing_routes_give_each_kind_of_person_only_what_they_hold() {
 }
 
 #[tokio::test]
+async fn every_placing_body_a_receiver_sends_refuses_a_field_it_does_not_know() {
+    let site = Site::new().await;
+    let stock = site.stock(3).await;
+    let (a, steward) = (site.design().await, site.steward());
+    let addr = serve(&site.pool, Arc::clone(&site.ring)).await;
+    let receiver = sign_in(addr, &site.receiver).await;
+    let org = format!("/organisations/{}", site.org.id);
+    let design = format!("{org}/designs/{a}");
+    let unit = |i: usize| {
+        format!(
+            "{org}/purchases/{}/units/{}",
+            stock.purchase, stock.units[i]
+        )
+    };
+    let offered = site
+        .offer(steward, a, &stock.units[1])
+        .await
+        .expect("offered");
+    // One they placed themselves and took out, so that it can be put back.
+    placed_and_ended(&site, site.receiver.account, a, &stock.units[2]).await;
+
+    let price = |mut body: Json| {
+        match &mut body {
+            Json::Obj(m) => m.insert("price".to_string(), s("7531")),
+            _ => panic!("not an object"),
+        };
+        body
+    };
+    let item = obj(&[("unit", s(&stock.units[0])), ("kind", s("chassis"))]);
+    let claims = format!("{design}/purchase-claims");
+    let claim = obj(&[("items", Json::Arr(vec![item.clone()]))]);
+    for sent in [
+        price(claim.clone()),
+        obj(&[("items", Json::Arr(vec![price(item)]))]),
+    ] {
+        assert_eq!(receiver.post(&claims, sent).await.0, "400");
+    }
+    assert_eq!(site.row(&stock.units[0]).await.claim, None);
+    let made = receiver.made(&claims, claim).await;
+    let node = text_at(&made, &["claims", "0", "node"]);
+
+    let release = obj(&[("nodes", Json::Arr(vec![s(&node)]))]);
+    let offer = obj(&[("units", Json::Arr(vec![s(&stock.units[0])]))]);
+    let put_back = obj(&[("reason", s("Made up: not fitted"))]);
+    for (path, body) in [
+        (format!("{claims}/release"), release),
+        (format!("{design}/purchase-offers"), offer),
+        (
+            format!("{design}/purchase-offers/{offered}/discard"),
+            obj(&[]),
+        ),
+        (format!("{}/put-back", unit(2)), put_back),
+    ] {
+        let before = site.rows(&stock.units).await;
+        assert_eq!(
+            receiver.post(&path, price(body.clone())).await.0,
+            "400",
+            "{path}"
+        );
+        let after = site.rows(&stock.units).await;
+        assert_eq!(format!("{before:?}"), format!("{after:?}"), "{path}");
+        // The same body without it is taken, so it was the field that refused it.
+        receiver.made(&path, body).await;
+    }
+    // Take back is Edit's, and is read as strictly.
+    let editor = sign_in(addr, &site.org.stewards[0]).await;
+    let path = format!("{}/take-back", unit(0));
+    assert_eq!(editor.post(&path, price(obj(&[]))).await.0, "400");
+    editor.made(&path, obj(&[])).await;
+}
+
+#[tokio::test]
 async fn someone_who_only_draws_is_told_no_supplier_po_slip_number_or_price() {
     let site = Site::new().await;
     let stock = site.stock(2).await;
