@@ -174,6 +174,10 @@ async fn serve() -> Result<ExitCode, ExitCode> {
     designs.in_app_ai =
         Some(Arc::clone(&operators) as Arc<dyn fathom_server::in_app_ai_ask::Runtime>);
     operators.set_ai_hosts(config.ai_hosts.clone());
+    fathom_server::ai::set_api_daily_caps(
+        config.api_key_daily as i32,
+        i64::from(config.api_org_daily),
+    );
     match fathom_server::vault_outside::https::Https::for_ai(
         config.ai_hosts.clone(),
         config.ai_ca.as_deref(),

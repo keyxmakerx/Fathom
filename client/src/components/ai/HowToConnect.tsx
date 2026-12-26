@@ -17,6 +17,7 @@ import {
   plainWords,
   type AiKeyView,
   type AiOverview,
+  type Door,
   type Tier,
 } from '../../api/ai';
 import type { Scope } from '../../api/scopes';
@@ -229,6 +230,8 @@ function HelperKey({
   const [sees, setSees] = useState<Tier[]>(['layout']);
   const [mayRecommend, setMayRecommend] = useState(true);
   const [mayChange, setMayChange] = useState(false);
+  const [forAi, setForAi] = useState(true);
+  const [forApi, setForApi] = useState(false);
   const [days, setDays] = useState(Math.min(90, policy.maxDays));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -242,10 +245,12 @@ function HelperKey({
 
   async function make() {
     if (clean === null || aiAccount === null) return;
+    const audience: Door[] = [...(forAi ? (['ai'] as const) : []), ...(policy.apiAllowed && forApi ? (['api'] as const) : [])];
+    if (audience.length === 0) return;
     setBusy(true);
     setError(null);
     try {
-      const { key } = await makeKey(organisationId, { publicKey: clean, label: label.trim() || 'AI helper', aiAccount, scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange, days });
+      const { key } = await makeKey(organisationId, { publicKey: clean, label: label.trim() || 'AI helper', aiAccount, scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange, days, audience });
       setMade(key);
       setPublicKey('');
       onMade(key);
@@ -323,6 +328,20 @@ function HelperKey({
                   <span>May propose changes</span>
                 </label>
               )}
+              {policy.apiAllowed && (
+                <>
+                  <div className="ai-label">What it is for</div>
+                  <label className="ai-tick">
+                    <input type="checkbox" data-testid="ai-helper-for-ai" checked={forAi} onChange={(e) => setForAi(e.target.checked)} />
+                    <span>An AI app</span>
+                  </label>
+                  <label className="ai-tick">
+                    <input type="checkbox" data-testid="ai-helper-for-api" checked={forApi} onChange={(e) => setForApi(e.target.checked)} />
+                    <span>A script using the API</span>
+                  </label>
+                  <p className="ai-muted">A key works only where it was made for. It cannot be changed afterwards.</p>
+                </>
+              )}
               <div className="ai-label">Stops working after</div>
               <DayChoice days={days} maxDays={policy.maxDays} onChange={setDays} />
               <PlainWords lines={plainWords({ scopes, sees, mayRecommend, mayChange: policy.mayChange && mayChange }, folderName)} />
@@ -332,7 +351,7 @@ function HelperKey({
                 </p>
               )}
               <div className="ai-actions">
-                <button type="button" className="btn btn-main" disabled={busy || clean === null || aiAccount === null} onClick={() => void make()}>
+                <button type="button" className="btn btn-main" disabled={busy || clean === null || aiAccount === null || (!forAi && !(policy.apiAllowed && forApi))} onClick={() => void make()}>
                   Make key
                 </button>
               </div>

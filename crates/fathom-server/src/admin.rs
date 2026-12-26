@@ -396,8 +396,11 @@ async fn set_ai_switch(
     signed: Signed,
 ) -> Result<Response, Refusal> {
     let session = verify(&state, &signed).await?;
-    let fields = read_fields(&signed.body, 4).or_else(|_| read_fields(&signed.body, 3))?;
+    let fields = read_fields(&signed.body, 5)
+        .or_else(|_| read_fields(&signed.body, 4))
+        .or_else(|_| read_fields(&signed.body, 3))?;
     let work = match fields.get(3) {
+        Some(f) if field_text(f, "levels")?.is_empty() => None,
         Some(f) => {
             let raw = field_text(f, "levels")?;
             let parts: Vec<String> = raw.split(',').map(str::to_string).collect();
@@ -413,13 +416,22 @@ async fn set_ai_switch(
         "no" => false,
         _ => return Err(SessionError::Malformed("allowed flag").into()),
     };
+    // An optional fifth field: the API door, `yes` or `no`; left out, as it is.
+    let api_allowed = match fields.get(4) {
+        None => None,
+        Some(f) => match field_text(f, "api flag")?.as_str() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => return Err(SessionError::Malformed("api flag").into()),
+        },
+    };
     let reason = Some(field_text(&fields[1], "reason")?).filter(|r| !r.is_empty());
     let if_version: i32 = field_text(&fields[2], "version")?
         .parse()
         .map_err(|_| Refusal::from(SessionError::Malformed("version")))?;
     state
         .operators
-        .set_ai_switch(&session, allowed, reason, work, if_version)
+        .set_ai_switch(&session, allowed, reason, work, api_allowed, if_version)
         .await
         .map_err(AdminRefusal)?;
     Ok(ok())

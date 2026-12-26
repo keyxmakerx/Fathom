@@ -19,6 +19,12 @@ export const APP_NAME: Record<App, string> = { claude: 'Claude', 'claude-code': 
 /** A key the helper paired, or a connector an app signed in as. */
 export type KeyKind = 'helper' | 'connector';
 
+/** The doors a key may open: the AI connection, or the documented API (ADR-0116). */
+export type Door = 'ai' | 'api';
+
+/** The most requests an API key may make in a day. */
+export const MAX_API_PER_DAY = 20000;
+
 export interface AiPolicy {
   allowed: boolean;
   makers: string[];
@@ -38,6 +44,10 @@ export interface AiPolicy {
   only: string[];
   perMinute: number;
   perDay: number;
+  /** Scripts may use the API on signed keys made for it (ADR-0116); off until a Steward turns it on. */
+  apiAllowed: boolean;
+  /** The most requests one API key may make a day, 1 to 20,000; a Steward can only lower it. */
+  apiPerDay: number;
   /** The tiers beyond layout that Fathom's own AI may read here, as a Steward chose; cut to the ceiling when used. */
   inAppTiers: Tier[];
   maxRemovals: number;
@@ -61,6 +71,8 @@ export interface AiKeyView {
   /** Empty: every folder the owner can read. */
   scopes: string[];
   sees: Tier[];
+  /** Which doors the key was made for; fixed when it is made. */
+  audience: Door[];
   mayRecommend: boolean;
   /** The connection's own tick to propose changes; it needs the organisation's too. */
   mayChange: boolean;
@@ -204,6 +216,8 @@ export function parsePolicy(raw: unknown): AiPolicy {
     inAppTiers: tiers(o.inAppTiers).filter((t) => t !== 'layout'),
     perMinute: num(o.perMinute) ?? MAX_PER_MINUTE,
     perDay: num(o.perDay) ?? MAX_PER_DAY,
+    apiAllowed: o.apiAllowed === true,
+    apiPerDay: num(o.apiPerDay) ?? MAX_API_PER_DAY,
     maxRemovals: num(o.maxRemovals) ?? MAX_REMOVALS,
     changedBy: typeof o.changedBy === 'string' ? o.changedBy : null,
     changedAt: num(o.changedAt),
@@ -228,6 +242,7 @@ export function parseKey(raw: unknown): AiKeyView {
     label: str(o.label),
     scopes: strs(o.scopes),
     sees: tiers(o.sees),
+    audience: Array.isArray(o.audience) ? strs(o.audience).filter((d): d is Door => d === "ai" || d === "api") : ["ai"],
     mayRecommend: o.mayRecommend === true,
     mayChange: o.mayChange === true,
     work: parseWork(o.work),
@@ -337,12 +352,12 @@ export async function fetchAi(organisationId: string): Promise<AiOverview> {
 
 export type PolicyChoice = Pick<
   AiPolicy,
-  'allowed' | 'makers' | 'ceiling' | 'maxDays' | 'secondPersonScopes' | 'apps' | 'mayChange' | 'work' | 'ideasOnlyScopes' | 'noAiScopes' | 'only' | 'perMinute' | 'perDay' | 'maxRemovals'
+  'allowed' | 'makers' | 'ceiling' | 'maxDays' | 'secondPersonScopes' | 'apps' | 'mayChange' | 'work' | 'ideasOnlyScopes' | 'noAiScopes' | 'only' | 'perMinute' | 'perDay' | 'maxRemovals' | 'apiAllowed' | 'apiPerDay'
 >;
 
 export async function setPolicy(organisationId: string, policy: PolicyChoice, ifVersion: number): Promise<AiPolicy> {
   // Only the fields the route takes: it refuses any other, and a whole `AiPolicy` carries more.
-  const { allowed, makers, ceiling, maxDays, secondPersonScopes, apps, work, ideasOnlyScopes, noAiScopes, only, perMinute, perDay, maxRemovals } = policy;
+  const { allowed, makers, ceiling, maxDays, secondPersonScopes, apps, work, ideasOnlyScopes, noAiScopes, only, perMinute, perDay, maxRemovals, apiAllowed, apiPerDay } = policy;
   // The levels decide the old tick: any kind of work at propose.
   const mayChange = WORKS.some((w) => work[w] === 'propose');
   return parsePolicy(
@@ -350,7 +365,7 @@ export async function setPolicy(organisationId: string, policy: PolicyChoice, if
       await signedFetch(
         'POST',
         `${org(organisationId)}/policy`,
-        body({ allowed, makers, ceiling, maxDays, secondPersonScopes, apps, mayChange, work, ideasOnlyScopes, noAiScopes, only, perMinute, perDay, maxRemovals, ifVersion }),
+        body({ allowed, makers, ceiling, maxDays, secondPersonScopes, apps, mayChange, work, ideasOnlyScopes, noAiScopes, only, perMinute, perDay, maxRemovals, apiAllowed, apiPerDay, ifVersion }),
       ),
     ),
   );
@@ -379,7 +394,7 @@ export function cleanPublicKey(raw: string): string | null {
 
 export async function makeKey(
   organisationId: string,
-  key: { publicKey: string; label: string; aiAccount: string; scopes: string[]; sees: Tier[]; mayRecommend: boolean; mayChange: boolean; days: number },
+  key: { publicKey: string; label: string; aiAccount: string; scopes: string[]; sees: Tier[]; mayRecommend: boolean; mayChange: boolean; days: number; audience?: Door[] },
 ): Promise<{ key: AiKeyView; deployment: string }> {
   const o = parse(await signedFetch('POST', `${org(organisationId)}/keys`, body(key))) as Record<string, unknown>;
   return { key: parseKey(o.key), deployment: str(o.deployment) };

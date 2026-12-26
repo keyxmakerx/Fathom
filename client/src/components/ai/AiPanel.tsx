@@ -8,6 +8,7 @@
 
 import { PageHeader } from '../ui/PageHeader';
 import { useCallback, useEffect, useState } from "react";
+import { ApiRules } from "./ApiRules";
 import { InAppTiers } from "./InAppTiers";
 
 import {
@@ -559,6 +560,8 @@ function PolicyForm({
             : "One per line. A kind (Device) lets an AI add, remove and change it; a kind and a field (Device.hostname) lets it change that field only."}
         </p>
       </section>
+
+      <ApiRules apiAllowed={draft.apiAllowed} apiPerDay={draft.apiPerDay} onChange={(change) => setDraft({ ...draft, ...change })} />
 
       <section className="ai-rule">
         <h3 className="ai-rule__head">Limits</h3>

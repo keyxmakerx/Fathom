@@ -7843,6 +7843,7 @@ impl OperatorStore {
         allowed: bool,
         reason: Option<String>,
         work: Option<crate::ai_work::Levels>,
+        api_allowed: Option<bool>,
         if_version: i32,
     ) -> Result<(), OperatorError> {
         let acting = self.acting_operator(operator)?;
@@ -7858,6 +7859,7 @@ impl OperatorStore {
             allowed,
             reason,
             work,
+            api_allowed,
             if_version,
         )
         .await?;

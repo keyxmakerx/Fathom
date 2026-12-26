@@ -131,6 +131,10 @@ pub struct Config {
     /// Fathom's own AI in a day (UTC). 1 to 100000.
     pub ai_person_daily_asks: u32,
     pub ai_org_daily_asks: u32,
+    /// ADR-0116. `FATHOM_API_KEY_DAILY` (default 20000, at most 20000) and `FATHOM_API_ORG_DAILY` (default
+    /// 100000, at most 100000): the most API calls one key, and one organisation, may make in a day (UTC).
+    pub api_key_daily: u32,
+    pub api_org_daily: u32,
     /// Sign-off d49. `FATHOM_LOG_SHIPPING_HOSTS`: comma-separated entries, `host` or
     /// `ORGANISATION_ID=host` (a name or IPv4 address, never an IPv6 literal), a Steward may
     /// ship the organisation's trail to; unset offers none.
@@ -640,6 +644,13 @@ impl Config {
         };
         let ai_person_daily_asks = ask_cap("FATHOM_AI_PERSON_DAILY_ASKS", 20)?;
         let ai_org_daily_asks = ask_cap("FATHOM_AI_ORG_DAILY_ASKS", 200)?;
+        let api_key_daily = ask_cap("FATHOM_API_KEY_DAILY", 20_000)?;
+        if api_key_daily > 20_000 {
+            return Err(ConfigError::Unparseable {
+                variable: "FATHOM_API_KEY_DAILY",
+            });
+        }
+        let api_org_daily = ask_cap("FATHOM_API_ORG_DAILY", 100_000)?;
         let ai_ca = get("FATHOM_AI_CA")
             .filter(|v| !v.trim().is_empty())
             .map(|v| std::path::PathBuf::from(v.trim()));
@@ -949,6 +960,8 @@ impl Config {
             ai_ca,
             ai_person_daily_asks,
             ai_org_daily_asks,
+            api_key_daily,
+            api_org_daily,
             log_ship,
             passbolt_helper,
             audit_syslog,

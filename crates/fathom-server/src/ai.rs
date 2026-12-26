@@ -82,6 +82,10 @@ pub const HEADER_NONCE: &str = "fathom-ai-nonce";
 pub const HEADER_SIGNATURE: &str = "fathom-ai-signature";
 
 /// How far a request's own time may be from the server's, either way, in seconds.
+/// The most API calls one key may make a day unless the server or the organisation lowers it.
+pub const API_KEY_DAILY_DEFAULT: i32 = 20_000;
+/// The most API calls one organisation may make a day, all its keys together, unless the server sets it.
+pub const API_ORG_DAILY_DEFAULT: i64 = 100_000;
 pub const WINDOW_SECS: i64 = 120;
 /// Requests one key may make in any [`WINDOW_SECS`]: 60 a minute.
 pub const REQUESTS_PER_WINDOW: i64 = 120;
@@ -485,6 +489,11 @@ pub struct Policy {
     /// The tiers beyond layout that Fathom's own AI may read (`addresses`, `notes`), as chosen; what it
     /// reads is these cut to `ceiling`.
     pub in_app_tiers: Vec<String>,
+    /// The organisation's own switch for the API door (migration `0340`); off by default and separate from
+    /// `allowed`, so turning AI on never turns scripts on.
+    pub api_allowed: bool,
+    /// The most API calls one key may make a day here; a Steward may only lower it from the default.
+    pub api_per_day: i32,
     pub changed_by: Option<String>,
     pub changed_unix: Option<i64>,
     changed_seq: i64,
@@ -510,6 +519,8 @@ impl Policy {
             per_day: ai_work::MAX_PER_DAY,
             max_removals: ai_work::MAX_REMOVALS,
             in_app_tiers: Vec::new(),
+            api_allowed: false,
+            api_per_day: API_KEY_DAILY_DEFAULT,
             changed_by: None,
             changed_unix: None,
             changed_seq: 0,
@@ -579,6 +590,13 @@ impl Policy {
                 m.insert(name.into(), Json::Int(value as i64));
             }
         }
+        // Each only when not the default, so a row from before migration 0340 still verifies.
+        if self.api_allowed {
+            m.insert("api_allowed".into(), Json::Bool(true));
+        }
+        if self.api_per_day != API_KEY_DAILY_DEFAULT {
+            m.insert("api_per_day".into(), Json::Int(self.api_per_day as i64));
+        }
         m.insert("changed_by".into(), str_or_null(self.changed_by.as_deref()));
         Json::Obj(m).to_canonical_bytes()
     }
@@ -617,6 +635,8 @@ impl Policy {
         m.insert("perDay".into(), Json::Int(self.per_day as i64));
         m.insert("maxRemovals".into(), Json::Int(self.max_removals as i64));
         m.insert("inAppTiers".into(), strs(&self.in_app_tiers));
+        m.insert("apiAllowed".into(), Json::Bool(self.api_allowed));
+        m.insert("apiPerDay".into(), Json::Int(self.api_per_day as i64));
         m.insert("changedBy".into(), str_or_null(self.changed_by.as_deref()));
         m.insert("changedAt".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(self.version as i64));
@@ -651,7 +671,7 @@ pub(crate) async fn read_policy_locked(
             &format!(
                 "SELECT allowed, makers, ceiling, max_days, second_person_scopes, apps, changed_by, \
                         extract(epoch FROM changed_at)::bigint, changed_seq, row_version, row_seal, may_change, \
-                        work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, per_day, max_removals, in_app_tiers \
+                        work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, per_day, max_removals, in_app_tiers, api_allowed, api_per_day \
                  FROM ai_policies WHERE organisation_id = $1{}",
                 lock
             ),
@@ -681,6 +701,8 @@ pub(crate) async fn read_policy_locked(
         per_day: row.get(17),
         max_removals: row.get(18),
         in_app_tiers: row.get(19),
+        api_allowed: row.get(20),
+        api_per_day: row.get(21),
     };
     let stored: Vec<u8> = row.get(10);
     if !crypto::ct_eq(&p.seal(ring, organisation), &stored) {
@@ -807,6 +829,8 @@ pub struct Switch {
     pub reason: Option<String>,
     /// The admin's ceiling for every organisation, as stored; empty for the default.
     pub work: Vec<String>,
+    /// The operator's switch for the API door (migration `0340`): off until an operator turns it on.
+    pub api_allowed: bool,
     pub changed_by: Option<String>,
     pub changed_unix: Option<i64>,
     changed_seq: i64,
@@ -819,6 +843,7 @@ impl Switch {
             allowed: true,
             reason: None,
             work: Vec::new(),
+            api_allowed: false,
             changed_by: None,
             changed_unix: None,
             changed_seq: 0,
@@ -833,6 +858,10 @@ impl Switch {
         // Only when set, so a row written before migration 0057 still verifies.
         if !self.work.is_empty() {
             m.insert("work".into(), strs(&self.work));
+        }
+        // Only when on, so a row from before migration 0340 still verifies.
+        if self.api_allowed {
+            m.insert("api_allowed".into(), Json::Bool(true));
         }
         m.insert("changed_by".into(), str_or_null(self.changed_by.as_deref()));
         Json::Obj(m).to_canonical_bytes()
@@ -863,6 +892,7 @@ impl Switch {
         m.insert("allowed".into(), Json::Bool(self.allowed));
         m.insert("reason".into(), str_or_null(self.reason.as_deref()));
         m.insert("work".into(), self.levels().to_json());
+        m.insert("apiAllowed".into(), Json::Bool(self.api_allowed));
         m.insert("changedAt".into(), int_or_null(self.changed_unix));
         m.insert("version".into(), Json::Int(self.version as i64));
         Json::Obj(m)
@@ -873,7 +903,7 @@ pub(crate) async fn read_switch(tx: &Transaction<'_>, ring: &KeyRing) -> Result<
     let row = tx
         .query_opt(
             "SELECT allowed, reason, changed_by, extract(epoch FROM changed_at)::bigint, \
-                    changed_seq, row_version, row_seal, work \
+                    changed_seq, row_version, row_seal, work, api_allowed \
              FROM ai_site_switch WHERE id = 'site'",
             &[],
         )
@@ -889,6 +919,7 @@ pub(crate) async fn read_switch(tx: &Transaction<'_>, ring: &KeyRing) -> Result<
         changed_seq: row.get(4),
         version: row.get(5),
         work: row.get(7),
+        api_allowed: row.get(8),
     };
     let stored: Vec<u8> = row.get(6);
     if !crypto::ct_eq(&s.seal(tx, ring).await?, &stored) {
@@ -933,6 +964,8 @@ pub struct AiKey {
     pub may_change: bool,
     /// The connection's own levels as stored (`ai_work`), empty for a key from before them.
     pub work: Vec<String>,
+    /// Which door the key opens: `ai`, `api` or both (migration `0340`). Chosen when the key is made.
+    pub audience: Vec<String>,
 }
 
 const KEY_COLUMNS: &str = "k.organisation_id, k.id, k.owner, \
@@ -942,10 +975,10 @@ const KEY_COLUMNS: &str = "k.organisation_id, k.id, k.owner, \
      extract(epoch FROM k.expires_at)::bigint, k.state, k.changed_seq, \
      extract(epoch FROM k.disabled_at)::bigint, k.disabled_by, k.disabled_by_kind, \
      k.disabled_reason, k.row_version, k.row_seal, k.ai_account, \
-     coalesce((SELECT a.email FROM accounts a WHERE a.id = k.owner), ''), k.may_change, k.work";
+     coalesce((SELECT a.email FROM accounts a WHERE a.id = k.owner), ''), k.may_change, k.work, k.audience";
 
 /// How many columns [`KEY_COLUMNS`] selects; a query's own columns follow.
-const KEY_COLUMN_COUNT: usize = 26;
+const KEY_COLUMN_COUNT: usize = 27;
 
 impl AiKey {
     fn from_row(row: &tokio_postgres::Row) -> (Self, Vec<u8>) {
@@ -976,6 +1009,7 @@ impl AiKey {
                 owner_email: row.get(23),
                 may_change: row.get(24),
                 work: row.get(25),
+                audience: row.get(26),
             },
             row.get(21),
         )
@@ -1028,7 +1062,17 @@ impl AiKey {
         if !self.work.is_empty() {
             m.insert("work".into(), strs(&self.work));
         }
+        // Only when it is not the default, so a key from before migration 0340 still verifies; the seal
+        // is recomputed from the stored value every time, so adding `api` in SQL fails it.
+        if self.audience != ["ai"] {
+            m.insert("audience".into(), strs(&self.audience));
+        }
         Json::Obj(m).to_canonical_bytes()
+    }
+
+    /// Whether the key opens `door`.
+    pub fn opens(&self, door: Door) -> bool {
+        self.audience.iter().any(|a| a == door.word())
     }
 
     /// The connection's own levels: as set, or from its one tick for a key from before them.
@@ -1077,6 +1121,7 @@ impl AiKey {
         m.insert("sees".into(), strs(&self.sees));
         m.insert("mayRecommend".into(), Json::Bool(self.may_recommend));
         m.insert("mayChange".into(), Json::Bool(self.may_change));
+        m.insert("audience".into(), strs(&self.audience));
         m.insert("work".into(), self.levels().to_json());
         m.insert("createdAt".into(), Json::Int(self.created_unix));
         m.insert("expiresAt".into(), Json::Int(self.expires_unix));
@@ -1344,6 +1389,9 @@ pub struct PolicyInput {
     pub per_minute: Option<i32>,
     pub per_day: Option<i32>,
     pub max_removals: Option<i32>,
+    /// Left out keeps what is set (ADR-0116).
+    pub api_allowed: Option<bool>,
+    pub api_per_day: Option<i32>,
 }
 
 /// One spelling of a policy's apps: known names only, each once, in [`APPS`] order.
@@ -1398,6 +1446,13 @@ pub async fn set_policy(
     let per_minute = input.per_minute.unwrap_or(current.per_minute);
     let per_day = input.per_day.unwrap_or(current.per_day);
     let max_removals = input.max_removals.unwrap_or(current.max_removals);
+    let api_allowed = input.api_allowed.unwrap_or(current.api_allowed);
+    let api_per_day = input.api_per_day.unwrap_or(current.api_per_day);
+    if !(1..=API_KEY_DAILY_DEFAULT).contains(&api_per_day) {
+        return Err(AiError::Malformed(
+            "API calls a key may make a day are 1 to 20000",
+        ));
+    }
     if !(1..=ai_work::MAX_PER_MINUTE).contains(&per_minute)
         || !(1..=ai_work::MAX_PER_DAY).contains(&per_day)
         || !(0..=ai_work::MAX_REMOVALS).contains(&max_removals)
@@ -1476,6 +1531,8 @@ pub async fn set_policy(
                 ("per_minute", Json::Int(per_minute as i64)),
                 ("per_day", Json::Int(per_day as i64)),
                 ("max_removals", Json::Int(max_removals as i64)),
+                ("api_allowed", Json::Bool(api_allowed)),
+                ("api_per_day", Json::Int(api_per_day as i64)),
                 ("by", Json::Str(me.clone())),
             ],
         ),
@@ -1511,6 +1568,8 @@ pub async fn set_policy(
         // Lowering the ceiling takes the chosen tiers above it away, here and now: raising it later
         // must not turn them back on.
         in_app_tiers: kept_tiers.clone(),
+        api_allowed,
+        api_per_day,
         changed_by: Some(me.clone()),
         changed_unix: Some(now_unix()),
         changed_seq: appended.seq,
@@ -1522,9 +1581,9 @@ pub async fn set_policy(
             "INSERT INTO ai_policies (organisation_id, allowed, makers, ceiling, max_days, \
                  second_person_scopes, changed_by, changed_seq, row_version, row_seal, apps, \
                  may_change, work, ideas_only_scopes, no_ai_scopes, only_kinds, per_minute, \
-                 per_day, max_removals) \
+                 per_day, max_removals, api_allowed, api_per_day) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-                 $17, $18, $19)",
+                 $17, $18, $19, $20, $21)",
             &[
                 &organisation,
                 &next.allowed,
@@ -1545,6 +1604,8 @@ pub async fn set_policy(
                 &next.per_minute,
                 &next.per_day,
                 &next.max_removals,
+                &next.api_allowed,
+                &next.api_per_day,
             ],
         )
         .await?
@@ -1555,7 +1616,7 @@ pub async fn set_policy(
                  changed_seq = $8, row_version = $9, row_seal = $10, apps = $11, \
                  may_change = $12, work = $13, ideas_only_scopes = $14, no_ai_scopes = $15, \
                  only_kinds = $16, per_minute = $17, per_day = $18, max_removals = $19, \
-                 in_app_tiers = $20 \
+                 in_app_tiers = $20, api_allowed = $21, api_per_day = $22 \
              WHERE organisation_id = $1 AND row_version = $9 - 1",
             &[
                 &organisation,
@@ -1578,6 +1639,8 @@ pub async fn set_policy(
                 &next.per_day,
                 &next.max_removals,
                 &next.in_app_tiers,
+                &next.api_allowed,
+                &next.api_per_day,
             ],
         )
         .await?
@@ -1619,12 +1682,30 @@ pub struct NewKey {
     /// Ticked "May change designs" (ADR-0077 decision 1).
     pub may_change: bool,
     pub days: i32,
+    /// Which door the key opens: `ai`, `api`, or both. Chosen here and never changed after.
+    pub audience: Vec<String>,
 }
 
 /// Register the public half of a key the person's own computer made. The caller must be
 /// one of the organisation's makers, AI must be on here and on the server, every folder
 /// named must be one the caller can read, and the key may see no more than the ceiling and
 /// last no longer than the organisation allows.
+/// One spelling of a key's audience: `ai` and/or `api`, each once, in that order; never empty.
+pub fn clean_audience(audience: &[String]) -> Result<Vec<String>, AiError> {
+    let mut out = Vec::new();
+    for door in ["ai", "api"] {
+        if audience.iter().any(|a| a == door) {
+            out.push(door.to_string());
+        }
+    }
+    if out.is_empty() || audience.iter().any(|a| a != "ai" && a != "api") {
+        return Err(AiError::Malformed(
+            "a key opens the AI door, the API door, or both",
+        ));
+    }
+    Ok(out)
+}
+
 pub async fn make_key(
     tx: &Transaction<'_>,
     auth: &Authority<'_>,
@@ -1639,6 +1720,7 @@ pub async fn make_key(
         ));
     }
     let id = key_id_of(&input.public_key);
+    let audience = clean_audience(&input.audience)?;
     register(
         tx,
         auth,
@@ -1654,6 +1736,7 @@ pub async fn make_key(
             may_recommend: input.may_recommend,
             may_change: input.may_change,
             days: input.days,
+            audience,
         },
     )
     .await
@@ -1728,6 +1811,7 @@ pub(crate) async fn make_connector(
             may_recommend: input.may_recommend,
             may_change: input.may_change,
             days: input.days,
+            audience: vec!["ai".to_string()],
         },
     )
     .await
@@ -1745,6 +1829,7 @@ struct Registration {
     may_recommend: bool,
     may_change: bool,
     days: i32,
+    audience: Vec<String>,
 }
 
 async fn register(
@@ -1758,13 +1843,25 @@ async fn register(
     if crate::system_account::is_system(&me) {
         return Err(AiError::Refused);
     }
-    if !read_switch(tx, auth.ring).await?.allowed {
-        return Err(AiError::SiteOff);
-    }
+    let site = read_switch(tx, auth.ring).await?;
     let policy = read_policy(tx, auth.ring, &organisation, false).await?;
-    if !policy.allowed {
-        return Err(AiError::NotAllowed("AI access is off in this organisation"));
+    if input.audience.iter().any(|a| a == "ai") {
+        if !site.allowed {
+            return Err(AiError::SiteOff);
+        }
+        if !policy.allowed {
+            return Err(AiError::NotAllowed("AI access is off in this organisation"));
+        }
     }
+    if input.audience.iter().any(|a| a == "api") {
+        if !site.api_allowed {
+            return Err(AiError::NotAllowed("the API is off on this server"));
+        }
+        if !policy.api_allowed {
+            return Err(AiError::NotAllowed("the API is off in this organisation"));
+        }
+    }
+    let audience = input.audience.clone();
     if !policy.makers.contains(&me) {
         return Err(AiError::NotAllowed(
             "only the people a Steward named may make AI keys here",
@@ -1857,6 +1954,7 @@ async fn register(
                 ("key", Json::Str(id.clone())),
                 ("owner", Json::Str(me.clone())),
                 ("kind", Json::Str(input.kind.to_string())),
+                ("audience", strs(&audience)),
                 ("client", str_or_null(input.client_id.as_deref())),
                 ("scopes", strs(&scopes)),
                 ("sees", strs(&sees)),
@@ -1894,13 +1992,14 @@ async fn register(
         owner_email: String::new(),
         may_change: input.may_change,
         work: work.to_strs(),
+        audience: audience.clone(),
     };
     tx.execute(
         "INSERT INTO ai_keys (organisation_id, id, owner, kind, public_key, client_id, label, \
              scopes, sees, may_recommend, created_at, created_seq, expires_at, state, \
-             changed_seq, row_version, row_seal, ai_account, may_change, work) \
+             changed_seq, row_version, row_seal, ai_account, may_change, work, audience) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, to_timestamp($11::bigint), $12, \
-                 to_timestamp($13::bigint), 'on', $12, 1, $14, $15, $16, $17)",
+                 to_timestamp($13::bigint), 'on', $12, 1, $14, $15, $16, $17, $18)",
         &[
             &key.organisation,
             &key.id,
@@ -1919,6 +2018,7 @@ async fn register(
             &key.ai_account,
             &key.may_change,
             &key.work,
+            &key.audience,
         ],
     )
     .await?;
@@ -2338,7 +2438,7 @@ pub(crate) async fn operator_overview(
 /// stops new ones being made; on gives nothing back that an organisation had not turned on.
 /// On the site chain. The caller holds operator custody.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn operator_set_switch(
+pub async fn operator_set_switch(
     tx: &Transaction<'_>,
     ring: &KeyRing,
     deployment: &str,
@@ -2346,6 +2446,7 @@ pub(crate) async fn operator_set_switch(
     allowed: bool,
     reason: Option<String>,
     work: Option<Levels>,
+    api_allowed: Option<bool>,
     if_version: i32,
 ) -> Result<Switch, AiError> {
     let reason = match reason {
@@ -2358,6 +2459,7 @@ pub(crate) async fn operator_set_switch(
             version: current.version as i64,
         });
     }
+    let api_allowed = api_allowed.unwrap_or(current.api_allowed);
     let appended = chains::append_site(
         tx,
         ring,
@@ -2368,6 +2470,7 @@ pub(crate) async fn operator_set_switch(
             &[
                 ("allowed", Json::Bool(allowed)),
                 ("operator", Json::Str(operator.to_string())),
+                ("api_allowed", Json::Bool(api_allowed)),
                 ("reason", str_or_null(reason.as_deref())),
                 (
                     "work",
@@ -2381,6 +2484,7 @@ pub(crate) async fn operator_set_switch(
         allowed,
         reason,
         work: work.map_or_else(|| current.work.clone(), |l| l.to_strs()),
+        api_allowed,
         changed_by: Some(operator.to_string()),
         changed_unix: Some(now_unix()),
         changed_seq: appended.seq,
@@ -2390,7 +2494,7 @@ pub(crate) async fn operator_set_switch(
     let changed = if current.version == 0 {
         tx.execute(
             "INSERT INTO ai_site_switch (id, allowed, reason, changed_by, changed_seq, \
-                 row_version, row_seal, work) VALUES ('site', $1, $2, $3, $4, $5, $6, $7)",
+                 row_version, row_seal, work, api_allowed) VALUES ('site', $1, $2, $3, $4, $5, $6, $7, $8)",
             &[
                 &next.allowed,
                 &next.reason,
@@ -2399,6 +2503,7 @@ pub(crate) async fn operator_set_switch(
                 &next.version,
                 &seal,
                 &next.work,
+                &next.api_allowed,
             ],
         )
         .await?
@@ -2406,7 +2511,7 @@ pub(crate) async fn operator_set_switch(
         tx.execute(
             "UPDATE ai_site_switch SET allowed = $1, reason = $2, changed_by = $3, \
                  changed_at = now(), changed_seq = $4, row_version = $5, row_seal = $6, \
-                 work = $7 \
+                 work = $7, api_allowed = $8 \
              WHERE id = 'site' AND row_version = $5 - 1",
             &[
                 &next.allowed,
@@ -2416,6 +2521,7 @@ pub(crate) async fn operator_set_switch(
                 &next.version,
                 &seal,
                 &next.work,
+                &next.api_allowed,
             ],
         )
         .await?
@@ -2519,6 +2625,33 @@ pub struct AiRequest<'a> {
 /// A request whose signature verified and whose nonce is spent. Private fields and one
 /// maker, [`verify_request`]; it can open a tenant context through [`open`] and nothing
 /// else, and it is not a `sessions::VerifiedSession` and cannot become one.
+/// Which door a request came through: the AI door (`/ai/v1`, `/mcp`) or the API door (`/api/v1`, ADR-0116).
+/// Decided by the path the signature covers, never by anything the caller says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Door {
+    Ai,
+    Api,
+}
+
+impl Door {
+    /// The door a signed path belongs to.
+    pub fn of_path(path: &str) -> Self {
+        if path == "/api/v1" || path.starts_with("/api/v1/") {
+            Door::Api
+        } else {
+            Door::Ai
+        }
+    }
+
+    /// How a key's `audience` names it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Door::Ai => "ai",
+            Door::Api => "api",
+        }
+    }
+}
+
 pub struct VerifiedAi {
     organisation: String,
     key_id: String,
@@ -2527,6 +2660,7 @@ pub struct VerifiedAi {
     /// `helper` from [`verify_request`], `connector` from `oauth::verify_bearer`: [`open`]
     /// refuses a key used the other way.
     kind: &'static str,
+    door: Door,
 }
 
 impl VerifiedAi {
@@ -2548,7 +2682,12 @@ impl VerifiedAi {
             owner,
             address: address.chars().take(64).collect(),
             kind: "connector",
+            door: Door::Ai,
         }
+    }
+
+    pub fn door(&self) -> Door {
+        self.door
     }
 }
 
@@ -2575,8 +2714,14 @@ pub async fn verify_request(
     .await?;
     tx.execute("SELECT set_config('app.ai_custody', 'yes', true)", &[])
         .await?;
-    if !read_switch(&tx, ring).await?.allowed {
-        return Err(AiError::SiteOff);
+    let door = Door::of_path(request.path);
+    let site = read_switch(&tx, ring).await?;
+    match door {
+        Door::Ai if !site.allowed => return Err(AiError::SiteOff),
+        Door::Api if !site.api_allowed => {
+            return Err(AiError::NotAllowed("the API is turned off on this server"))
+        }
+        _ => {}
     }
     let organisation: String = tx
         .query_opt(
@@ -2592,7 +2737,7 @@ pub async fn verify_request(
     let key = read_key(&tx, ring, &organisation, &key_id, false)
         .await?
         .ok_or(AiError::Refused)?;
-    if !key.is_live(now) {
+    if !key.is_live(now) || !key.opens(door) {
         return Err(AiError::Refused);
     }
     let deployment: String = tx
@@ -2630,6 +2775,7 @@ pub async fn verify_request(
         owner: key.owner,
         address: address.chars().take(64).collect(),
         kind: "helper",
+        door,
     })
 }
 
@@ -2784,7 +2930,7 @@ async fn rules_now(
         ))?;
     let site = read_switch(tx, auth.ring).await?;
     let policy = read_policy(tx, auth.ring, &organisation, false).await?;
-    if !site.allowed || !policy.allowed || !policy.makers.contains(&key.owner) {
+    if !door_open(&key, &site, &policy) {
         return Err(AiError::NotAllowed(
             "AI is off for this organisation now, so its ideas can't be accepted; their steps \
              can still be done by hand",
@@ -2831,7 +2977,7 @@ pub(crate) async fn plan_rules_now(
         ))?;
     let site = read_switch(tx, auth.ring).await?;
     let policy = read_policy(tx, auth.ring, &organisation, false).await?;
-    if !site.allowed || !policy.allowed || !policy.makers.contains(&key.owner) {
+    if !door_open(&key, &site, &policy) {
         return Err(AiError::NotAllowed(
             "AI is off for this organisation now, so its ideas can't be accepted; make the \
              change on the IP plan yourself",
@@ -2913,6 +3059,30 @@ pub async fn end_connections_of_disabled_account(
     Ok(ended)
 }
 
+/// Whether any door this key opens is open now: the AI door needs the server's and the organisation's AI on,
+/// the API door the server's and the organisation's API on; either needs the owner still among the makers.
+/// (An idea a key sent through one door is accepted while that door, or the key's other one, is open.)
+fn door_open(key: &AiKey, site: &Switch, policy: &Policy) -> bool {
+    policy.makers.contains(&key.owner)
+        && ((key.opens(Door::Ai) && site.allowed && policy.allowed)
+            || (key.opens(Door::Api) && site.api_allowed && policy.api_allowed))
+}
+
+static API_DAILY_CAPS: std::sync::OnceLock<(i32, i64)> = std::sync::OnceLock::new();
+
+/// Set once at start from the server's configuration: the most API calls one key, and one organisation, may
+/// make in a day (UTC). Unset, the defaults.
+pub fn set_api_daily_caps(per_key: i32, per_organisation: i64) {
+    let _ = API_DAILY_CAPS.set((per_key, per_organisation));
+}
+
+fn api_daily_caps() -> (i32, i64) {
+    API_DAILY_CAPS
+        .get()
+        .copied()
+        .unwrap_or((API_KEY_DAILY_DEFAULT, API_ORG_DAILY_DEFAULT))
+}
+
 /// Open the owner's tenant context for a verified request, re-reading everything that
 /// could have changed since [`verify_request`] committed, and count the use.
 pub async fn open(
@@ -2926,8 +3096,13 @@ pub async fn open(
     )
     .await?;
     let site = read_switch(tx, ring).await?;
-    if !site.allowed {
-        return Err(AiError::SiteOff);
+    let door = verified.door;
+    match door {
+        Door::Ai if !site.allowed => return Err(AiError::SiteOff),
+        Door::Api if !site.api_allowed => {
+            return Err(AiError::NotAllowed("the API is turned off on this server"))
+        }
+        _ => {}
     }
     let tenant: OrganisationId = verified
         .organisation
@@ -2950,12 +3125,19 @@ pub async fn open(
     let key = read_key(tx, ring, &verified.organisation, &verified.key_id, false)
         .await?
         .ok_or(AiError::Refused)?;
-    if !key.is_live(now_unix()) || key.owner != verified.owner {
+    if !key.is_live(now_unix()) || key.owner != verified.owner || !key.opens(door) {
         return Err(AiError::Refused);
     }
     let policy = read_policy(tx, ring, &verified.organisation, false).await?;
-    if !policy.allowed || !policy.makers.contains(&key.owner) {
-        return Err(AiError::OrganisationOff);
+    let door_on = match door {
+        Door::Ai => policy.allowed,
+        Door::Api => policy.api_allowed,
+    };
+    if !door_on || !policy.makers.contains(&key.owner) {
+        return Err(match door {
+            Door::Ai => AiError::OrganisationOff,
+            Door::Api => AiError::NotAllowed("the API is turned off for you in this organisation"),
+        });
     }
     if key.kind != verified.kind {
         return Err(AiError::Refused);
@@ -2964,14 +3146,44 @@ pub async fn open(
         return Err(AiError::OrganisationOff);
     }
     let tenant_key = keys::tenant_key(tx, ring, &ctx).await?;
-    tx.execute(
-        "INSERT INTO ai_key_use (organisation_id, key_id, day, requests, last_at, last_from) \
-         VALUES ($1, $2, current_date, 1, now(), $3) \
-         ON CONFLICT (key_id, day) DO UPDATE \
-           SET requests = ai_key_use.requests + 1, last_at = now(), last_from = $3",
-        &[&verified.organisation, &verified.key_id, &verified.address],
-    )
-    .await?;
+    let api = i32::from(door == Door::Api);
+    let used = tx
+        .query_one(
+            "INSERT INTO ai_key_use (organisation_id, key_id, day, requests, api_requests, last_at, last_from) \
+             VALUES ($1, $2, current_date, 1, $4, now(), $3) \
+             ON CONFLICT (key_id, day) DO UPDATE \
+               SET requests = ai_key_use.requests + 1, \
+                   api_requests = ai_key_use.api_requests + $4, last_at = now(), last_from = $3 \
+             RETURNING api_requests",
+            &[&verified.organisation, &verified.key_id, &verified.address, &api],
+        )
+        .await?
+        .get::<_, i32>(0);
+    if door == Door::Api {
+        // The daily ceilings, read from what the database holds: they survive a restart and hold across
+        // server processes. The count above is in this transaction, so a refusal here rolls it back.
+        let (key_cap, org_cap) = api_daily_caps();
+        let key_cap = key_cap.min(policy.api_per_day);
+        if used > key_cap {
+            return Err(AiError::LimitReached(
+                "this key has used its API calls for today; they start again tomorrow (UTC)".into(),
+            ));
+        }
+        let org_used: i64 = tx
+            .query_one(
+                "SELECT coalesce(sum(api_requests), 0)::bigint FROM ai_key_use \
+                 WHERE organisation_id = $1 AND day = current_date",
+                &[&verified.organisation],
+            )
+            .await?
+            .get(0);
+        if org_used > org_cap {
+            return Err(AiError::LimitReached(
+                "this organisation has used its API calls for today; they start again tomorrow (UTC)"
+                    .into(),
+            ));
+        }
+    }
     let levels = site.levels().min(&policy.levels()).min(&key.levels());
     Ok(AiSession {
         ctx,
@@ -3038,6 +3250,7 @@ pub async fn open_for_person(
         owner_email: String::new(),
         may_change: false,
         work: Vec::new(),
+        audience: vec!["ai".to_string()],
     };
     Ok(AiSession {
         ctx,
@@ -4523,6 +4736,7 @@ mod tests {
             owner_email: String::new(),
             may_change: false,
             work: Vec::new(),
+            audience: vec!["ai".into()],
         };
         let t = tiers(&key, &policy);
         assert!(t.contains(&Tier::Addresses));
@@ -4563,6 +4777,7 @@ mod tests {
             owner_email: String::new(),
             may_change: false,
             work: Levels([Propose, Propose, Ideas, Propose, Propose]).to_strs(),
+            audience: vec!["ai".into()],
         };
         let site = Levels([Propose, Propose, Propose, Off, Ideas]);
         let out = in_effect(&key, &policy, &site);

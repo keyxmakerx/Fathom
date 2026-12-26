@@ -348,6 +348,11 @@ it so.
   question, the answer or the key. A send that fails (the provider is down, or the person's connection drops after the
   question was reserved) is **not refunded**: the question stays counted against all three caps, and a dropped
   connection after the reservation leaves only the *attempted* entry, with no outcome and no tokens.
+- **`FATHOM_API_KEY_DAILY`** (default 20000, at most 20000) and **`FATHOM_API_ORG_DAILY`** (default 100000): the most
+  requests one API key, and one organisation's API keys together, may make at `/api/v1` in a day (UTC), counted in the
+  database (`ai_key_use.api_requests`) so a restart does not reset them and several server processes share them. The
+  API is off until the operator turns it on (Admin › AI, the API switch) **and** a Steward turns it on for the
+  organisation; neither follows the AI switches. See `docs/API.md`.
 - **`FATHOM_AI_DAILY_CALLS`**: the most calls to the provider in a day (UTC), for the whole server; 1 to 100000,
   unset is 100. Connection tests **and people's questions** both count against it, and a question is reserved against it
   in the same transaction as the person's and the organisation's caps, so one refused at any of them counts nowhere. A call
