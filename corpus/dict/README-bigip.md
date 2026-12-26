@@ -111,16 +111,18 @@ What the reader loses by this, against the seventh round:
   once the reader has read a statement giving the key, every later one is destroyed, on a later
   line or the same one, in the same block or the block again, with the object's name quoted or
   not (`"/Common/f"` and `/Common/f` are one name). The first counts whatever it gave (nothing,
-  `""`, a quoted or non-ASCII name, `{ }`, the device's own `traffic-group-local-only`). Past the
-  rule, and failing closed,
-  the reader also counts some firsts it did not read, such as a line destroyed as a long line's
-  wrapped rest (#540's final check, #560, #566); the rule does not depend on them. tmsh
-  prints each such key once per object.
+  `""`, a quoted or non-ASCII name, `{ }` when the key starts its statement, the device's own
+  `traffic-group-local-only`). Past the rule, and failing closed, the reader also counts some
+  firsts it did not read, such as a line destroyed as a long line's wrapped rest (#540's final
+  check, #560, #566); the rule does not depend on them. tmsh prints each such key once per
+  object.
 
-  **What the rule leaves:** where no earlier statement was read, because whatever said the key
-  was destroyed unread (typed at a prompt, in a credential's tail, in a block read whole, and
-  the like), the later value is the only one read. It is bound as the field and kept, as a paste
-  holding that one line would be, and no more.
+  **What the rule leaves:** where no earlier statement giving the key was counted, the later
+  value is the only one counted. That happens when whatever said the key was destroyed unread
+  (typed at a prompt, in a credential's tail, in a block read whole, and the like), and when the
+  key came after other words and opened a block (`address 10.0.0.2/24 traffic-group { }`), a
+  line that is read but whose key is not counted. The later value is bound as the field and
+  kept, as a paste holding that one line would be, and no more.
 - **Everything after an object that opens while a block is still open** (`ltm profile http p {`
   then `net vlan v {`, or `sys global-settings {`: a module word and one more before the `{`):
   the paste was cut, or the object is inside the other; either way nothing more is read.
