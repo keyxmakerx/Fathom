@@ -25,14 +25,22 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    optional. **A purchase can start from a slip**, and a receiver may start one that way: the slip's own
    lines and the supplier's name as typed, with no PO number or price. Someone with Edit joins it to a
    supplier and a PO later. At most 200 of these may wait at once, and 20
-   from one person.
+   from one person. One that is voided, or whose slips are all voided, stops counting only 24 hours
+   after the last void. Without Edit, one person may start 60 of these in 24 hours.
 3. A slip is never treated as the whole order. **Owed is worked out** as ordered minus received, never
    stored. A slip's own back-order count is kept as printed, and a mismatch is shown.
+   A receiver may record an item that was not ordered, as part of a slip: a line with no quantity
+   ordered and no price. A price sent with it is refused, and only Edit prices it.
 4. **What the database can read without a key:** ids, which record belongs to which, versions, who and
-   when, every node id given out and for which design, a file's kind and size, whether a line has a price
-   row, how many units arrived (each is a row), which keyed hashes are equal, and the whole grants table.
+   when (so whether a thing is closed, voided, corrected away or deleted), every node id given out and for
+   which design, a file's kind and size, the kind it was added as and whether someone without Edit added
+   it, whether a line has a price row, how many units arrived (each is a row) and each one's place on its
+   slip, a unit's home, claim and Unsorted entry, which entries were made from a unit, whether a slip
+   started a purchase, each phone's receive id and a keyed digest of what it sent, how many writes each
+   purchases key has made, which keyed hashes are equal, and the whole grants table.
    A grant row's seal shows tampering; it hides nothing. Everything else is encrypted: names, numbers,
-   places, descriptions, ordered quantities, serials, prices, file names and file bytes.
+   places, descriptions, ordered quantities, serials, prices, reasons, file names and file bytes.
+   An amount is padded to one length before it is sealed, so its length says nothing.
 5. Duplicates are found by keyed hashes of single facts: a supplier's name (on a supplier, or as typed on a
    slip-started purchase), a PO number and a slip number. Each is put in one form first: Unicode NFKC, one
    case, letters and digits only, so "PS-104" and "ps 104" are equal. A slip's hash does not mix in its
@@ -44,7 +52,9 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    in, and each write under the key is counted as the other keys count theirs. Price history is kept in
    ordinary rows and not on the chain, so every row under this key can be sealed again and an old epoch
    can one day be retired. **Rotating this key is not built.**
-7. Caps, all checked under a lock: 500 lines and 200 slips to a purchase, 1,000 units to a slip.
+7. Caps, all checked under a lock: 500 lines and 200 slips to a purchase, 1,000 units to a slip. A slip
+   keeps at most 2,000 unit rows, those corrected away included. Without Edit, one person may make 10,000
+   unit rows in 24 hours, by recording and correcting together.
 
 ### 2. Who may do what
 
@@ -147,18 +157,21 @@ Nothing here is built. It becomes accepted when its security review is closed (t
    files, no SVG), pictures cleaned by `image_clean`, PDFs marked "Not checked", answered as a download
    with `attachment`, `nosniff`, `no-store` and an opaque type.
 3. **Nothing about order files shows in a limit.** Each kind has its own cap on a purchase (20 `order`, 50
-   `slip`, 50 `slip_priced`) and its own total for the organisation (2 GB, 2 GB and 1 GB, changeable by an
-   admin), checked under the organisation's list lock. No total is shared between kinds, so a receiver
+   `slip`, 50 `slip_priced`) and its own total for the organisation (2 GB, 2 GB and 1 GB, fixed for
+   now), checked under the organisation's list lock. No total is shared between kinds, so a receiver
    who uploads until refused learns nothing about order files and cannot stop a PO being filed. They can
    learn roughly how many priced slip photos there are; that is accepted. One person may add 500 MB in a
    day without Edit.
    **Receivers add pictures only.** A PDF comes from someone with Edit, so a receiver cannot leave one
    for them to open.
 4. **Delete for good** empties the bytes, keeps who and when, and says that backups made before still
-   hold it for as long as they are kept, off-site copies Fathom does not delete included.
+   hold it for as long as they are kept, off-site copies Fathom does not delete included. A deleted file
+   is not listed to someone with Receive alone; Read and Edit still see who deleted it and when.
 5. No password is needed to open a file in Fathom: access is the grant. Whoever has the running server
    and its key file can read them, as with everything the server seals. The screen and the docs do not
    say otherwise (CLAUDE.md rule 5).
+6. A file's name ends in the extension of the type the server found in it (`.pdf`, `.jpg`, `.png`,
+   `.gif` or `.webp`), in place of any other the uploader typed.
 
 ### 5. Text
 
@@ -222,6 +235,7 @@ switches it.
    or purchase, or corrected away, cannot be claimed or offered; one unit has one running claim; and an offered unit is claimed only
    through its entry. Claiming for a design needs Draw on it and either Receive or Edit, or, for a unit
    offered to an entry in that design, Draw alone: sending it there handed the choice to whoever draws there.
+   A claim is for a stock item or a chassis; a placed device's home is its chassis.
 3. **The check, in one place.** Every write to an existing design runs it, in the write's own transaction,
    under the design's lock, after the lookup that answers a retry: a change, an undo, a redo, a restore, a
    sort, a whole-design save, an AI's change and the server's own. It compares the design before and after,
@@ -246,7 +260,10 @@ switches it.
    the purchase list, purchases by id, and the organisation's chain last.
 4. **Putting a unit back** is the only way a home is taken away. It is an act of its own, by someone with Edit,
    or by the person who placed it while they hold Receive, who can read that design. The server takes the
-   design's lock, refuses while the home node is live, records a reason on the chain and clears the home.
+   design's lock, refuses while the home node is live, records a reason and clears the home.
+   The reason is not on the chain, because typed text could name a supplier (6). It is sealed under the
+   purchases key, and the chain holds a keyed digest of it. The same is true of the "record another
+   delivery" reason of 8.2, which also covers a corrected number and a join (8.4), Edit only.
    **That node id is then spent.** It is in the table and is neither a home nor a running claim, so 7.3
    refuses it in its own design for ever, whoever revives it and however.
    - The screen asks "Was it fitted, or thrown away? Then leave it as it is." After an Undo of a placing,
