@@ -17,7 +17,9 @@
 //! can learn is which rows share a term, how often a term occurs, and each
 //! row's kind, which is in the clear so Inventory can filter by it. ADR-0079
 //! decision 3 records that as the price of not decrypting the estate on every
-//! keystroke.
+//! keystroke. A row with a warranty date also carries one shared term, so which
+//! rows have a date can be learned; the date itself is in the sealed body
+//! (ADR-0110).
 //!
 //! # Who sees a row
 //!
@@ -133,6 +135,10 @@ pub struct Row {
     pub ports: Vec<Port>,
     /// What the Work tab shows of a plan, an issue or a spare that is out (sign-off r74).
     pub work: Option<Work>,
+    /// The dates warranties end on what this row holds (ADR-0110): one for a spare, card or
+    /// power supply, one for each dated chassis of a device. Never for what is written off or
+    /// not found.
+    pub warranty: Vec<Warranty>,
     /// What the IP plan's Wi-Fi tab shows of a Wi-Fi network (MOD-10).
     pub wifi: Option<crate::estate_wifi::Wifi>,
     /// A connection point's mark and far end (ADR-0095 decision 8); only on a `connection` row.
@@ -175,17 +181,19 @@ pub struct Touch {
     pub zone: String,
 }
 
+/// An object of text values.
+fn obj(pairs: Vec<(&str, &str)>) -> Json {
+    Json::Obj(
+        pairs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Json::Str(v.to_string())))
+            .collect(),
+    )
+}
+
 impl Touch {
     fn to_json(&self) -> Json {
         let s = |v: &str| Json::Str(v.to_string());
-        let obj = |pairs: Vec<(&str, &str)>| {
-            Json::Obj(
-                pairs
-                    .into_iter()
-                    .map(|(k, v)| (k.to_string(), s(v)))
-                    .collect(),
-            )
-        };
         let mut m = BTreeMap::new();
         m.insert(
             "devices".into(),
@@ -270,6 +278,22 @@ pub struct Work {
     pub comments: i64,
 }
 
+/// One dated warranty, as the reminder and the Work tab list show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warranty {
+    /// What opening it shows, as [`Row::open`] does.
+    pub open: String,
+    pub name: String,
+    pub model: String,
+    pub place: String,
+    /// The last day of the warranty, `YYYY-MM-DD`.
+    pub end: String,
+}
+
+/// The one term every row with a warranty date carries. It holds a space, which no word a
+/// search makes can ([`query_terms`]), so a typed search never reaches it.
+const WARRANTY_DATED: &str = "warranty dated";
+
 /// The term every row of open work carries, and the one every finished one does.
 pub const WORK_OPEN: &str = "work:open";
 pub const WORK_DONE: &str = "work:done";
@@ -352,6 +376,22 @@ impl Row {
         }
         if let Some(t) = &self.touch {
             m.insert("touch".into(), t.to_json());
+        }
+        if !self.warranty.is_empty() {
+            let list = self
+                .warranty
+                .iter()
+                .map(|w| {
+                    obj(vec![
+                        ("open", w.open.as_str()),
+                        ("name", w.name.as_str()),
+                        ("model", w.model.as_str()),
+                        ("place", w.place.as_str()),
+                        ("end", w.end.as_str()),
+                    ])
+                })
+                .collect();
+            m.insert("warranty".into(), Json::Arr(list));
         }
         Json::Obj(m)
     }
@@ -689,6 +729,20 @@ fn tags_aad(organisation: &str, design: &str) -> Vec<u8> {
     aad
 }
 
+/// The one dated warranty of a card, power supply or spare; none without a date.
+fn dated(end: Option<String>, open: &str, name: &str, model: &str, place: &str) -> Vec<Warranty> {
+    end.filter(|e| !e.is_empty())
+        .map(|end| Warranty {
+            open: open.to_string(),
+            name: name.to_string(),
+            model: model.to_string(),
+            place: place.to_string(),
+            end,
+        })
+        .into_iter()
+        .collect()
+}
+
 /// [`rows_of`] over a snapshot already in hand, with the engine's reach of its open work.
 pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> Vec<Row> {
     // Live nodes' fields by id, and live edges by kind.
@@ -731,6 +785,8 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                 .collect(),
         ));
     }
+    // Whether a fitted thing is marked "not found since".
+    let not_found = |id: &str, mark: FieldKey| !field(id, mark).is_empty();
     let targets = |kind: EdgeKind, from: &str| -> Vec<String> {
         out_edges
             .get(&(kind, from.to_string()))
@@ -835,6 +891,21 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                 id: port,
             })
             .collect();
+        let warranty = chassis
+            .iter()
+            .filter(|c| !not_found(c, ChassisField::MissingSince.key()))
+            .filter_map(|c| {
+                let end = field(c, ChassisField::WarrantyEnd.key());
+                let unit = field(c, ChassisField::Hostname.key());
+                (!end.is_empty()).then(|| Warranty {
+                    open: c.clone(),
+                    name: if unit.is_empty() { name.clone() } else { unit },
+                    model: field(c, ChassisField::Model.key()),
+                    place: place_of_chassis(c),
+                    end,
+                })
+            })
+            .collect();
         rows.push(Row {
             element: (*id).clone(),
             kind: "device",
@@ -863,6 +934,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
             },
             addresses,
             ports,
+            warranty,
             work: None,
             point: None,
             wifi: None,
@@ -878,18 +950,35 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
         }
         let device = chassis_owner.get(*id).cloned().unwrap_or_default();
         let place = place_of_chassis(id);
-        let mut stack = targets(EdgeKind::HasCard, id);
+        // What is in a box that was not found was not found either.
+        let box_gone = not_found(id, ChassisField::MissingSince.key());
+        let mut stack: Vec<(String, bool)> = targets(EdgeKind::HasCard, id)
+            .into_iter()
+            .map(|card| (card, box_gone))
+            .collect();
         let mut seen = BTreeSet::new();
-        while let Some(card) = stack.pop() {
+        while let Some((card, inside_gone)) = stack.pop() {
             if !seen.insert(card.clone()) {
                 continue;
             }
-            stack.extend(targets(EdgeKind::HasCard, &card));
+            let gone = inside_gone || not_found(&card, CardField::MissingSince.key());
+            stack.extend(
+                targets(EdgeKind::HasCard, &card)
+                    .into_iter()
+                    .map(|inner| (inner, gone)),
+            );
             let slot = field(&card, CardField::Slot.key());
             let mut name = field(&card, CardField::Name.key());
             if name.is_empty() {
                 name = slot.clone();
             }
+            let warranty = dated(
+                (!gone).then(|| field(&card, CardField::WarrantyEnd.key())),
+                id,
+                &name,
+                &field(&card, CardField::Model.key()),
+                &place,
+            );
             rows.push(Row {
                 element: card.clone(),
                 kind: "card",
@@ -901,6 +990,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                 place: place.clone(),
                 addresses: Vec::new(),
                 ports: Vec::new(),
+                warranty,
                 work: None,
                 point: None,
                 wifi: None,
@@ -910,6 +1000,14 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
         let mut ports = targets(EdgeKind::HasPort, id);
         for psu in targets(EdgeKind::FittedIn, id) {
             ports.extend(targets(EdgeKind::HasPort, &psu));
+            let gone = box_gone || not_found(&psu, PowerSupplyField::MissingSince.key());
+            let warranty = dated(
+                (!gone).then(|| field(&psu, PowerSupplyField::WarrantyEnd.key())),
+                id,
+                &field(&psu, PowerSupplyField::Slot.key()),
+                &field(&psu, PowerSupplyField::Model.key()),
+                &place,
+            );
             rows.push(Row {
                 element: psu.clone(),
                 kind: "power_supply",
@@ -921,6 +1019,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                 place: place.clone(),
                 addresses: Vec::new(),
                 ports: Vec::new(),
+                warranty,
                 work: None,
                 point: None,
                 wifi: None,
@@ -954,6 +1053,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                 place: place.clone(),
                 addresses: Vec::new(),
                 ports: Vec::new(),
+                warranty: Vec::new(),
                 work: None,
                 point: None,
                 wifi: None,
@@ -1018,6 +1118,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
             place,
             addresses: Vec::new(),
             ports: Vec::new(),
+            warranty: Vec::new(),
             work: None,
             touch: None,
             wifi: None,
@@ -1066,21 +1167,34 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
             "missing" => "Missing",
             _ => "",
         };
+        let open = store_id.unwrap_or_else(|| (*id).clone());
+        let model = field(id, StockItemField::Model.key());
+        let place = [gone.to_owned(), store, bin]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        // `gone` is set for a written-off or missing item, which has no reminder.
+        let warranty = dated(
+            gone.is_empty()
+                .then(|| field(id, StockItemField::WarrantyEnd.key())),
+            &open,
+            &name,
+            &model,
+            &place,
+        );
         rows.push(Row {
             element: (*id).clone(),
             kind: "spare",
-            open: store_id.unwrap_or_else(|| (*id).clone()),
+            open,
             name,
-            model: field(id, StockItemField::Model.key()),
+            model,
             serial: field(id, StockItemField::Serial.key()),
             device: String::new(),
-            place: [gone.to_owned(), store, bin]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(", "),
+            place,
             addresses: Vec::new(),
             ports: Vec::new(),
+            warranty,
             work,
             point: None,
             wifi: None,
@@ -1175,6 +1289,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                     place: String::new(),
                     addresses: Vec::new(),
                     ports: Vec::new(),
+                    warranty: Vec::new(),
                     work: Some(Work {
                         open: plan_is_open(&stage),
                         state: stage,
@@ -1210,6 +1325,7 @@ pub fn rows_of_snapshot(snap: &Snapshot, reach: &[fathom_inventory::Reach]) -> V
                     place: place_of_device(&device),
                     addresses: Vec::new(),
                     ports: Vec::new(),
+                    warranty: Vec::new(),
                     work: Some(Work {
                         open: stage != "closed",
                         state: stage,
@@ -1438,6 +1554,7 @@ pub async fn replace_design(
             .chain(port_terms(row))
             .chain(on.iter().map(|t| tag_term(t)))
             .chain(number_term)
+            .chain((!row.warranty.is_empty()).then(|| WARRANTY_DATED.to_string()))
             .chain(crate::work_clashes::reach_terms(design, row))
         {
             term_hashes.push(keys.term_hash(&term));
@@ -1616,6 +1733,89 @@ pub async fn work(
         .map_err(|e| e.to_string())?;
     let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
     open_rows(tx, keys, organisation, &pairs).await
+}
+
+/// How many dated rows [`dated_items`] reads at a time.
+const WARRANTY_BATCH: i64 = 500;
+
+/// One thing with a warranty date, out of its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dated {
+    pub design: String,
+    pub element: String,
+    pub kind: String,
+    pub warranty: Warranty,
+}
+
+/// Every dated warranty in `designs`. Rows are found by their shared term and read in keyset
+/// pages, so no size of estate is cut short.
+pub async fn dated_items(
+    tx: &Transaction<'_>,
+    keys: &IndexKeys,
+    organisation: &str,
+    designs: &[String],
+) -> Result<Vec<Dated>, String> {
+    let term = keys.term_hash(WARRANTY_DATED);
+    let mut out = Vec::new();
+    let mut after = (String::new(), String::new());
+    loop {
+        let rows = tx
+            .query(
+                "SELECT design_id, element_id FROM estate_terms \
+                 WHERE organisation_id = $1 AND term = $2 AND design_id = ANY($3) \
+                   AND (design_id, element_id) > ($4, $5) \
+                 ORDER BY design_id, element_id LIMIT $6",
+                &[
+                    &organisation,
+                    &term,
+                    &designs,
+                    &after.0,
+                    &after.1,
+                    &WARRANTY_BATCH,
+                ],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let pairs: Vec<(String, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        let Some(last) = pairs.last() else {
+            return Ok(out);
+        };
+        after = last.clone();
+        for hit in open_rows(tx, keys, organisation, &pairs).await? {
+            out.extend(dated_of(&hit));
+        }
+    }
+}
+
+/// The dated warranties of one opened row.
+fn dated_of(hit: &Hit) -> Vec<Dated> {
+    let Json::Obj(row) = &hit.row else {
+        return Vec::new();
+    };
+    let get = |m: &BTreeMap<String, Json>, k: &str| match m.get(k) {
+        Some(Json::Str(v)) => v.clone(),
+        _ => String::new(),
+    };
+    let Some(Json::Arr(list)) = row.get("warranty") else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|w| match w {
+            Json::Obj(w) => Some(Dated {
+                design: hit.design.clone(),
+                element: get(row, "element"),
+                kind: get(row, "kind"),
+                warranty: Warranty {
+                    open: get(w, "open"),
+                    name: get(w, "name"),
+                    model: get(w, "model"),
+                    place: get(w, "place"),
+                    end: get(w, "end"),
+                },
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// One element's row, opened, or `None` when the index holds no such row (or it no longer opens).
@@ -2327,6 +2527,31 @@ mod tests {
         assert!(!plan_is_open("called_off"));
     }
 
+    #[test]
+    fn a_typed_search_never_reaches_the_warranty_term() {
+        for q in [
+            WARRANTY_DATED,
+            "\"warranty dated\"",
+            "Warranty Dated",
+            "tag:warranty dated",
+            "tag: warranty dated",
+            "warranty,dated",
+            "warranty/dated",
+            "warranty\tdated",
+            "warranty\u{a0}dated",
+        ] {
+            let terms = query_terms(q);
+            assert!(
+                !terms.iter().any(|t| t == WARRANTY_DATED),
+                "{q:?}: {terms:?}"
+            );
+        }
+        // Nor does a row's own words make it.
+        let mut r = row();
+        r.name = WARRANTY_DATED.into();
+        assert!(!terms_of(&r).contains(WARRANTY_DATED));
+    }
+
     fn row() -> Row {
         Row {
             element: "e1".into(),
@@ -2339,6 +2564,7 @@ mod tests {
             place: "A-01 U12".into(),
             addresses: vec!["10.20.0.1".into()],
             ports: Vec::new(),
+            warranty: Vec::new(),
             work: None,
             point: None,
             wifi: None,

@@ -71,6 +71,7 @@ pub(super) fn routes() -> Router<DesignApiState> {
             "/organisations/{organisation}/designs/{design}/work",
             post(design_work_handler),
         )
+        .merge(super::warranty_routes::routes())
 }
 
 /// The most rows the Work tab reads at once, open or finished.
@@ -187,6 +188,16 @@ async fn rebuild(
         &addresses,
     )
     .await?;
+    // ADR-0110: the daily warranty pass walks the organisations on the mail list.
+    if replaced && rows.iter().any(|r| !r.warranty.is_empty()) {
+        use crate::mail::notices;
+        notices::guarded(
+            &tx,
+            "warranty notices",
+            notices::note_organisation(&tx, &organisation),
+        )
+        .await;
+    }
     // ADR-0106: what changed for each assignee since the last build. Never on a first build,
     // which would mail everything already assigned.
     if let (true, Some((from, before))) = (replaced, before) {

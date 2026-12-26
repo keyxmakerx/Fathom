@@ -34,6 +34,10 @@
 //! [`migrated_pool`] exactly as before; what changed is what is on the other
 //! end of the connection it returns.
 
+/// A design with dated warranties, shared by the warranty tests.
+#[allow(dead_code)]
+pub mod drawing;
+
 use deadpool_postgres::Pool;
 use tokio_postgres::NoTls;
 
@@ -801,6 +805,21 @@ pub async fn a_stewarded_organisation(
     fathom_server::repo::OrganisationId,
     fathom_server::repo::AccountId,
 ) {
+    let (organisation, steward, _) = a_stewarded_organisation_with_key(pool, ring, name).await;
+    (organisation, steward)
+}
+
+/// [`a_stewarded_organisation`], with the Steward's key, for a test that signs grants.
+#[allow(dead_code)]
+pub async fn a_stewarded_organisation_with_key(
+    pool: &Pool,
+    ring: &fathom_server::keys::KeyRing,
+    name: &str,
+) -> (
+    fathom_server::repo::OrganisationId,
+    fathom_server::repo::AccountId,
+    fathom_server::authority::SoftwareKey,
+) {
     use fathom_server::authority::{self, Capability, GrantFacts, SoftwareKey};
     use fathom_server::grants::{self, Authority, EpochWatch, GenesisGrant};
     use fathom_server::repo;
@@ -877,7 +896,7 @@ pub async fn a_stewarded_organisation(
         .await
         .expect("enrol");
     tx.commit().await.unwrap();
-    (genesis.organisation, steward)
+    (genesis.organisation, steward, key)
 }
 
 /// The backend a transaction runs on, for [`waits_on_a_lock`].

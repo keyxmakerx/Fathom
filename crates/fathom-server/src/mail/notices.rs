@@ -31,7 +31,7 @@ pub const WAITING_KEEP_DAYS: i64 = 7;
 /// How long a queued notice is worth sending.
 const NOTICE_LIFETIME_SECONDS: i64 = 3 * 24 * 3600;
 
-/// One work or order notice for one person.
+/// One work, order or warranty notice for one person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub account: String,
@@ -43,6 +43,34 @@ pub struct Notice {
     pub title: String,
     /// Who did it, by name, when Fathom knows.
     pub by: Option<String>,
+}
+
+impl Notice {
+    /// "A warranty is ending" (ADR-0110). It carries two counts and nothing else: `number` is
+    /// the items ending within 30 days, `title` those of them ending within 7.
+    pub fn warranty(account: &str, organisation: &str, within_30: usize, within_7: usize) -> Self {
+        Self {
+            account: account.to_string(),
+            organisation: organisation.to_string(),
+            kind: NoticeKind::WarrantyEnding,
+            number: within_30 as i64,
+            title: within_7.to_string(),
+            by: None,
+        }
+    }
+}
+
+/// How many items end soon, and how many of them within a week.
+fn warranty_sentence(month: i64, week: i64) -> String {
+    let items = match month {
+        1 => "1 item has".to_string(),
+        n => format!("{n} items have"),
+    };
+    match week {
+        0 => format!("{items} a warranty ending in the next 30 days."),
+        1 if month == 1 => "1 item has a warranty ending in the next 7 days.".to_string(),
+        w => format!("{items} a warranty ending in the next 30 days, {w} of them in the next 7."),
+    }
 }
 
 /// The one sentence a notice is.
@@ -70,6 +98,7 @@ pub fn sentence(n: &Notice) -> String {
         NoticeKind::WorkDue => format!("{what} is due tomorrow."),
         NoticeKind::OrderPlaced => format!("Your order {what} was placed. This is your receipt."),
         NoticeKind::OrderDone => format!("Your order {what} is finished{by}."),
+        NoticeKind::WarrantyEnding => warranty_sentence(n.number, n.title.parse().unwrap_or(0)),
     }
 }
 
@@ -153,21 +182,30 @@ pub async fn send(tx: &Transaction<'_>, ring: &KeyRing, n: &Notice) -> Result<()
         o = html_escape(&open),
         c = html_escape(&choices),
     );
+    // A warranty notice is about no one thing: no number to name, nothing to thread on, and
+    // no organisation in a header.
+    let (what, thread) = match n.kind {
+        NoticeKind::WarrantyEnding => (kind_words(n.kind).to_string(), None),
+        _ => (
+            format!(
+                "{}: {}",
+                kind_words(n.kind),
+                crate::estate::number_word(n.number)
+            ),
+            Some(format!("w-{}.{}", n.number, n.organisation.to_lowercase())),
+        ),
+    };
     let draft = Draft {
         organisation: Some(n.organisation.clone()),
         kind: Kind::Notice,
         to: address,
-        what: format!(
-            "{}: {}",
-            kind_words(n.kind),
-            crate::estate::number_word(n.number)
-        ),
+        what,
         subject: line.clone(),
         text,
         html,
         expires_at_unix: now_unix() + NOTICE_LIFETIME_SECONDS,
         account: Some(n.account.clone()),
-        thread: Some(format!("w-{}.{}", n.number, n.organisation.to_lowercase())),
+        thread,
         unsubscribe: Some(off),
     };
     outbox::enqueue(tx, ring, &draft).await?;
@@ -184,6 +222,7 @@ pub fn kind_words(kind: NoticeKind) -> &'static str {
         NoticeKind::WorkDue => "Due tomorrow",
         NoticeKind::OrderPlaced => "Order receipt",
         NoticeKind::OrderDone => "Order finished",
+        NoticeKind::WarrantyEnding => "Warranty ending",
     }
 }
 
@@ -210,7 +249,8 @@ async fn waiting_sealer(tx: &Transaction<'_>, ring: &KeyRing) -> Result<Sealer, 
 /// ADR-0106 decision 6: with titles off, a notice says the number and what happened, and no
 /// title or name.
 async fn plain_if_titles_off(tx: &Transaction<'_>, n: &mut Notice) -> Result<(), MailError> {
-    if !people::titles_shown(tx, &n.organisation).await? {
+    // A warranty notice's `title` is a count, not a title.
+    if n.kind != NoticeKind::WarrantyEnding && !people::titles_shown(tx, &n.organisation).await? {
         n.title.clear();
         n.by = None;
     }
@@ -650,6 +690,19 @@ pub fn work_changes(
     out
 }
 
+/// Put `organisation` on the list the daily passes walk.
+pub async fn note_organisation(tx: &Transaction<'_>, organisation: &str) -> Result<(), MailError> {
+    custody(tx, true).await?;
+    tx.execute(
+        "INSERT INTO mail_organisations (organisation_id) VALUES ($1) \
+         ON CONFLICT (organisation_id) DO NOTHING",
+        &[&organisation],
+    )
+    .await?;
+    custody(tx, false).await?;
+    Ok(())
+}
+
 /// After the index rebuilt `design` from `from_version` to `to_version`: tell each assignee
 /// what changed, unless they made a change in between themselves. In the rebuild's tenant
 /// transaction.
@@ -666,14 +719,7 @@ pub async fn after_rebuild(
     after: &[WorkSeen],
 ) {
     guarded(tx, "work notices", async {
-        custody(tx, true).await?;
-        tx.execute(
-            "INSERT INTO mail_organisations (organisation_id) VALUES ($1) \
-             ON CONFLICT (organisation_id) DO NOTHING",
-            &[&organisation],
-        )
-        .await?;
-        custody(tx, false).await?;
+        note_organisation(tx, organisation).await?;
         let changes = work_changes(before, after);
         if changes.is_empty() {
             return Ok(());
@@ -746,10 +792,13 @@ pub async fn after_rebuild(
 // The digest, and "due tomorrow"
 // ---------------------------------------------------------------------------
 
-/// One pass: each organisation's "due tomorrow" once a UTC day, then the digest of everyone
-/// whose hour it is. Run by the mail worker twice an hour.
+/// One pass: each organisation's "due tomorrow" and ending warranties once a UTC day, then the
+/// digest of everyone whose hour it is. Run by the mail worker twice an hour.
 pub async fn digest_pass(pool: &Pool, ring: &KeyRing) -> Result<usize, MailError> {
     due_tomorrow(pool, ring).await?;
+    if let Err(e) = super::warranty::pass(pool, ring, now_unix().div_euclid(86_400)).await {
+        tracing::warn!(error = %e, "the warranty pass could not finish");
+    }
     let hour = ((now_unix().rem_euclid(86_400)) / 3600) as i16;
     let accounts: Vec<String> = {
         let mut client = pool.get().await?;
@@ -1130,6 +1179,27 @@ mod tests {
         n.by = None;
         n.kind = NoticeKind::WorkDue;
         assert_eq!(sentence(&n), "W-42 is due tomorrow.");
+    }
+
+    #[test]
+    fn a_warranty_notice_is_two_counts_with_the_right_singulars() {
+        let say = |month, week| sentence(&Notice::warranty("a", "o", month, week));
+        assert_eq!(
+            say(1, 0),
+            "1 item has a warranty ending in the next 30 days."
+        );
+        assert_eq!(
+            say(1, 1),
+            "1 item has a warranty ending in the next 7 days."
+        );
+        assert_eq!(
+            say(3, 0),
+            "3 items have a warranty ending in the next 30 days."
+        );
+        assert_eq!(
+            say(3, 1),
+            "3 items have a warranty ending in the next 30 days, 1 of them in the next 7."
+        );
     }
 
     #[test]

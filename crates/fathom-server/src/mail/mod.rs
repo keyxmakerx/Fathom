@@ -17,6 +17,7 @@ pub mod outbox;
 pub mod people;
 pub mod sealed;
 pub mod smtp;
+pub mod warranty;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -498,6 +498,8 @@ mod estate_routes;
 mod overview_routes;
 // Work that clashes across designs (r105 part 2, ADR-0107), from the estate index.
 mod work_clash_routes;
+// Warranties ending, for the Work tab (ADR-0110).
+mod warranty_routes;
 // Organisation-wide tags (sign-off d86): the Steward's list, and edits that reach every design.
 mod tag_routes;
 
