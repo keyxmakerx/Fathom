@@ -180,6 +180,8 @@ pub struct Placement {
     pub checked: bool,
     pub claim_until: Option<i64>,
     pub claim_mine: bool,
+    /// This reader placed it, so with Receive they may put it back (decision 2.1).
+    pub placed_mine: bool,
 }
 
 impl Placement {
@@ -195,6 +197,7 @@ impl Placement {
             self.claim_until.map_or(Json::Null, Json::Int),
         );
         m.insert("claimMine".into(), Json::Bool(self.claim_mine));
+        m.insert("placedMine".into(), Json::Bool(self.placed_mine));
     }
 }
 
@@ -257,6 +260,7 @@ pub struct CameFrom {
     pub po_number: String,
     pub slip_number: String,
     pub received_by: String,
+    pub received_by_name: String,
     pub received_at: i64,
 }
 
@@ -267,6 +271,7 @@ impl CameFrom {
             ("purchase", text(&self.purchase)),
             ("receivedAt", Json::Int(self.received_at)),
             ("receivedBy", text(&self.received_by)),
+            ("receivedByName", text(&self.received_by_name)),
             ("slip", text(&self.slip)),
             ("slipNumber", text(&self.slip_number)),
             ("supplier", text(&self.supplier)),
@@ -1016,13 +1021,15 @@ pub(crate) async fn placements(
         home: Option<(String, String)>,
         offer: Option<(String, String)>,
         claim: Option<(String, i64)>,
+        placer: Option<String>,
     }
     let (tenant, me) = (tenant(auth), actor(auth));
     let held: BTreeMap<String, Held> = tx
         .query(
             "SELECT u.id, u.home_node, n.design_id, u.offer_entry_id, e.design_id, u.claim_by, \
                     CASE WHEN u.claim_until > clock_timestamp() \
-                         THEN extract(epoch from u.claim_until)::bigint END \
+                         THEN extract(epoch from u.claim_until)::bigint END, \
+                    n.claimed_by \
                FROM purchase_units u \
                LEFT JOIN purchase_node_ids n \
                  ON n.organisation_id = u.organisation_id AND n.node_id = u.home_node \
@@ -1044,6 +1051,7 @@ pub(crate) async fn placements(
                     home: pair(1, 2),
                     offer: pair(3, 4),
                     claim: r.get::<_, Option<String>>(5).zip(r.get(6)),
+                    placer: r.get(7),
                 },
             )
         })
@@ -1103,6 +1111,7 @@ pub(crate) async fn placements(
             let mut place = Placement {
                 claim_until: h.claim.as_ref().map(|c| c.1),
                 claim_mine: h.claim.as_ref().is_some_and(|c| c.0 == me),
+                placed_mine: h.home.is_some() && h.placer.as_deref() == Some(me.as_str()),
                 ..Placement::default()
             };
             if let Some((node, design)) = &h.home {
@@ -1186,6 +1195,13 @@ pub async fn came_from(
         .words(tx, &tenant, &mut purchases::Opener::new(auth))
         .await?;
     let label = purchase_slips::label(tx, auth, &purchase, &slip).await?;
+    let received_by_name = tx
+        .query_opt(
+            "SELECT display_name FROM accounts WHERE id = $1",
+            &[&label.by],
+        )
+        .await?
+        .map_or_else(String::new, |r| r.get(0));
     Ok(answer(
         &access,
         Some(CameFrom {
@@ -1196,6 +1212,7 @@ pub async fn came_from(
             po_number: header.po_number,
             slip_number: label.number,
             received_by: label.by,
+            received_by_name,
             received_at: label.at,
         }),
     ))

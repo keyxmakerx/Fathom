@@ -4004,7 +4004,7 @@ async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_name
         assert_eq!(answer.0, "200", "{}", String::from_utf8_lossy(&answer.1));
         Json::parse_canonical(&answer.1).expect("canonical")
     };
-    const UNIT: [&str; 8] = [
+    const UNIT: [&str; 9] = [
         "checked",
         "claimMine",
         "claimUntil",
@@ -4012,6 +4012,7 @@ async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_name
         "entry",
         "id",
         "node",
+        "placedMine",
         "state",
     ];
 
@@ -4062,12 +4063,15 @@ async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_name
             "purchase",
             "receivedAt",
             "receivedBy",
+            "receivedByName",
             "slip",
             "slipNumber",
             "supplier",
             "unit"
         ]
     );
+    // Who received it, by name: the Steward recorded the slip.
+    assert!(!text_at(&from, &["cameFrom", "receivedByName"]).is_empty());
     let slip = read(
         editor
             .get(&format!(
@@ -4098,4 +4102,31 @@ async fn the_routes_not_covered_elsewhere_answer_in_the_shapes_their_module_name
     assert_eq!(text_at(&back, &["unit", "state"]), "waiting");
     let from = read(editor.get(&format!("{design}/came-from/{node}")).await);
     assert_eq!(at(&from, &["cameFrom"]), &Json::Null);
+}
+
+#[tokio::test]
+async fn a_placed_unit_tells_only_the_person_who_placed_it_that_it_is_theirs() {
+    let site = Site::new().await;
+    let stock = site.stock(1).await;
+    let (a, unit) = (site.design().await, stock.units[0].clone());
+    let other = a_member(&site.pool, &site.ring, &site.org, "other-reader").await;
+    site.purchases_level(&other, &[Level::Receive]).await;
+    site.folder_grant(&other, site.folder, Capability::Read, 3600)
+        .await;
+    let mine = |who: AccountId| {
+        let (site, purchase, unit) = (&site, stock.purchase.clone(), unit.clone());
+        async move {
+            run!(&site.pool, &site.ring, site.org.id, who, |tx, auth| {
+                purchase_units::where_is(&tx, &auth, Some(&site.heads), &purchase, &unit)
+            })
+            .expect("read")
+            .body
+            .place
+            .placed_mine
+        }
+    };
+    assert!(!mine(site.steward()).await, "nobody's while it waits");
+    site.placed(a, &unit).await;
+    assert!(mine(site.steward()).await);
+    assert!(!mine(other.account).await);
 }

@@ -46,7 +46,7 @@
 //! - `GET .../{purchase}/slips/{slip}`: the slip and its units. Each unit has `"state"`
 //!   (`waiting`, `unsorted`, `placed`, `gone`), `"design"`, `"node"`, `"entry"` (null to anyone
 //!   who cannot read that design), `"checked"` (whether the design was opened to see the node
-//!   is live), `"claimUntil"` and `"claimMine"`.
+//!   is live), `"claimUntil"`, `"claimMine"` and `"placedMine"` (the caller placed it).
 //! - `POST .../slips/{slip}/number`: `{"ifVersion", "number", "shippedOn", "receivedOn",
 //!   "carrier", "reason"?}`; `/units`: `{"ifVersion",
 //!   "units": [{"id"?, "line", "serial"?}], "backorders"?}`, the slip as it should be; `/void`:
@@ -59,7 +59,7 @@
 //! - A purchase change also takes `"reason"?`: Edit only, it joins a supplier although one of
 //!   the slips is then there twice.
 //! - `GET .../{purchase}/units/{unit}`: `{"level", "unit": {id, state, design, node, entry,
-//!   checked, claimUntil, claimMine}}`. `POST .../units/{unit}/take-back`: `{}`; `/put-back`:
+//!   checked, claimUntil, claimMine, placedMine}}`. `POST .../units/{unit}/take-back`: `{}`; `/put-back`:
 //!   `{"reason"}`. Both answer the same shape.
 //! - `POST /organisations/{o}/designs/{d}/purchase-claims`: `{"items": [{"unit" or "entry": id,
 //!   "kind": "stock-item"|"chassis"}]}`, answers `{"claims": [{unit or entry, node, until}]}`;
@@ -70,7 +70,7 @@
 //!   claimUntil, claimMine}]}`; POST takes `{"units": [..]}` and answers `{"level", "offered":
 //!   [{unit, entry}]}`. `POST .../purchase-offers/{entry}/discard`: `{}`.
 //! - `GET .../designs/{d}/came-from/{node}`: `{"level", "cameFrom": null or {purchase, slip,
-//!   unit, supplier, poNumber, slipNumber, receivedBy, receivedAt}}`.
+//!   unit, supplier, poNumber, slipNumber, receivedBy, receivedByName, receivedAt}}`.
 //! - `GET /organisations/{o}/purchase-grants`, `POST .../propose` with `{"subject", "sort",
 //!   "level": [..], "ends", "covers": [..], "key"}`, and `POST .../sign` with the proposal's
 //!   fields and `"signature"`. A root Steward's.
