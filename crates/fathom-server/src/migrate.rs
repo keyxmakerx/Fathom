@@ -736,6 +736,12 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0310_ai_order_notes.sql",
         sql: include_str!("../migrations/0310_ai_order_notes.sql"),
     },
+    // NetBird hosts a Steward lets Fathom read, and the public-host setting (ADR-0114).
+    Migration {
+        version: 335,
+        name: "0335_netbird_hosts.sql",
+        sql: include_str!("../migrations/0335_netbird_hosts.sql"),
+    },
 ];
 
 /// A cheap checksum over a migration's bytes.

@@ -298,10 +298,25 @@ fn services(g: &Graph, vpn: NodeId, target: NodeId) -> Vec<String> {
             if overlay_service::pin_on(n).ok() == Some(&true) {
                 kinds.push("a PIN");
             }
-            let guard = if kinds.is_empty() {
-                "no sign-in is on: the service is public".to_owned()
-            } else {
-                format!("sign-in on: {}", kinds.join(", "))
+            // Schema 0.58 (ADR-0114): a shared link, a header value and an access restriction
+            // (addresses, countries, or NetBird-only) also keep a service from being public.
+            if overlay_service::link_on(n).ok() == Some(&true) {
+                kinds.push("a shared link");
+            }
+            if overlay_service::header_on(n).ok() == Some(&true) {
+                kinds.push("a header value");
+            }
+            let restricted = overlay_service::restricted_on(n).ok() == Some(&true);
+            let guard = match (kinds.is_empty(), restricted) {
+                (true, false) => "no sign-in is on: the service is public".to_owned(),
+                (true, true) => {
+                    "no sign-in is on, but access is restricted (to addresses or countries, or to NetBird only)".to_owned()
+                }
+                (false, false) => format!("sign-in on: {}", kinds.join(", ")),
+                (false, true) => format!(
+                    "sign-in on: {}; access is also restricted (to addresses or countries, or to NetBird only)",
+                    kinds.join(", ")
+                ),
             };
             Some(format!(
                 "also published by NetBird's reverse proxy as {domain} ({mode}); {guard}"

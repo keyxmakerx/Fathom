@@ -14225,6 +14225,222 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
 }
 
+/// A reader that answers ping and a NetBird first contact: one certificate and one issuing key.
+/// It refuses a request that carries a login when no key is confirmed.
+struct NetBirding;
+
+const NB_CERT: &str = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+const NB_KEY: &str = "DF:86:89:2F:CA:1C:12:CD:50:BC:6A:0E:DA:B4:A2:95:2D:FC:39:01:51:9E:D0:6A:0B:38:C9:C0:3D:C7:ED:EE";
+
+impl fathom_server::device_read::Transport for NetBirding {
+    fn call(&self, request: fathom_canon::Json) -> fathom_server::device_read::ReaderFuture<'_> {
+        Box::pin(async move {
+            use fathom_canon::Json;
+            let Json::Obj(m) = &request else {
+                return Err("not an object".to_string());
+            };
+            let op = match m.get("op") {
+                Some(Json::Str(o)) => o.clone(),
+                _ => String::new(),
+            };
+            let body = match op.as_str() {
+                "ping" => "{\"ok\":true,\"protocol\":1}".to_string(),
+                "netbird_read" => {
+                    let Some(Json::Obj(job)) = m.get("job") else {
+                        return Err("no job".to_string());
+                    };
+                    let learning =
+                        matches!(job.get("confirmed"), Some(Json::Arr(a)) if a.is_empty());
+                    if learning && m.contains_key("login") {
+                        return Err("a first contact must carry no login".to_string());
+                    }
+                    format!(
+                        "{{\"certificate\":\"{NB_CERT}\",\"host\":\"api.netbird.io\",\"issuers\":[{{\"key\":\"{NB_KEY}\",\"name\":\"Test Issuer A\"}}],\"ok\":true,\"outcome\":\"learned\",\"protocol\":1}}"
+                    )
+                }
+                _ => return Err("this stand-in answers ping and NetBird only".to_string()),
+            };
+            let mut b = body.into_bytes();
+            b.push(b'\n');
+            Ok(fathom_canon::Json::parse_canonical(&b).expect("canonical JSON"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn netbird_hosts_are_a_stewards_a_public_name_needs_the_setting_and_only_a_shown_key_is_confirmed(
+) {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let folder_steward = a_member_with_scope(
+        &pool,
+        &ring,
+        &estate,
+        "folder-steward",
+        scope,
+        Capability::Steward,
+    )
+    .await;
+    let addr = serve(
+        app_with_reader(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            Some(Arc::new(NetBirding)),
+        )
+        .await,
+    )
+    .await;
+    let org = estate.organisation;
+    let steward = &estate.steward;
+    let (status, body) = post(
+        addr,
+        steward,
+        &format!("/organisations/{org}/device-read"),
+        br#"{"on":true,"ranges":[{"cidr":"10.20.0.0/16"}]}"#,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+
+    let base = format!("/organisations/{org}/netbird");
+    let hosts = format!("{base}/hosts");
+    let login = fathom_server::ids::new_ulid().to_string();
+    let cloud = format!(r#"{{"host":"api.netbird.io","login":"{login}","name":"NetBird Cloud"}}"#);
+
+    // Nobody but the organisation's Steward lists, sees or sets anything.
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &hosts, cloud.as_bytes()).await;
+        assert_eq!(status, "403");
+        let (status, _) = call(addr, who, "GET", &base, b"").await;
+        assert_eq!(status, "403");
+        let (status, _) = post(
+            addr,
+            who,
+            &format!("{base}/public-hosts"),
+            br#"{"on":true}"#,
+        )
+        .await;
+        assert_eq!(status, "403");
+    }
+    // A named public host waits for the setting, which is off to begin with.
+    let (status, body) = post(addr, steward, &hosts, cloud.as_bytes()).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("named public hosts are off"));
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 0);
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{base}/public-hosts"),
+        br#"{"on":true}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    // A self-hosted address must sit inside a listed range.
+    let outside = format!(
+        r#"{{"address":"192.168.9.5","host":"nb.example.net","login":"{login}","name":"Office"}}"#
+    );
+    let (status, body) = post(addr, steward, &hosts, outside.as_bytes()).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("outside every management range"));
+    let (status, body) = post(addr, steward, &hosts, cloud.as_bytes()).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let added = String::from_utf8_lossy(&body).to_string();
+    let id = added
+        .split("\"id\":\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("the new host's id")
+        .to_string();
+    assert!(added.contains("\"trust\":\"public_ca\""), "{added}");
+    assert!(added.contains("\"confirmed\":[]"), "{added}");
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
+
+    // Nothing to confirm before the reader has shown a key; a read sends nothing before then.
+    let confirm = format!("{hosts}/{id}/confirm");
+    let (status, body) = post(addr, steward, &confirm, br#"{"keys":["0b38c9c03dc7edee"]}"#).await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("run Look first"));
+    let read = format!("/organisations/{org}/designs/{design}/netbird/hosts/{id}/read");
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &read, b"{}").await;
+        assert_eq!(status, "403");
+    }
+    let (status, body) = post(addr, steward, &read, b"{}").await;
+    assert_ne!(status, "200");
+    assert!(
+        String::from_utf8_lossy(&body).contains("Fathom sends no token until a Steward has"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+
+    // First contact: the stand-in shows a key, and it is kept for confirming.
+    let (status, body) = post(addr, steward, &format!("{hosts}/{id}/learn"), b"{}").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let text = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        text.contains("\"outcome\":\"learned\"") && text.contains(NB_KEY),
+        "{text}"
+    );
+    // Only the end of a key it showed is accepted: a wrong one, a short one, and too many.
+    for bad in [
+        r#"{"keys":["0000000000000000"]}"#,
+        r#"{"keys":["c9c03dc7edee"]}"#,
+        r#"{"keys":["0b38c9c03dc7edee","0b38c9c03dc7edee","1","2","3"]}"#,
+    ] {
+        let (status, _) = post(addr, steward, &confirm, bad.as_bytes()).await;
+        assert_ne!(status, "200", "{bad}");
+    }
+    for who in [&drawer, &folder_steward] {
+        let (status, _) = post(addr, who, &confirm, br#"{"keys":["0b38c9c03dc7edee"]}"#).await;
+        assert_eq!(status, "403");
+    }
+    // The tail as the key is written, with colons and capitals, is the same sixteen digits.
+    let (status, body) = post(
+        addr,
+        steward,
+        &confirm,
+        br#"{"keys":["0B:38:C9:C0:3D:C7:ED:EE"]}"#,
+    )
+    .await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let (status, body) = post(addr, steward, &confirm, br#"{"keys":["0b38c9c03dc7edee"]}"#).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains(NB_KEY));
+    let before = org_entries_of(org, "device_read_source_set").await;
+    // Confirming nothing removes the key again.
+    let (status, body) = post(addr, steward, &confirm, br#"{"keys":[]}"#).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("\"confirmed\":[]"));
+    assert_eq!(
+        org_entries_of(org, "device_read_source_set").await,
+        before + 1
+    );
+
+    // The setting off again stops a first contact with a public name, and the host stays listed.
+    let (status, _) = post(
+        addr,
+        steward,
+        &format!("{base}/public-hosts"),
+        br#"{"on":false}"#,
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, body) = post(addr, steward, &format!("{hosts}/{id}/learn"), b"{}").await;
+    assert_ne!(status, "200");
+    assert!(String::from_utf8_lossy(&body).contains("named public hosts are off"));
+    let (_, body) = call(addr, steward, "GET", &base, b"").await;
+    assert!(String::from_utf8_lossy(&body).contains(&id));
+
+    let (status, _) = post(addr, steward, &format!("{hosts}/{id}/remove"), b"{}").await;
+    assert_eq!(status, "200");
+    let (_, body) = call(addr, steward, "GET", &base, b"").await;
+    assert_eq!(body, b"{\"hosts\":[],\"publicHosts\":false}\n");
+}
+
 // ---------------------------------------------------------------------------
 // View links (#50, migration 0091)
 // ---------------------------------------------------------------------------

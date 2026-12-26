@@ -3217,6 +3217,49 @@ fn a_service_with_no_sign_in_is_said_to_be_public() {
 }
 
 #[test]
+fn a_link_a_header_or_a_restriction_keeps_a_service_from_being_called_public() {
+    // Schema 0.58 (ADR-0114): what a read of NetBird sets besides SSO, a password and a PIN.
+    for (flag, expect) in [
+        ("OverlayService.link_on", "sign-in on: a shared link"),
+        ("OverlayService.header_on", "sign-in on: a header value"),
+        (
+            "OverlayService.restricted_on",
+            "no sign-in is on, but access is restricted (to addresses or countries, or to NetBird only)",
+        ),
+    ] {
+        let mut n = netbird();
+        let vpn = n.t.vpn;
+        let svc = n.t.b.nb_node(
+            NodeKind::OverlayService,
+            &[
+                ("OverlayService.name", txt("wiki")),
+                ("OverlayService.domain", txt("wiki.example.test")),
+            ],
+        );
+        n.t.b.set(
+            svc,
+            "OverlayService.mode",
+            fathom_ir::generated::ir_types::OverlayServiceMode::Http,
+        );
+        n.t.b.set(svc, flag, true);
+        n.t.b.nb_link(EdgeKind::HasOverlayService, vpn, svc);
+        n.t.b.nb_link(EdgeKind::ServiceTarget, svc, n.lan);
+        let t = trace(&n.t.b.g, &n.t.laptop.to_string(), "192.168.1.20", tcp(22));
+        let vpn_hop = t.hops.iter().find(|h| h.kind == "tunnel").unwrap();
+        assert!(
+            vpn_hop.detail.iter().any(|d| d.contains(expect)),
+            "{flag}: {:?}",
+            vpn_hop.detail
+        );
+        assert!(
+            !vpn_hop.detail.iter().any(|d| d.contains("the service is public")),
+            "{flag}: {:?}",
+            vpn_hop.detail
+        );
+    }
+}
+
+#[test]
 fn a_netbird_network_with_no_policy_is_traced_as_before() {
     let t0 = tailnet("netbird");
     let t = trace(&t0.b.g, &t0.laptop.to_string(), "192.168.1.20", None);

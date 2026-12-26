@@ -402,6 +402,21 @@ const TABLES: &[TableClaim] = &[
               the login only by its vault entry id and version. No password, key or reading.",
     },
     TableClaim {
+        name: "netbird_hosts",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "a NetBird management API a Steward listed (migration 0335, ADR-0114): its name, \
+              host name, address when self-hosted, how its certificate is trusted, the \
+              SHA-256 fingerprints of the certificate or issuing keys a Steward confirmed (public \
+              values), what the last first contact showed, and the id of the vault login holding \
+              its token. The token itself stays in the vault.",
+    },
+    TableClaim {
+        name: "netbird_settings",
+        protection: Protection::NoKeyProtectedMaterial,
+        why: "whether a Steward allowed named public NetBird hosts in this organisation \
+              (migration 0335): one flag, who set it and when.",
+    },
+    TableClaim {
         name: "device_read_sources",
         protection: Protection::NoKeyProtectedMaterial,
         why: "a monitoring source a Steward listed (migration 0180, sign-off \

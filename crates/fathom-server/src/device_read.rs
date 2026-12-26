@@ -557,6 +557,14 @@ impl Transport for SocketTransport {
         Box::pin(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let lost = |_| "the device reader did not answer".to_string();
+            // A NetBird read walks up to 50 networks under a pause between calls: the reader gives
+            // it 150 s (helpers/reader NETBIRD_BUDGET), so it is waited for a little longer.
+            let wait = match &request {
+                Json::Obj(m) if matches!(m.get("op"), Some(Json::Str(o)) if o == "netbird_read") => {
+                    std::time::Duration::from_secs(170)
+                }
+                _ => std::time::Duration::from_secs(60),
+            };
             let body = request.to_canonical_bytes();
             let len = u32::try_from(body.len())
                 .ok()
@@ -578,7 +586,7 @@ impl Transport for SocketTransport {
                 s.read_exact(&mut buf).await.map_err(lost)?;
                 Ok(buf)
             };
-            let buf = tokio::time::timeout(std::time::Duration::from_secs(60), round)
+            let buf = tokio::time::timeout(wait, round)
                 .await
                 .map_err(|_| "the device reader took too long".to_string())??;
             crate::foreign_json::parse(&buf)
