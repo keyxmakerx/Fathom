@@ -8,6 +8,7 @@ import { Confirm } from './Confirm';
 import { Files } from './Files';
 import { LineEditor } from './LineEditor';
 import { halfTyped, slipKey, type PurchasesMemory } from './memory';
+import type { PlaceWays } from './PlaceItems';
 import { refusalWords, Words } from './problems';
 import { draftOf, PurchaseEditor } from './PurchaseEditor';
 import { PurchaseDetail, purchaseTitle } from './PurchaseDetail';
@@ -28,6 +29,8 @@ export interface OnePurchaseProps {
   me: string;
   /** A slip to show open. */
   slip?: string;
+  /** The designs items can be put into. */
+  ways?: PlaceWays;
 }
 
 /** The line form a person left open, if any. */
@@ -36,7 +39,7 @@ function keptLine(memory: PurchasesMemory, id: string): string | null {
   return key === undefined ? null : key.slice(`line:${id}:`.length);
 }
 
-export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceive, me, slip }: OnePurchaseProps) {
+export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceive, me, slip, ways }: OnePurchaseProps) {
   const [data, setData] = useState<Answered<Purchase> | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [editing, setEditing] = useState(() => memory.drafts.has(`edit:${id}`));
@@ -46,6 +49,8 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
   const [words, setWords] = useState<string | null>(null);
   // Said once: taken from the memory as this page is first drawn.
   const [said] = useState(() => (memory.said?.purchase === id ? memory.said.words : null));
+  const [justRecorded] = useState(() => (memory.said?.purchase === id ? (memory.said.slip ?? null) : null));
+  const [choose, setChoose] = useState<string | null>(null);
   const [, setDrawn] = useState(0);
   useEffect(() => {
     if (memory.said?.purchase === id) memory.said = null;
@@ -120,7 +125,7 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
         onBack={onBack}
         onEdit={() => setEditing(true)}
         onReceive={mayReceive(levels) ? () => onReceive(id) : undefined}
-        slipActs={{ organisation, me, memory, onAnswered: setData, onOpen, show: slip }}
+        slipActs={{ organisation, me, memory, onAnswered: setData, onOpen, show: slip, ways, choose }}
         onLine={(l) => setLine(l)}
         onTurn={(to) => (to === 'reopen' ? turn('reopen') : setAsking(to))}
         onEmptyContact={() => {
@@ -134,6 +139,13 @@ export function OnePurchase({ organisation, id, memory, onBack, onOpen, onReceiv
               <p className="org-note receive-said" role="status">
                 {said}
               </p>
+            )}
+            {justRecorded && ways && mayReceive(levels) && choose === null && (
+              <div className="org-actions">
+                <button type="button" className="btn" onClick={() => setChoose(justRecorded)}>
+                  Put what came into a design
+                </button>
+              </div>
             )}
             {halfTyped(memory).map((h) => (
               <div key={h.purchase ?? 'new'} className="org-box receive-resume" data-testid="slip-resume">

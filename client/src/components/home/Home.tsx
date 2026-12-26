@@ -40,6 +40,7 @@ import { homeTabs, type HomeTab } from './homeTabs';
 import { fetchPurchaseLevels } from '../../api/purchases';
 import { newMemory, type PurchasesMemory } from '../purchases/memory';
 import { PurchasesPage } from '../purchases/PurchasesPage';
+import { askToPlace } from '../purchases/placeRequest';
 import { fetchTeams, involvedIn } from '../../api/teams';
 import { TeamsPage } from '../teams/TeamsPage';
 import { newDesignTarget } from './newDesign';
@@ -57,11 +58,7 @@ import './home.css';
 import { EmptyState } from '../ui/EmptyState';
 import { SkeletonRows } from '../ui/Skeleton';
 import { readPref, writePref } from '../../prefs';
-
-/** Where this browser keeps the organisation Home last showed, per account. */
-export function homeOrganisationKey(accountId: string | null): string {
-  return `fathom.home.organisation.${accountId ?? 'anon'}`;
-}
+import { homeOrganisationKey } from './organisationKey';
 
 /** The design's access in the bar's words ("View only"), not the server's ("read"). */
 function accessWord(capability: string): string {
@@ -868,6 +865,14 @@ export function Home({
               key={selectedOrganisation.organisationId}
               organisation={selectedOrganisation.organisationId}
               memory={purchasesFor(selectedOrganisation.organisationId)}
+              ways={{
+                designs: designs.status === 'ready' ? designs.value : null,
+                folderName: (scopeId) => (scopes.status === 'ready' ? (scopes.value.find((s) => s.scopeId === scopeId)?.displayName ?? '') : ''),
+                openDesign: (design, request) => {
+                  if (request) askToPlace(request);
+                  onOpenInventory(selectedOrganisation, design);
+                },
+              }}
             />
           </section>
         )}

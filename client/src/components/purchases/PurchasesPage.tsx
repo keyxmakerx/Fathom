@@ -15,15 +15,19 @@ import { AccessPage } from './AccessPage';
 import type { PurchasesMemory, View } from './memory';
 import type { Chip } from './model';
 import { OnePurchase } from './OnePurchase';
+import type { PlaceWays } from './PlaceItems';
 import { redact, refusalWords, Words } from './problems';
 import { PurchaseEditor } from './PurchaseEditor';
 import { PurchaseList } from './PurchaseList';
 import { ReceivePage } from './ReceivePage';
+import { purchaseOpened, purchaseToOpen } from './placeRequest';
 import './purchases.css';
 
 export interface PurchasesPageProps {
   organisation: string;
   memory: PurchasesMemory;
+  /** The designs items can be put into (ADR-0111). */
+  ways?: PlaceWays;
 }
 
 function viewFromLink(): View | null {
@@ -34,8 +38,13 @@ function viewFromLink(): View | null {
   return { kind: 'one', id: link.page };
 }
 
-export function PurchasesPage({ organisation, memory }: PurchasesPageProps) {
-  const [view, setView] = useState<View>(() => viewFromLink() ?? memory.view);
+export function PurchasesPage({ organisation, memory, ways }: PurchasesPageProps) {
+  // A purchase asked for from a design's page comes before where this tab was left.
+  const [view, setView] = useState<View>(() => {
+    const asked = purchaseToOpen();
+    return asked !== null ? { kind: 'one', id: asked } : (viewFromLink() ?? memory.view);
+  });
+  useEffect(() => purchaseOpened(), []);
   const [list, setList] = useState<List | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [steward, setSteward] = useState(false);
@@ -86,7 +95,7 @@ export function PurchasesPage({ organisation, memory }: PurchasesPageProps) {
   return (
     <PasteGateBoundary redact={redact}>
       {view.kind === 'one' ? (
-        <OnePurchase key={`${view.id}:${view.slip ?? ''}`} organisation={organisation} id={view.id} slip={view.slip} me={me} memory={memory} onBack={back} onOpen={open} onReceive={receive} />
+        <OnePurchase key={`${view.id}:${view.slip ?? ''}`} organisation={organisation} id={view.id} slip={view.slip} me={me} memory={memory} ways={ways} onBack={back} onOpen={open} onReceive={receive} />
       ) : view.kind === 'receive' || view.kind === 'start' ? (
         <ReceivePage
           key={view.kind === 'receive' ? view.id : 'start'}

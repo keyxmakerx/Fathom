@@ -1,13 +1,15 @@
-// The slips of a purchase, on its page: what each held, its number, dates and carrier corrected,
-// and voided. Without Edit a person changes only a slip they recorded (decision 2.1); the server
+// The slips of a purchase, on its page: what each held and where it is (`SlipItems`), its number,
+// dates and carrier corrected, and voided. Without Edit a person changes only a slip they recorded (decision 2.1); the server
 // checks that, and every other rule, again.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
+import type { PlaceWays } from './PlaceItems';
+import { SlipItems } from './SlipItems';
+
 import {
   correctSlip,
   fetchPurchase,
-  fetchSlipUnits,
   mayEdit,
   mayReceive,
   voidSlip,
@@ -16,11 +18,9 @@ import {
   type Purchase,
   type Slip,
   type SlipDelivery,
-  type SlipUnit,
 } from '../../api/purchases';
 import { Confirm } from './Confirm';
 import { CorrectUnits, unitsKey } from './CorrectUnits';
-import { heldWords } from './correction';
 import type { PurchasesMemory } from './memory';
 import { dayWords, hasPo, isoDay, looksLikeMoney } from './model';
 import { MoneyNote, problemOf, recordedWords, refusalWords, Words, type Problem } from './problems';
@@ -38,6 +38,10 @@ export interface SlipActs {
   onOpen: (purchase: string, slip: string) => void;
   /** A slip to show open, such as one a clash named. */
   show?: string;
+  /** The designs items can be put into. Absent: placing is not offered. */
+  ways?: PlaceWays;
+  /** A slip whose items are being chosen for a design, asked for from elsewhere on the page. */
+  choose?: string | null;
 }
 
 export const mayChangeSlip = (p: Pick<Purchase, 'state'>, slip: Slip, levels: readonly Level[], me: string): boolean =>
@@ -81,6 +85,10 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [words, setWords] = useState<string | null>(null);
+  const chosen = acts?.choose === slip.id;
+  useEffect(() => {
+    if (chosen) setItems(true);
+  }, [chosen]);
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (shown) row.current?.scrollIntoView({ block: 'nearest' });
@@ -135,8 +143,8 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
               </button>
             )}
             {may && !editing && (
-              <button type="button" className="btn btn-small" aria-label={`Correct ${slipName(slip)}`} onClick={() => setEditing(true)}>
-                Correct
+              <button type="button" className="btn btn-small" aria-label={`Number and dates on ${slipName(slip)}`} onClick={() => setEditing(true)}>
+                Number and dates
               </button>
             )}
             {may && (
@@ -147,7 +155,9 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
           </div>
         )}
       </div>
-      {items && !units && acts && <SlipItems purchase={p} slip={slip} organisation={acts.organisation} why={whyNoChange(p, slip, levels, acts.me)} />}
+      {items && !units && acts && (
+        <SlipItems purchase={p} slip={slip} organisation={acts.organisation} levels={levels} why={whyNoChange(p, slip, levels, acts.me)} ways={acts.ways} choose={chosen} />
+      )}
       {units && acts && <CorrectUnits purchase={p} slip={slip} acts={acts} why={whyNoChange(p, slip, levels, acts.me)} onDone={() => (setUnits(false), setItems(true))} />}
       {editing && acts && may && <SlipCorrection purchase={p} slip={slip} acts={acts} edit={mayEdit(levels)} draftKey={key} onDone={() => setEditing(false)} />}
       <Words text={words} />
@@ -157,58 +167,6 @@ function SlipRow({ purchase: p, levels, slip, acts }: { purchase: Purchase; leve
         </Confirm>
       )}
     </li>
-  );
-}
-
-function SlipItems({ organisation, purchase: p, slip, why }: { organisation: string; purchase: Purchase; slip: Slip; why: string | null }) {
-  const [units, setUnits] = useState<SlipUnit[] | null>(null);
-  const [words, setWords] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    fetchSlipUnits(organisation, p.id, slip.id).then(
-      (u) => !cancelled && (setUnits(u.units), setWords(null)),
-      (e: unknown) => !cancelled && setWords(refusalWords(e)),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [organisation, p.id, p.version, slip.id]);
-  if (words !== null) return <Words text={words} />;
-  if (units === null) return <p className="home__muted">Loading…</p>;
-  const stopped = why ?? heldWords(units);
-  const note = stopped !== null && (
-    <p className="org-sub" data-testid="slip-items-why">
-      {stopped}
-    </p>
-  );
-  if (units.length === 0)
-    return (
-      <>
-        <p className="org-sub">No items on this slip.</p>
-        {note}
-      </>
-    );
-  return (
-    <>
-      <ul className="receive-slip__items" data-testid="slip-items">
-        {p.lines.flatMap((l) => {
-          const mine = units.filter((u) => u.line === l.id);
-          if (mine.length === 0) return [];
-          const serials = mine.map((u) => u.serial).filter(Boolean);
-          const without = mine.length - serials.length;
-          return [
-            <li key={l.id}>
-              <strong>
-                {mine.length} × {l.part || l.model || l.description}
-              </strong>
-              {serials.length > 0 && <span className="org-mono"> {serials.join(', ')}</span>}
-              {without > 0 && <span className="org-sub"> {without} with no serial</span>}
-            </li>,
-          ];
-        })}
-      </ul>
-      {note}
-    </>
   );
 }
 

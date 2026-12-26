@@ -38,8 +38,9 @@ export interface PurchasesMemory {
   /** A form's draft by its key: `new`, `edit:<purchase>`, `line:<purchase>:<line|new>`,
    * `receive:<purchase|new>`, `slip:<purchase>:<slip>` or `units:<purchase>:<slip>`. */
   drafts: Map<string, unknown>;
-  /** Said once on a purchase's page, after something was done elsewhere. */
-  said: { purchase: string; words: string } | null;
+  /** Said once on a purchase's page, after something was done elsewhere. `slip`: one just recorded,
+   * whose items can be put into a design from there. */
+  said: { purchase: string; words: string; slip?: string } | null;
 }
 
 export const newMemory = (): PurchasesMemory => ({ view: { kind: 'list' }, chip: 'all', drafts: new Map(), said: null });

@@ -90,9 +90,9 @@ describe('slips on a purchase', () => {
 
   it('lets a receiver correct and void their own slip only', () => {
     const own = html(createElement(Slips, { purchase, levels: ['receive'], acts }));
-    expect(own).toMatch(/Correct[\s\S]*Void/);
+    expect(own).toMatch(/Number and dates[\s\S]*Void/);
     const other = html(createElement(Slips, { purchase, levels: ['receive'], acts: { ...acts, me: 'TIA' } }));
-    expect(other).not.toMatch(/>Correct<|>Void</);
+    expect(other).not.toMatch(/>Number and dates<|>Void</);
     expect(mayChangeSlip(purchase, slip, ['edit'], 'TIA')).toBe(true);
     expect(mayChangeSlip(purchase, slip, ['read'], 'ROB')).toBe(false);
     expect(mayChangeSlip({ state: 'voided' }, slip, ['edit'], 'ROB')).toBe(false);

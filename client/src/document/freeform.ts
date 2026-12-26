@@ -87,10 +87,11 @@ function entry(b: Build, id: string, key: string, value: FieldEntry['value'], ex
   return { presence: 'set', prov: prov.id, value };
 }
 
-export function addNode(b: Build, kind: Parameters<typeof formatNodeId>[0], fields: Record<string, FieldEntry['value']>): string {
+export function addNode(b: Build, kind: Parameters<typeof formatNodeId>[0], fields: Record<string, FieldEntry['value']>, given?: string): string {
   const existence = assertHand(b.doc, { assertedAt: b.now, assertedBy: b.actor });
   b.doc = existence.doc;
-  const id = formatNodeId(kind, newUlid(b.now));
+  // Purchases makes the id of a placed item itself (ADR-0111 7.1).
+  const id = given ?? formatNodeId(kind, newUlid(b.now));
   const built: Record<string, FieldEntry> = {};
   b.ops.push({ type: 'add_node', node: id, prov: existence.id });
   for (const [key, value] of Object.entries(fields)) built[key] = entry(b, id, key, value);

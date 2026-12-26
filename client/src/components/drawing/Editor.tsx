@@ -32,6 +32,7 @@ import { rackDevices, rackSpot, type FixtureView, type Placement, type RackView 
 import { FIELD_TYPES, FIELD_TYPE_LABEL, type FieldType } from '../../document/fields';
 import { TagChips } from '../TagChips';
 import { DocsSection, DocsTabLabel } from '../docs/DocsSection';
+import { CameFrom } from '../purchases/CameFrom';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { FirmwareChip, FirmwareSection } from '../firmware/FirmwareSection';
 import { ReadDialogHost, ReadLine, ReadNow, ReadingChip, ReadingsTab, ReadingsTabLabel, useReadingShown } from '../reading/Reading';
@@ -2424,6 +2425,7 @@ function panelFor(
 
                   <ConditionField chassis={chassis} actions={actions} />
                   <MissingMark id={chassis.id} since={chassis.missingSince} actions={actions} />
+                  <CameFrom node={chassis.id} />
 
                   <div className="drawing-editor__group">Location</div>
                   {/* Rack/face are placement-only — nothing to show for a chassis
@@ -2659,6 +2661,7 @@ function panelFor(
 
         {occupant.chassis ? <ConditionField chassis={occupant.chassis} actions={actions} /> : null}
         <MissingMark id={occupant.id} since={occupant.chassis?.missingSince ?? occupant.missingSince} actions={actions} />
+        {occupant.kind === 'chassis' ? <CameFrom node={occupant.id} /> : null}
         <PlacedOnControl itemId={occupant.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device on a shelf removes exactly
@@ -2744,6 +2747,7 @@ function panelFor(
 
         {fixture.chassis ? <ConditionField chassis={fixture.chassis} actions={actions} /> : null}
         <MissingMark id={fixture.id} since={fixture.chassis?.missingSince ?? fixture.missingSince} actions={actions} />
+        {fixture.kind === 'chassis' ? <CameFrom node={fixture.id} /> : null}
         <PlacedOnControl itemId={fixture.id} placement={placement} view={view} actions={actions} />
 
         {/* UI-SPEC's cable-delete rule — a device fixed to a surface removes

@@ -196,7 +196,7 @@ export function SlipForm({ organisation, purchase, memory, onBack, onRecorded, o
     const words = made.earlier
       ? 'This is the slip your first try recorded. What you changed after that try was not saved.'
       : `${number === '' ? 'The slip is recorded' : `Slip ${number} is recorded`}. What came waits on this purchase.`;
-    memory.said = { purchase: made.purchase, words: [words, now.photo].filter(Boolean).join(' ') };
+    memory.said = { purchase: made.purchase, words: [words, now.photo].filter(Boolean).join(' '), slip: made.slip };
     memory.drafts.delete(key);
     onRecorded(made.purchase, made.slip);
   }

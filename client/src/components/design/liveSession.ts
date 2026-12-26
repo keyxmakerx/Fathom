@@ -90,6 +90,14 @@ export interface LiveView {
 /** What a change that was to be confirmed came to: nothing when the server has it, else why not. */
 export type Outcome = { refused: string } | void;
 
+/** What the server would not take of a change (ADR-0111 7.4). */
+export interface RefusedReport {
+  /** The items it named, and why. */
+  items: readonly { node: string; why: string }[];
+  /** Everything of the change that was left out, those and what went with them. `null`: all of it. */
+  leftOut: readonly string[] | null;
+}
+
 const NO_FIT = 'That edit no longer fits what others just changed, so nothing was changed.';
 const CLOSED_UNCONFIRMED = 'The design was closed before this was confirmed, so it may not have been saved.';
 
@@ -177,6 +185,7 @@ export class LiveEditing {
   /** Batches left out, and why. */
   private readonly lost = new Map<string, string>();
   private waiters: Array<{ ids: readonly string[]; done: (outcome: Outcome) => void }> = [];
+  private readonly watchers = new Map<string, (report: RefusedReport) => void>();
   private sending = false;
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -311,9 +320,10 @@ export class LiveEditing {
   }
 
   /** As `edit`, and resolves once the server has the change, or with why it was left out. A change sent with
-   * some items left out counts as had: the note says which. */
-  confirm(next: Document): Promise<Outcome> {
+   * some items left out counts as had: the note says which, and `onRefused` is told before this resolves. */
+  confirm(next: Document, onRefused?: (report: RefusedReport) => void): Promise<Outcome> {
     const ids = this.edit(next);
+    if (onRefused !== undefined) for (const id of ids ?? []) this.watchers.set(id, onRefused);
     const waiting = ids !== null && ids.length > 0 ? ids : this.state.pending.map((p) => p.batch.id);
     if (ids === null || waiting.length === 0) return Promise.resolve({ refused: NO_FIT });
     return new Promise((done) => {
@@ -663,6 +673,7 @@ export class LiveEditing {
             this.state = r.state;
             const also = droppedSentence(r.dropped);
             this.lose(r.dropped, also);
+            this.watchers.get(id)?.({ items, leftOut: split.leftOut });
             if (asks) this.asking = { batch: id, words: restoreQuestion(named) };
             const said = asks ? also : [resentSentence(named, tiedNames(doc, split, items)), also].filter(Boolean).join(' ');
             if (said !== '') this.note = said;
@@ -673,6 +684,7 @@ export class LiveEditing {
     } else if (this.resent.has(id)) {
       why = refusedAgainSentence(why);
     }
+    this.watchers.get(id)?.({ items: items ?? [], leftOut: null });
     const r = applyRefusal(this.state, id);
     this.state = r.state;
     this.note = [why, droppedSentence(r.dropped.slice(1))].filter(Boolean).join(' ');

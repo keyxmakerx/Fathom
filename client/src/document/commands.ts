@@ -1656,6 +1656,8 @@ export interface CreateSketchDeviceOptions extends Actor {
    * `refusalFor` already catches that generically, the same way it catches
    * one from `FixedTo.x_mm`). */
   hostname?: string;
+  /** The box's id, when Purchases made it (ADR-0111 7.1). */
+  chassisId?: string;
 }
 
 
@@ -1704,7 +1706,7 @@ export function createSketchDevice(doc: Document, opts: CreateSketchDeviceOption
 
   const chassisExistence = assertHand(working, { assertedAt: now, assertedBy: actor });
   working = chassisExistence.doc;
-  const chassisId = formatNodeId('Chassis', newUlid(now));
+  const chassisId = opts.chassisId ?? formatNodeId('Chassis', newUlid(now));
   working = withNode(working, { id: chassisId, existence: chassisExistence.id, fields: {} });
   ops.push({ type: 'add_node', node: chassisId, prov: chassisExistence.id });
 

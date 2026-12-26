@@ -16,7 +16,7 @@ const line = (id: string, number: string): ReceiverLine => ({
   id, number, part: 'EX4100-48P', model: '', description: '', useAt: '', note: '', condition: 'new', quantity: 6, received: 0, owed: 6, backorder: null, backorderDiffers: false,
 });
 const lines = [line('L10', '10'), line('L20', '20')];
-const unit = (id: string, on: string, serial: string, patch: Partial<SlipUnit> = {}): SlipUnit => ({ id, line: on, serial, state: 'waiting', claimed: false, ...patch });
+const unit = (id: string, on: string, serial: string, patch: Partial<SlipUnit> = {}): SlipUnit => ({ id, line: on, serial, state: 'waiting', claimed: false, design: null, node: null, checked: false, placedMine: false, ...patch });
 const contents = (units: SlipUnit[], backorders: SlipContents['backorders'] = []): SlipContents => ({ units, backorders });
 const held = contents([unit('U1', 'L10', 'DEMO-1'), unit('U2', 'L10', 'DEMO-2'), unit('U3', 'L10', ''), unit('U4', 'L20', 'DEMO-4')], [{ line: 'L10', count: 2 }]);
 

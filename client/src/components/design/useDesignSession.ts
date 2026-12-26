@@ -28,7 +28,7 @@ import { CabledPortError } from '../../document/faceMarks';
 import { writeChange } from '../../document/change';
 import { namedRefusals, notSavedSentence } from '../../document/refused';
 import { ConditionalSave } from './conditionalSave';
-import { LiveEditing, type LiveMode, type LiveView, type Outcome } from './liveSession';
+import { LiveEditing, type LiveMode, type LiveView, type Outcome, type RefusedReport } from './liveSession';
 import type { EditorChange } from '../drawing';
 import {
   AlreadyPlacedError,
@@ -169,7 +169,9 @@ export interface DesignSession {
   applyDocChange: (next: Document) => void;
   /** As `applyDocChange`, but resolves once a save that carries `next` has landed (void) or has
    * been refused (`{ refused }`), so a caller can undo a promise it made on the strength of it. */
-  applyAndConfirm: (next: Document) => Promise<{ refused: string } | void>;
+  applyAndConfirm: (next: Document, onRefused?: (report: RefusedReport) => void) => Promise<{ refused: string } | void>;
+  /** The design as it is this instant, ahead of the next draw. */
+  currentDoc: () => Document | null;
   /** As `applyDocChange`, for "Restore this version": one that cannot go whole is asked about first. */
   applyRestore: (next: Document) => void;
   /** The answer to `live.ask`: restore the rest, or cancel. */
@@ -377,10 +379,10 @@ export function useDesignSession(organisationId: string, designId: string, capab
   );
 
   const applyAndConfirm = useCallback(
-    (next: Document): Promise<Outcome> => {
+    (next: Document, onRefused?: (report: RefusedReport) => void): Promise<Outcome> => {
       if (!canDraw) return Promise.resolve({ refused: 'You can only read this design.' });
       const session = liveRef.current;
-      if (session != null && session.currentMode !== 'legacy') return session.confirm(next);
+      if (session != null && session.currentMode !== 'legacy') return session.confirm(next, onRefused);
       return new Promise((resolve) => {
         waitersRef.current.push((error) => resolve(error == null ? undefined : { refused: describeError(error) }));
         applyDocChange(next);
@@ -388,6 +390,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
     },
     [applyDocChange, canDraw],
   );
+  const currentDoc = useCallback(() => liveRef.current?.doc ?? null, []);
   const applyRestore = useCallback(
     (next: Document) => {
       const session = liveRef.current;
@@ -462,6 +465,7 @@ export function useDesignSession(organisationId: string, designId: string, capab
     trailHidden,
     applyDocChange,
     applyAndConfirm,
+    currentDoc,
     applyRestore,
     answerRestore,
     handleEdit,

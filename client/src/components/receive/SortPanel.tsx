@@ -7,7 +7,8 @@ import { useId, useState } from 'react';
 
 import type { EntryView } from '../../api/unsorted';
 import type { Document } from '../../document/model';
-import { listStores, PART_LABEL } from '../../document/stock';
+import { itemTitle, listStores, PART_LABEL, STATE_LABEL, type StockItemView } from '../../document/stock';
+import { assignOrdered, orderMatches } from './placing';
 import { orderLabel, orderStoreId } from './receiveOrder';
 import type { SortKind, SortTargets } from './sortPlan';
 import { plural } from '../../util/words.ts';
@@ -26,14 +27,39 @@ export interface SortChoice {
   targets: SortTargets;
   kinds: ReadonlyMap<string, SortKind>;
   serials: ReadonlyMap<string, string>;
+  /** For the rows the person said are something drawn as coming: row id to the drawn item. */
+  ordered: ReadonlyMap<string, string>;
+}
+
+/** One row to sort: an Unsorted entry, or a unit from a purchase. */
+export interface SortEntry extends Pick<EntryView, 'id' | 'read' | 'photos' | 'order'> {
+  purchase?: { model: string; part: string };
 }
 
 export interface SortPanelProps {
   doc: Document;
-  entries: readonly EntryView[];
+  entries: readonly SortEntry[];
   busy: boolean;
   onSort(choice: SortChoice): void;
   onCancel(): void;
+}
+
+const nameOf = (e: SortEntry): string => (e.purchase ? e.purchase.model || e.purchase.part || 'an item from a purchase' : e.read || 'the box with no label');
+const hasModel = (e: SortEntry): boolean => e.purchase !== undefined && (e.purchase.model !== '' || e.purchase.part !== '');
+
+/** What a drawn item on order says, so the person can tell whether it is the one in front of them. */
+function drawnWords(doc: Document, item: StockItemView): string {
+  const store = listStores(doc).find((s) => s.id === item.storeId)?.name;
+  return [
+    `${item.count > 1 ? `${item.count} × ` : ''}${itemTitle(item)}`,
+    STATE_LABEL[item.state].toLowerCase(),
+    item.due ? `due ${item.due}` : null,
+    item.serial ? `serial ${item.serial}` : null,
+    store || item.bin ? `for ${[store, item.bin].filter(Boolean).join(' · ')}` : null,
+    item.note ? `“${item.note}”` : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 
 /** "Make 1 device and add 2 spares": what the button does, in the order they are made. */
@@ -61,11 +87,21 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
   const [storeId, setStoreId] = useState<string>(() => orderStoreId(doc, entries.map((e) => e.order)) ?? stores[0]?.id ?? '');
   const [bin, setBin] = useState('');
   const [serials, setSerials] = useState<ReadonlyMap<string, string>>(() => new Map(entries.map((e) => [e.id, e.read])));
+  const [answers, setAnswers] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const n = entries.length;
+  const bought = entries.filter((e) => e.purchase);
+  const matches = orderMatches(
+    doc,
+    bought.map((e) => ({ id: e.id, model: e.purchase!.model, part: e.purchase!.part, serial: serials.get(e.id) ?? e.read, device: (kinds.get(e.id) ?? 'spare') === 'device' })),
+  );
+  const unanswered = matches.filter((m) => !answers.has(m.item.id)).length;
   const used = new Set(entries.map((e) => kinds.get(e.id) ?? 'spare'));
   const devices = entries.filter((e) => kinds.get(e.id) === 'device').length;
-  // A box from an order takes the order's model and part, so those fields show only for boxes without one.
-  const typed = (k: SortKind) => entries.some((e) => (kinds.get(e.id) ?? 'spare') === k && orderLabel(doc, e.order) === null);
+  // A box from an order or a purchase takes its model, so those fields show only for boxes without one.
+  const typed = (k: SortKind) => entries.some((e) => (kinds.get(e.id) ?? 'spare') === k && orderLabel(doc, e.order) === null && !hasModel(e));
+
+  // What sort of part is asked for every part no order says it of: a purchase names a model only.
+  const askPart = entries.some((e) => kinds.get(e.id) === 'part' && orderLabel(doc, e.order) === null);
 
   const setEvery = (k: SortKind) => {
     setAll(k);
@@ -82,6 +118,7 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
     targets: { device: { name }, spare: { model: spareModel }, part: { part, model: partModel }, storeId: storeId || null, bin },
     kinds,
     serials,
+    ordered: assignOrdered(matches, new Set([...answers].filter(([, yes]) => yes).map(([id]) => id))),
   });
 
   return (
@@ -117,23 +154,23 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
             <input value={spareModel} onChange={(e) => setSpareModel(e.target.value)} maxLength={120} placeholder="EX2300-24P" />
           </label>
         ) : null}
+        {askPart ? (
+          <label className="unsorted-sort__field">
+            What part
+            <select value={part} onChange={(e) => setPart(e.target.value as PartKind)}>
+              {PARTS.map((p) => (
+                <option key={p} value={p}>
+                  {PART_LABEL[p]}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         {typed('part') ? (
-          <>
-            <label className="unsorted-sort__field">
-              What part
-              <select value={part} onChange={(e) => setPart(e.target.value as PartKind)}>
-                {PARTS.map((p) => (
-                  <option key={p} value={p}>
-                    {PART_LABEL[p]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="unsorted-sort__field">
-              Part's model
-              <input value={partModel} onChange={(e) => setPartModel(e.target.value)} maxLength={120} placeholder="SFP-10G-LR" />
-            </label>
-          </>
+          <label className="unsorted-sort__field">
+            Part's model
+            <input value={partModel} onChange={(e) => setPartModel(e.target.value)} maxLength={120} placeholder="SFP-10G-LR" />
+          </label>
         ) : null}
         {used.has('spare') || used.has('part') ? (
           <>
@@ -155,26 +192,45 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
           </>
         ) : null}
       </div>
+      {matches.map((m) => {
+        const some = Math.min(m.item.count, m.rows.length);
+        return (
+          <fieldset key={m.item.id} className="unsorted-sort__kinds unsorted-sort__ordered" data-testid="sort-ordered">
+            <legend>Is this what was on order?</legend>
+            <p>
+              The design already shows <b>{drawnWords(doc, m.item)}</b>.
+            </p>
+            {([true, false] as const).map((yes) => (
+              <label key={String(yes)}>
+                <input type="radio" name={`${id}-ordered-${m.item.id}`} checked={answers.get(m.item.id) === yes} onChange={() => setAnswers((a) => new Map(a).set(m.item.id, yes))} />
+                {yes ? (some === 1 ? 'Yes, this is that one' : `Yes, ${some} of these are those`) : some === 1 ? 'No, it is another one' : 'No, they are others'}
+              </label>
+            ))}
+            <p className="inv-page__muted">Yes ends it as on order and keeps its place and note. No leaves it on order.</p>
+          </fieldset>
+        );
+      })}
       <div>
-        <p className="inv-page__muted">Serials, from what was read. Change any that are wrong.</p>
+        <p className="inv-page__muted">{bought.length === 0 ? 'Serials, from what was read.' : bought.length === n ? 'Serials, from the slip.' : 'Serials, from the slip and from what was read.'} Change any that are wrong.</p>
         <ul className="unsorted-sort__serials">
           {entries.map((e) => (
             <li key={e.id}>
               <span className="inv-page__muted">
-                {e.read || 'No label'}
+                {e.purchase ? `${nameOf(e)} · from a purchase` : e.read || 'No label'}
                 {e.photos > 0 ? ` · ${plural(e.photos, 'photo')}` : ''}
                 {orderLabel(doc, e.order) ? ` · arrives off the order of ${orderLabel(doc, e.order)}` : ''}
               </span>
               <span className="unsorted-sort__row">
                 <input
                   value={serials.get(e.id) ?? ''}
-                  aria-label={`Serial for ${e.read || 'the box with no label'}`}
+                  aria-label={`Serial for ${e.purchase ? [nameOf(e), e.read].filter(Boolean).join(' ') : nameOf(e)}`}
+                  placeholder={e.purchase ? 'No serial' : undefined}
                   autoCapitalize="characters"
                   spellCheck={false}
                   onChange={(ev) => setSerials((m) => new Map(m).set(e.id, ev.target.value))}
                 />
                 {n > 1 ? (
-                  <select value={kinds.get(e.id) ?? 'spare'} aria-label={`What ${e.read || 'the box with no label'} becomes`} onChange={(ev) => setOne(e.id, ev.target.value as SortKind)}>
+                  <select value={kinds.get(e.id) ?? 'spare'} aria-label={`What ${e.purchase ? [nameOf(e), e.read].filter(Boolean).join(' ') : nameOf(e)} becomes`} onChange={(ev) => setOne(e.id, ev.target.value as SortKind)}>
                     {KINDS.map((k) => (
                       <option key={k} value={k}>
                         {KIND_WORDS[k].label}
@@ -187,8 +243,9 @@ export function SortPanel({ doc, entries, busy, onSort, onCancel }: SortPanelPro
           ))}
         </ul>
       </div>
+      {unanswered > 0 ? <p className="inv-page__muted">Say whether it is what was on order before going on.</p> : null}
       <div className="unsorted-sort__actions">
-        <button type="submit" className="btn btn-main" disabled={busy || (used.has('device') && name.trim() === '')}>
+        <button type="submit" className="btn btn-main" disabled={busy || unanswered > 0 || (used.has('device') && name.trim() === '')}>
           {busy ? 'Sorting…' : sortWords(entries.map((e) => kinds.get(e.id) ?? 'spare'))}
         </button>
         <button type="button" className="btn" onClick={onCancel} disabled={busy}>

@@ -606,6 +606,36 @@ export interface SlipUnit {
   state: UnitState;
   /** Someone is putting it into a design now. */
   claimed: boolean;
+  /** The design it is in or offered to; `null` to anyone who cannot open that design. */
+  design: string | null;
+  /** Its node in that design, once placed. */
+  node: string | null;
+  /** The design was opened to see that the node is still in it. */
+  checked: boolean;
+  /** The signed-in person placed it. */
+  placedMine: boolean;
+}
+
+export function parseSlipUnit(v: unknown): SlipUnit {
+  const u = asRec(v, 'slip unit');
+  return {
+    id: str(u, 'id', 'slip unit'),
+    line: str(u, 'line', 'slip unit'),
+    serial: str(u, 'serial', 'slip unit'),
+    ...unitWhere(u),
+  };
+}
+
+/** Where a unit is, as the slip and the unit's own route both say it. */
+export function unitWhere(u: Rec): Omit<SlipUnit, 'id' | 'line' | 'serial'> {
+  return {
+    state: oneOf(u, 'state', UNIT_STATES, 'slip unit'),
+    claimed: optInt(u, 'claimUntil', 'slip unit') !== null,
+    design: typeof u.design === 'string' ? u.design : null,
+    node: typeof u.node === 'string' ? u.node : null,
+    checked: u.checked === true,
+    placedMine: u.placedMine === true,
+  };
 }
 
 export interface Backorder {
@@ -622,16 +652,7 @@ export interface SlipContents {
 export function parseSlipContents(bytes: Uint8Array): SlipContents {
   const slipRec = asRec(jsonObject(bytes, 'slip').slip, 'slip');
   return {
-    units: arrayOf(slipRec, 'units', 'slip').map((v) => {
-      const u = asRec(v, 'slip unit');
-      return {
-        id: str(u, 'id', 'slip unit'),
-        line: str(u, 'line', 'slip unit'),
-        serial: str(u, 'serial', 'slip unit'),
-        state: oneOf(u, 'state', UNIT_STATES, 'slip unit'),
-        claimed: optInt(u, 'claimUntil', 'slip unit') !== null,
-      };
-    }),
+    units: arrayOf(slipRec, 'units', 'slip').map(parseSlipUnit),
     backorders: arrayOf(slipRec, 'backorders', 'slip').map((v) => {
       const b = asRec(v, 'back order');
       return { line: str(b, 'line', 'back order'), count: int(b, 'count', 'back order') };

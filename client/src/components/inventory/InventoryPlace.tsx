@@ -69,6 +69,8 @@ import { CountPage, CountsList } from '../verify/CountsPage';
 import { ReceiveSheet } from '../receive/ReceiveSheet';
 import { UnsortedPage } from '../receive/UnsortedPage';
 import { useUnsorted } from '../receive/useUnsorted';
+import { useOffers } from '../receive/useOffers';
+import type { PlaceRequest } from '../purchases/placeRequest';
 import { ReceiveOrder } from '../receive/receiveOrder';
 import { useReceiving } from '../receive/useReceiving';
 import type { VerifyApi } from '../verify/useVerify';
@@ -184,6 +186,10 @@ export interface InventoryPlaceProps extends Omit<ShellProps, 'editor' | 'rail' 
   accountId: string | null;
   /** The organisation the design is in, for the corrections store. */
   organisationId: string;
+  /** Units chosen on a slip to put into this design (ADR-0111): Unsorted opens holding them. */
+  placeRequest?: PlaceRequest | null;
+  onPlaceRequestDone?: () => void;
+  onOpenPurchase?: (purchase: string) => void;
   /** Ids an open AI idea names, marked in the list (ADR-0072 decision 7). */
   aiTargets?: ReadonlySet<string>;
   /** The design as its first save made it, for the Sample chip's reset. */
@@ -243,7 +249,7 @@ function writeSession(key: string, value: string | null): void {
  * beside it. Every edit goes through the same document commands the canvas editor uses.
  */
 export function InventoryPlace(props: InventoryPlaceProps) {
-  const { session, onShowOnRack, onShowIssue, onOpenPlan, onShowFilter, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, ...shellProps } = props;
+  const { session, onShowOnRack, onShowIssue, onOpenPlan, onShowFilter, onSelectedChange, onPrintableChange, notesActions, tagsActions, fieldsActions, fieldDefs, createField, redact, accountId, organisationId, lens, aiTargets, loadFirstSave, engine, verify, placeRequest, onPlaceRequestDone, onOpenPurchase, ...shellProps } = props;
   const { doc, catalogue, loadError, saveRefusal, canDraw, handleEdit, applyDocChange, reloadDesign } = session;
 
   const { ls, go, back: stepBack, backLabel, moves } = useListState();
@@ -308,6 +314,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     if (shared.error) setNotice(shared.error);
   }, [shared.error]);
   const unsorted = useUnsorted(organisationId, verify ? (session.designId ?? undefined) : undefined);
+  const offers = useOffers(organisationId, verify ? (session.designId ?? undefined) : undefined);
   const firmware = useContext(FirmwareContext);
 
   const view = useMemo<ClosetView>(() => (doc ? viewOfAll(doc, catalogue) : EMPTY_VIEW), [doc, catalogue]);
@@ -494,7 +501,7 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     maintenance: scopedCount(plansList),
     tags: doc ? listTags(doc, { includeEmpty: true }).length : 0,
     counts: verify ? verify.store.list.filter((c) => c.state === 'finished').length : 0,
-    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length : 0,
+    unsorted: verify ? unsorted.list.filter((e) => e.state === 'waiting').length + offers.list.length : 0,
     models: modelCount,
     firmware: firmwareCount,
     passwords: vaultCount,
@@ -685,6 +692,13 @@ export function InventoryPlace(props: InventoryPlaceProps) {
     setNotice(null);
     setAdding(null);
   };
+  // What was chosen on a slip is sorted on Unsorted, so this place goes there as it arrives.
+  const asked = placeRequest ?? null;
+  useEffect(() => {
+    if (asked !== null) switchKind('unsorted');
+    // Once for each request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
 
   const openPage = (row: InvRow) => {
     push({ open: row.key, tab: '' }, { lastOpened: row.key });
@@ -1207,15 +1221,19 @@ export function InventoryPlace(props: InventoryPlaceProps) {
               ) : (
                 <UnsortedPage
                   store={unsorted}
+                  offers={offers}
+                  request={placeRequest}
+                  onRequestDone={onPlaceRequestDone}
+                  onOpenPurchase={onOpenPurchase}
                   doc={doc}
-                  getDoc={() => liveDoc.current}
+                  getDoc={() => session.currentDoc?.() ?? liveDoc.current}
                   canDraw={canDraw}
                   accountId={accountId ?? ''}
                   actor={ctx.actor ?? undefined}
                   organisationId={organisationId}
                   designId={session.designId}
                   premisesId={addTo}
-                  apply={(next) => session.applyAndConfirm(next)}
+                  apply={(next, onRefused) => session.applyAndConfirm(next, onRefused)}
                   onReceive={receiving.start}
                   receiveInto={receiving.place?.label ?? null}
                 />

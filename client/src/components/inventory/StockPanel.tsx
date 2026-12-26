@@ -64,6 +64,7 @@ import { ShipmentMoves, shipmentWords } from './ShipmentMoves';
 import { SpareFirmware } from './SpareFirmware';
 import { WriteOffDialog, type WriteOffTarget } from './WriteOffDialog';
 import { DEVICE_WORDS } from '../drawing/contextMenuItems';
+import { CameFrom } from '../purchases/CameFrom';
 import { DevicePhoto } from '../docs/DevicePhoto';
 import { DocsSection } from '../docs/DocsSection';
 import './stock.css';
@@ -174,6 +175,7 @@ function ItemDetail({ doc, item, canDraw, apply, fieldDefs }: { doc: Document; i
   const whyWords = item.state === 'retired' ? `${offReasonWords(item)}.${item.wiped ? ` Data wiped: ${WIPED_LABEL[item.wiped].toLowerCase()}.` : ''}` : null;
   const about = (
     <>
+      <CameFrom node={item.id} />
       {whyWords ? <p className="stock__note">{whyWords}</p> : null}
       {item.state === 'missing' && item.missingSince ? <p className="stock__note">Missing since {item.missingSince}.</p> : null}
       {carried.length > 0 ? <p className="stock__note">{carried.map((r) => `${r.def.name}: ${r.value}`).join(' · ')}</p> : null}

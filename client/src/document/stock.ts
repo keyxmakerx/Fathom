@@ -541,6 +541,8 @@ export function removeStore(doc: Document, id: string, opts?: Actor): Document {
 // Items
 
 export interface NewStock {
+  /** The id Purchases made for it (ADR-0111 7.1). Left out, the item gets one here. */
+  id?: string;
   part: StockPart;
   model?: string;
   name?: string;
@@ -569,7 +571,7 @@ export interface NewStock {
   missingSince?: string;
 }
 
-export type StockPatch = { [K in Exclude<keyof NewStock, 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
+export type StockPatch = { [K in Exclude<keyof NewStock, 'id' | 'part' | 'state'>]?: NewStock[K] | null } & { part?: StockPart };
 
 /** A spare's version, held to the same rules as a device's running version. */
 function spareVersion(raw: string): string {
@@ -652,12 +654,17 @@ function writeItem(b: Build, id: string, patch: StockPatch): void {
 }
 
 function addOne(b: Build, input: NewStock): string {
-  const id = addNode(b, 'StockItem', {
-    'StockItem.part': token(pick(STOCK_PARTS, input.part, 'other')),
-    'StockItem.state': token(pick(STOCK_STATES, input.state, 'spare')),
-  });
+  const id = addNode(
+    b,
+    'StockItem',
+    {
+      'StockItem.part': token(pick(STOCK_PARTS, input.part, 'other')),
+      'StockItem.state': token(pick(STOCK_STATES, input.state, 'spare')),
+    },
+    input.id,
+  );
   if (input.serial && input.count !== undefined && input.count !== 1) throw new StockRefusal('A thing with a serial is one item; give a count only to things without one.');
-  const { part: _part, state: _state, ...rest } = input;
+  const { id: _id, part: _part, state: _state, ...rest } = input;
   writeItem(b, id, rest);
   return id;
 }
@@ -833,6 +840,14 @@ export function receiveStock(
   });
 }
 
+/** The model and condition of a box just made for something that arrived; empty ones are left unsaid. */
+export function describeBox(doc: Document, chassisId: string, said: { model?: string; condition?: Condition | null }, opts?: Actor): Document {
+  const b = begin(doc, opts);
+  if (said.model) putField(b, chassisId, 'Chassis.model', identifier(said.model));
+  if (said.condition) putField(b, chassisId, 'Chassis.condition', token(said.condition));
+  return b.ops.length === 0 ? doc : finish(b, 'set the box');
+}
+
 /** ADR-0096 decision 5: an ordered device arrives as a device to place: a sketch device pinned at `spot` on the canvas
  * with the item's model and serial. The item ends, or its count drops by one. One undo step. */
 export function arriveAsDevice(doc: Document, id: string, spot: { x: number; y: number }, opts?: Actor): { doc: Document; deviceId: string; chassisId: string } {
@@ -908,6 +923,17 @@ export function takeFromStock(doc: Document, id: string, count?: number, opts?: 
 function removeItem(b: Build, id: string): void {
   const edges = (['InStore', 'ReservedFor', 'ForIssue'] as const).flatMap((k) => edgesOut(b.doc, id, k).map((e) => e.id));
   tombstone(b, new Set([id]), new Set(edges));
+}
+
+/** `count` of an order or a delivery on its way have arrived by another road (ADR-0111 7.9): the drawn item
+ * ends, or its count drops by that many. */
+export function endOrdered(doc: Document, id: string, count: number, opts?: Actor): Document {
+  return verb(doc, id, 'arrived', opts, (b, item) => {
+    requireOrdered(item, 'can arrive');
+    if (!Number.isInteger(count) || count < 1 || count > item.count) throw new StockRefusal(`Only ${item.count} of those are still to come.`);
+    if (count === item.count) removeItem(b, item.id);
+    else putField(b, item.id, 'StockItem.count', item.count - count === 1 ? undefined : uint(item.count - count, 32));
+  });
 }
 
 /** Removes an item typed by mistake. Something used or fitted goes through `takeFromStock` or a swap instead. */

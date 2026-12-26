@@ -240,3 +240,117 @@
     gap: var(--s2);
   }
 }
+
+/* "Came from", on a spare's and a device's page. */
+.came-from {
+  border-top: var(--rule-hair) solid var(--hairline);
+  margin-top: var(--s2);
+  padding-top: var(--s2);
+  font-size: var(--t-small);
+}
+
+.came-from__head {
+  margin: 0 0 var(--s1);
+  font-size: var(--t-small);
+}
+
+.came-from__facts {
+  margin: 0;
+}
+
+.came-from__facts > div {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  gap: var(--s1);
+}
+
+.came-from__facts dt {
+  color: var(--muted);
+}
+
+.came-from__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.came-from__open {
+  margin-top: var(--s1);
+}
+
+/* A slip's items and where they are, and putting them into a design. */
+.place__states {
+  list-style: none;
+  margin: var(--s1) 0 var(--s2);
+  padding: 0;
+}
+
+.place__states > li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.place__states .btn {
+  margin-left: var(--s2);
+}
+
+.place__state {
+  font-weight: 600;
+}
+
+.place__link {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.place__act {
+  display: inline-block;
+}
+
+.place__back {
+  margin-top: var(--s2);
+}
+
+.place {
+  margin-top: var(--s2);
+}
+
+.place__units {
+  border: 0;
+  margin: 0 0 var(--s2);
+  padding: 0;
+  min-width: 0;
+}
+
+.place__units legend {
+  font-weight: 600;
+  padding: 0;
+}
+
+.place__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 16em;
+  overflow-y: auto;
+  border-block: var(--rule-hair) solid var(--hairline);
+}
+
+.place__unit {
+  overflow-wrap: anywhere;
+}
+
+/* A thumb's height on a phone. */
+@media (max-width: 720px) {
+  .place__unit,
+  .place .btn,
+  .place__states .btn,
+  .came-from__open,
+  .put-back-notice .live-notice__btn {
+    min-height: 44px;
+  }
+}

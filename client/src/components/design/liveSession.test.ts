@@ -8,6 +8,7 @@ import { setDeviceField, setRackField } from '../../document/edit';
 import { PUT_BACK_LABEL, putMineBack } from '../../document/liveDoc';
 import { foldFrom } from '../../document/freeform';
 import { restoreTo } from '../../document/restore';
+import { redo, undo } from '../../document/undo';
 import { addStock, removeStock, setStockItem } from '../../document/stock';
 import { edgesIn, emptyDocument, findNode, formatNodeId, type Document } from '../../document/model';
 import { newUlid } from '../../document/ulid';
@@ -304,6 +305,57 @@ describe('a refusal that names items (ADR-0111 7.4)', () => {
       'Nothing was changed. Could not add CARD-X (serial TEST-3) (it was put back). The same change also removes or alters other things, so none of it was sent.',
     );
     await expect(done).resolves.toEqual({ refused: last(r).note });
+  });
+
+  it('tells whoever is waiting what was left out, before saying the change went in (ADR-0111 placing)', async () => {
+    const { base } = world();
+    const r = rig(base);
+    r.events().status('up');
+    const { doc, good, bad } = twoSpares(base);
+    r.post.mockRejectedValueOnce(spentFor(bad));
+    const told: unknown[] = [];
+    const done = r.live.confirm(doc, (report) => told.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    r.events().frame(frame(FRAME_CHANGE, 11, writeChange(sent(r, 1))));
+    await expect(done).resolves.toBeUndefined();
+    expect(told).toEqual([{ items: [{ node: bad, why: 'it was put back' }], leftOut: [bad] }]);
+    expect(has(last(r).doc, good)).toBe(true);
+  });
+
+  it('tells it of a change left out whole', async () => {
+    const { base } = world();
+    const r = rig(base);
+    r.events().status('up');
+    const { doc, good, bad } = twoSpares(base);
+    r.post.mockRejectedValueOnce(spentFor(bad)).mockRejectedValueOnce(spentFor(good));
+    const told: unknown[] = [];
+    const done = r.live.confirm(doc, (report) => told.push(report));
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(done).resolves.toEqual({ refused: last(r).note });
+    expect(told.at(-1)).toEqual({ items: [{ node: good, why: 'it was put back' }], leftOut: null });
+  });
+
+  it('refuses Redo of a placing that was put back to waiting, and says why', async () => {
+    const { base } = world();
+    const had = twoSpares(base);
+    const by = { actor: ME, now: Date.now() + 1 };
+    const undone = undo(had.doc, had.doc.batches.at(-1)!.id, by);
+    const r = rig(undone);
+    r.events().status('up');
+    const why = 'it was placed or claimed once already and cannot be added again';
+    r.post.mockRejectedValueOnce(
+      new ApiRefusal(422, 'some items cannot be placed', null, [
+        { node: had.good, why },
+        { node: had.bad, why },
+      ]),
+    );
+    r.live.edit(redo(undone, undone.batches.at(-1)!.id, { actor: ME, now: Date.now() + 2 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.post).toHaveBeenCalledTimes(1);
+    expect(has(last(r).doc, had.good)).toBe(false);
+    expect(has(last(r).doc, had.bad)).toBe(false);
+    expect(last(r).note).toContain('Nothing was changed. Could not add');
+    expect(last(r).note).toContain(why);
   });
 
   /** A past save with two spares, and the design now: both removed, the device renamed. */

@@ -36,6 +36,9 @@ import { Reset, tokenFromLocation } from './components/Reset';
 import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
+import { homeOrganisationKey } from './components/home/organisationKey';
+import { writePref } from './prefs';
+import { askToOpenPurchase } from './components/purchases/placeRequest';
 
 /** The Home tab the address asks for (`#admin/…`, `#steward/…`, `#purchases/…`; r71), else Designs. */
 function tabFromLink(): HomeTab {
@@ -1033,6 +1036,12 @@ export default function App() {
     setView({ kind: 'home' });
     setPlane(ACCOUNT_PLANE);
   };
+  // ADR-0111: from a design's page to a purchase, in the organisation the design is in.
+  const openPurchase = (purchase: string) => {
+    if (view.kind === 'place') writePref(homeOrganisationKey(getSessionOn(ACCOUNT_PLANE)?.accountId ?? null), view.organisation.organisationId);
+    askToOpenPurchase(purchase);
+    backToHome('purchases');
+  };
   // "Claim it now" (ADR-0057 decision 5): switches to the account plane and
   // carries the freshly minted claim across so ClaimOrganisation needs no typing.
   // The bar's four views from Home or Admin: the design last open, in that
@@ -1384,6 +1393,7 @@ export default function App() {
         capability={view.design.capability}
         scopeId={view.design.scopeId}
         openDevice={view.openDevice}
+        onOpenPurchase={openPurchase}
         scanRequest={scanRequest}
         onOpenScan={setPendingScan}
       />
