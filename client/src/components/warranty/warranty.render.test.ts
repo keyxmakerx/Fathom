@@ -3,11 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { parseWarranties, type WarrantyItem, type WarrantyPage } from '../../api/warranties';
+import { NOTICE_KINDS, type MyMail } from '../../api/mail';
 import { utf8 } from '../../crypto/bytes';
 import { setFieldValue, type FieldDefView } from '../../document/fields';
 import { emptyDocument, type Document } from '../../document/model';
 import { addStock, copyWarrantyDates, type NewStock } from '../../document/stock';
-import { KIND_HINT, KIND_LABEL } from '../account/MailSettings';
+import { MailSettingsView } from '../account/MailSettings';
 import { WarrantyField } from '../drawing/WarrantyField';
 import { STARTER_FIELDS, StockPanel } from '../inventory/StockPanel';
 import { scanHash } from '../phone/scan';
@@ -155,8 +156,19 @@ describe('the field in the device editor', () => {
 });
 
 describe('the mail setting', () => {
-  it('is named, with a line saying whom and when it covers', () => {
-    expect(KIND_LABEL.warranty_ending).toBe('A warranty is ending');
-    expect(KIND_HINT.warranty_ending).toBe('Items in designs you can draw in, 30 days and 7 days before the end.');
+  it('offers "A warranty is ending" three ways, with a line saying whom and when it covers', () => {
+    const data: MyMail = {
+      address: 'sam@example.org',
+      addressSource: 'sign_in',
+      pending: null,
+      pendingUntilUnix: null,
+      choices: Object.fromEntries(NOTICE_KINDS.map((k) => [k, 'digest'])) as MyMail['choices'],
+      digestHourUtc: 7,
+      links: true,
+    };
+    const out = renderToStaticMarkup(createElement(MailSettingsView, { data, busy: false, note: null, refusal: null, onAdd: noop, onForget: noop, onChoose: noop, onHour: noop }));
+    expect(out).toContain('A warranty is ending');
+    expect(out).toContain('Items in designs you can draw in, 30 days and 7 days before the end.');
+    expect(out.match(/name="account-mail-warranty_ending"/g)).toHaveLength(3);
   });
 });
