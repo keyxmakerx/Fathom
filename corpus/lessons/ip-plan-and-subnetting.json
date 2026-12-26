@@ -1,0 +1,98 @@
+{
+  "id": "ip-plan-and-subnetting",
+  "title": "IP plan and subnetting",
+  "summary": "Read a prefix, find a subnet's first and last address, see when a host needs its gateway, and catch an address no host may use.",
+  "sample": "small-office",
+  "sources": [
+    {
+      "claim": "In CIDR notation a prefix is a 4-octet address, a slash, and a number from 0 to 32 giving how many leading bits are significant: 172.16.0.0/16 is masked by 16 ones then 16 zeros.",
+      "cite": "IETF, RFC 4632, Classless Inter-domain Routing (CIDR), section 3.1 (August 2006)",
+      "url": "https://rfc-editor.org/rfc/rfc4632.html",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "An IP address may not have the value 0 or -1 (all 1 bits) in its host-number field; a subnet's all-ones address is its directed broadcast and must not be used as a source address.",
+      "cite": "IETF, RFC 1122, Requirements for Internet Hosts: Communication Layers, section 3.2.1.3 (October 1989)",
+      "url": "https://www.rfc-editor.org/rfc/rfc1122",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "A host compares the destination with its own address under its address mask: if they match, it sends to the destination directly; if not, the destination is reachable only through a gateway.",
+      "cite": "IETF, RFC 1122, section 3.3.1.1, Local/Remote Decision (October 1989)",
+      "url": "https://www.rfc-editor.org/rfc/rfc1122.txt",
+      "read_on": "2026-12-26"
+    },
+    {
+      "claim": "10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16 are reserved for private internets.",
+      "cite": "IETF, RFC 1918, Address Allocation for Private Internets, section 3 (February 1996)",
+      "url": "https://www.rfc-editor.org/rfc/rfc1918",
+      "read_on": "2026-12-26"
+    }
+  ],
+  "steps": [
+    {
+      "kind": "read",
+      "title": "Reading a prefix",
+      "body": "The office network is 192.168.10.0/24. The number after the slash says how many bits, counted from the left, name the network: here the first 24 of 32. The last 8 bits number the hosts, so the subnet holds 2 to the power 8, 256 addresses, from 192.168.10.0 to 192.168.10.255. A /30 leaves 2 bits, 4 addresses. Every inside address here is in 192.168.0.0/16, one of the three ranges kept for private networks."
+    },
+    {
+      "kind": "read",
+      "title": "First, last and in between",
+      "body": "In a subnet like this one, two addresses are never a host's. The first, with every host bit 0, names the network (192.168.10.0). The last, with every host bit 1, is the subnet's broadcast (192.168.10.255). That leaves 192.168.10.1 to 192.168.10.254, 254 hosts. fw-1's outside link is 203.0.113.0/30: four addresses, two of them hosts, .1 for the provider and .2 for fw-1."
+    },
+    {
+      "kind": "click",
+      "title": "Where other subnets are",
+      "prompt": "desktop-1 is 192.168.10.50/24. Click the device it hands traffic to when the address it wants is outside 192.168.10.0/24.",
+      "answer": {
+        "device": "fw-1"
+      },
+      "hint": "desktop-1's default route points at the subnet's gateway, 192.168.10.1. Which device holds that address?",
+      "after": "fw-1 holds 192.168.10.1 on its office interface, and 192.168.30.1 on its camera one. A host masks the address it wants with its own prefix: if the network bits match its own, it sends directly; if not, it sends to its gateway."
+    },
+    {
+      "kind": "trace",
+      "title": "Same subnet, no gateway",
+      "prompt": "Trace from desktop-1 to nas-1, which is 192.168.10.10.",
+      "from": {
+        "device": "desktop-1"
+      },
+      "to": {
+        "device": "nas-1"
+      },
+      "expect": {
+        "reaches": true,
+        "crosses": [
+          "switch-2",
+          "switch-1"
+        ]
+      },
+      "after": "Under a /24, 192.168.10.50 and 192.168.10.10 share their first 24 bits, so desktop-1 sends straight to nas-1 across the two switches. fw-1 is not on the path."
+    },
+    {
+      "kind": "change",
+      "title": "An address no host may use",
+      "prompt": "Make a mistake on purpose. Open Inventory, then Prefixes, and open 192.168.10.0/24. Remove 192.168.10.60 from printer-1, then under Add an address put 192.168.10.255/24 on printer-1, interface eth0, and watch this step.",
+      "expect": {
+        "rule": "ip.address.network-or-broadcast",
+        "now": "fires"
+      },
+      "after": "Checks warns: 192.168.10.255 is the subnet's broadcast, every host bit 1. A host may not use it, and a packet sent to it goes to every host in the subnet."
+    },
+    {
+      "kind": "change",
+      "title": "Put it back",
+      "prompt": "Put it back: on the same page remove 192.168.10.255, and add 192.168.10.60/24 on printer-1, interface eth0.",
+      "expect": {
+        "rule": "ip.address.network-or-broadcast",
+        "now": "clears"
+      },
+      "after": "Clear again. 192.168.10.60 is a host address: not the first, not the last, and inside the prefix."
+    },
+    {
+      "kind": "read",
+      "title": "Writing it down",
+      "body": "An IP plan is this, written down before anyone hands out an address: each subnet's prefix, its VLAN, its gateway, and which range is for what. This office has two rows: 192.168.10.0/24 on VLAN 10 for desks, the printer, the NAS and Wi-Fi, gateway .1; and 192.168.30.0/24 on VLAN 30 for cameras, gateway .1. Inventory's Prefixes page shows each subnet's addresses, the free ranges between them and the next free one, and a steward keeps the organisation's IP plan across every design."
+    }
+  ]
+}
