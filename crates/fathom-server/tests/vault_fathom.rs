@@ -2641,7 +2641,7 @@ async fn a_monitoring_certificate_is_pinned_only_by_someone_who_holds_the_login(
     let org = estate.organisation;
     let alice = &estate.steward;
     let bob = a_member(&pool, &ring, &estate, "bob", Some(Capability::Draw)).await;
-    let a = enrol_vault(&pool, &ring, org, &alice).await;
+    let a = enrol_vault(&pool, &ring, org, alice).await;
     let b = enrol_vault(&pool, &ring, org, &bob).await;
     let design = a_design(&pool, &estate).await;
     let meta = Meta::clean(
