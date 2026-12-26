@@ -1,0 +1,234 @@
+/* Purchases (ADR-0111; mockups inv-1a, inv-3a, inv-3b). Tables, buttons and forms are the
+   Organisation tab's; only what those have no rule for is here. */
+
+.purchase__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.purchase__num,
+.org-table th.purchase__num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.purchase__standing {
+  white-space: nowrap;
+}
+.purchase__standing--owed {
+  color: var(--caution);
+  font-weight: 700;
+}
+.purchase__standing--here {
+  color: var(--safe);
+  font-weight: 700;
+}
+.purchase__standing--draft,
+.purchase__standing--closed,
+.purchase__standing--voided {
+  color: var(--muted);
+}
+.purchase__title-standing {
+  margin-left: var(--s2);
+  font-size: var(--t-body);
+}
+
+.purchase__open {
+  white-space: nowrap;
+}
+
+.purchase__facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s3) var(--s4);
+  margin: 0 0 var(--s3);
+}
+.purchase__facts dt {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+.purchase__facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.purchase__none {
+  color: var(--muted);
+}
+
+/* Text that came from a supplier or a person may have no spaces to break at. */
+.purchase-table td {
+  overflow-wrap: anywhere;
+}
+.purchase-table td.purchase__num,
+.purchase-table td.purchase__l-number,
+.purchase-table td.purchase__c-standing {
+  overflow-wrap: normal;
+}
+.purchase__note {
+  white-space: pre-wrap;
+}
+
+.purchase__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
+/* A file's name keeps its own case. */
+.purchase__file {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.purchase__file-link {
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: var(--t-small);
+}
+.purchase__file--gone {
+  color: var(--muted);
+  font-size: var(--t-small);
+}
+
+.purchase__turns {
+  margin-top: var(--s4);
+  padding-top: var(--s3);
+  border-top: var(--rule-hair) solid var(--hairline);
+}
+
+.purchase__money-note {
+  font-size: var(--t-small);
+  color: var(--caution);
+}
+
+.purchase__form .org-input,
+.purchase__line-form .org-input {
+  width: 100%;
+}
+.purchase__line-form {
+  max-width: var(--col);
+}
+.purchase__pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+.purchase__pair > .org-field {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.purchase__pair > .org-field.purchase__short {
+  flex: 0 1 8rem;
+}
+
+/* The reset collapses radios and ticks; these give them back inside the page. */
+.org-page input[type='radio'],
+.org-page input[type='checkbox'] {
+  appearance: auto;
+  width: 14px;
+  height: 14px;
+  margin: 0 var(--s1) 0 0;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1199px) {
+  .purchase__facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* A phone: each row is a short stacked block. */
+@media (max-width: 720px) {
+  .purchase-table,
+  .purchase-table tbody,
+  .purchase-table td {
+    display: block;
+  }
+  .purchase-table thead {
+    display: none;
+  }
+  .purchase-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--s3);
+    padding: var(--s2) 0;
+    border-bottom: var(--rule-hair) solid var(--hairline);
+  }
+  .purchase-table tr:first-child {
+    border-top: var(--rule-accent) solid var(--ink);
+  }
+  .purchase-table td {
+    border: 0;
+    padding: 1px 0;
+  }
+  .purchase-table td:empty {
+    display: none;
+  }
+
+  .purchase-table--list tr {
+    position: relative;
+  }
+  /* The whole block opens the purchase. */
+  .purchase-table--list .purchase__open::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .purchase__c-name {
+    grid-area: 1 / 1;
+  }
+  .purchase__c-standing {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+  .purchase__c-supplier,
+  .purchase__c-for {
+    grid-column: 1 / -1;
+  }
+  .purchase__c-for,
+  .purchase__c-last {
+    color: var(--muted);
+    font-size: var(--t-small);
+  }
+  .purchase__c-last {
+    grid-column: 1;
+  }
+  .purchase__c-total {
+    grid-column: 2;
+  }
+
+  /* A line: the part across the top, then each number under its own word. */
+  .purchase-table--lines tr,
+  .purchase-table--access tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .purchase__l-part,
+  .purchase__a-who,
+  .purchase__a-actions {
+    grid-column: 1 / -1;
+  }
+  .purchase__l-part {
+    order: -1;
+  }
+  .purchase-table--lines td.purchase__num,
+  .purchase-table--lines th {
+    text-align: left;
+  }
+  .purchase-table--lines td[data-label]::before,
+  .purchase-table--access td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: var(--t-micro);
+    letter-spacing: var(--track-label);
+    text-transform: uppercase;
+  }
+  .purchase__l-change {
+    grid-column: 1 / -1;
+  }
+  .purchase-table td.purchase__a-actions {
+    display: flex;
+    gap: var(--s2);
+  }
+}

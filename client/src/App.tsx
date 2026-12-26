@@ -37,10 +37,10 @@ import { useMailLink } from './components/account/mailLink';
 import type { HomeTab } from './components/home';
 import { initialPageLink } from './components/home/pageLink';
 
-/** The Home tab the address asks for (`#admin/…`, `#steward/…`; r71), else Designs. */
+/** The Home tab the address asks for (`#admin/…`, `#steward/…`, `#purchases/…`; r71), else Designs. */
 function tabFromLink(): HomeTab {
   const link = initialPageLink();
-  return link?.tab === 'admin' ? 'admin' : link?.tab === 'steward' ? 'organisation' : 'designs';
+  return link?.tab === 'admin' ? 'admin' : link?.tab === 'steward' ? 'organisation' : link?.tab === 'purchases' ? 'purchases' : 'designs';
 }
 import type { DirectEntry } from './components/home';
 import { Shell } from './components/Shell';

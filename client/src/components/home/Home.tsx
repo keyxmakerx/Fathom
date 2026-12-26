@@ -37,6 +37,9 @@ import { HomeTabs } from './HomeTabs';
 import type { WorkAnswer } from '../../api/work';
 import { WorkPage } from '../work/WorkPage';
 import { homeTabs, type HomeTab } from './homeTabs';
+import { fetchPurchaseLevels } from '../../api/purchases';
+import { newMemory, type PurchasesMemory } from '../purchases/memory';
+import { PurchasesPage } from '../purchases/PurchasesPage';
 import { fetchTeams, involvedIn } from '../../api/teams';
 import { TeamsPage } from '../teams/TeamsPage';
 import { newDesignTarget } from './newDesign';
@@ -158,6 +161,8 @@ export function Home({
   // The Work tab's last list, per organisation, so coming back to the tab shows it at once while
   // a fresh one is fetched. Held here, not in the module, so it ends with this sign-in.
   const workMemory = useRef(new Map<string, WorkAnswer>());
+  // Where Purchases was left and what is typed in its forms, per organisation, as for Work.
+  const purchasesMemory = useRef(new Map<string, PurchasesMemory>());
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(null);
   const [designs, setDesigns] = useState<Loadable<DesignSummary[]>>({ status: 'loading' });
   const [scopes, setScopes] = useState<Loadable<Scope[]>>({ status: 'loading' });
@@ -396,7 +401,29 @@ export function Home({
       cancelled = true;
     };
   }, [member, selectedOrgId, accountId]);
-  const tabs = homeTabs({ organisationAdmin, aiMaker, admin: admin !== undefined, waitingInvitee, member, work: inOrganisation, teams: inTeam });
+  // ADR-0111: Purchases is for someone the server answers with a level. Anyone else is refused
+  // and told nothing, so there is no tab.
+  const [purchasesIn, setPurchasesIn] = useState<string | null>(null);
+  useEffect(() => {
+    if (!inOrganisation || selectedOrgId === null) return;
+    let cancelled = false;
+    fetchPurchaseLevels(selectedOrgId).then(
+      (levels) => {
+        if (!cancelled) setPurchasesIn(levels !== null && levels.length > 0 ? selectedOrgId : null);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [inOrganisation, selectedOrgId]);
+  const purchases = purchasesIn !== null && purchasesIn === selectedOrgId;
+  const tabs = homeTabs({ organisationAdmin, aiMaker, admin: admin !== undefined, waitingInvitee, member, work: inOrganisation, purchases, teams: inTeam });
+  function purchasesFor(organisationId: string): PurchasesMemory {
+    const held = purchasesMemory.current.get(organisationId) ?? newMemory();
+    purchasesMemory.current.set(organisationId, held);
+    return held;
+  }
   const shownTab: HomeTab = tabs.includes(tab) ? tab : 'designs';
 
   function selectTab(next: HomeTab) {
@@ -832,6 +859,16 @@ export function Home({
         {shownTab === 'work' && selectedOrganisation && (
           <section className="home__section">
             <WorkPage organisationId={selectedOrganisation.organisationId} memory={workMemory.current} />
+          </section>
+        )}
+
+        {shownTab === 'purchases' && selectedOrganisation && (
+          <section className="home__section">
+            <PurchasesPage
+              key={selectedOrganisation.organisationId}
+              organisation={selectedOrganisation.organisationId}
+              memory={purchasesFor(selectedOrganisation.organisationId)}
+            />
           </section>
         )}
 

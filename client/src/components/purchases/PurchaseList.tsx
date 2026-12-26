@@ -1,0 +1,101 @@
+// The list (mockup inv-1a). Someone who sees no prices has rows of another type, so there is
+// no Total column to leave empty.
+
+import type { PurchaseList as List } from '../../api/purchases';
+import { mayEdit } from '../../api/purchases';
+import { EmptyState } from '../ui/EmptyState';
+import { PageHeader } from '../ui/PageHeader';
+import { CHIPS, fromSummary, lastSlipWords, moneyWords, purchaseName, standing, standingWords, supplierWords, underChip, type Chip } from './model';
+
+export interface PurchaseListProps {
+  list: List;
+  chip: Chip;
+  /** A root Steward's. */
+  mayGrant: boolean;
+  onChip: (chip: Chip) => void;
+  onOpen: (purchase: string) => void;
+  onNew: () => void;
+  onAccess: () => void;
+  now?: Date;
+}
+
+export function PurchaseList({ list, chip, mayGrant, onChip, onOpen, onNew, onAccess, now }: PurchaseListProps) {
+  const edit = mayEdit(list.levels);
+  const rows: List['rows'][number][] = list.rows;
+  const shown = rows.filter((r) => underChip(chip, fromSummary(r)));
+  const words = CHIPS.find((c) => c.chip === chip)!.words;
+  return (
+    <section className="org-page" data-testid="purchase-list">
+      <PageHeader
+        title="Purchases"
+        actions={
+          (edit || mayGrant) && (
+            <>
+              {mayGrant && (
+                <button type="button" className="btn btn-quiet" onClick={onAccess}>
+                  Who can see purchases
+                </button>
+              )}
+              {edit && (
+                <button type="button" className="btn btn-main" onClick={onNew}>
+                  + New purchase
+                </button>
+              )}
+            </>
+          )
+        }
+      />
+      {rows.length === 0 ? (
+        <EmptyState title="No purchases yet." action={edit ? { label: 'New purchase', onClick: onNew } : undefined}>
+          {edit ? 'A purchase holds what was ordered from a supplier and what has arrived.' : 'Purchases appear here once someone with Edit adds one.'}
+        </EmptyState>
+      ) : (
+        <>
+          <div className="work__kinds purchase__chips" role="group" aria-label="Show">
+            {CHIPS.map((c) => (
+              <button key={c.chip} type="button" className={c.chip === chip ? 'work__chip work__chip--on' : 'work__chip'} aria-pressed={c.chip === chip} onClick={() => onChip(c.chip)}>
+                {c.words} <span className="work__count">{rows.filter((r) => underChip(c.chip, fromSummary(r))).length}</span>
+              </button>
+            ))}
+          </div>
+          {shown.length === 0 ? (
+            <p className="home__muted">Nothing under {words}.</p>
+          ) : (
+            <table className="org-table purchase-table purchase-table--list">
+              <thead>
+                <tr>
+                  <th>Purchase</th>
+                  <th>Supplier</th>
+                  <th>For</th>
+                  <th>Standing</th>
+                  <th>Last slip</th>
+                  {list.kind === 'full' && <th className="purchase__num">Total</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((r) => {
+                  const s = standing(fromSummary(r));
+                  const total = 'total' in r ? (r as { total: { amount: string; currency: string } | null }).total : undefined;
+                  return (
+                    <tr key={r.id} data-testid="purchase-row">
+                      <td className="purchase__c-name">
+                        <button type="button" className="org-link purchase__open" onClick={() => onOpen(r.id)}>
+                          {purchaseName(r.poNumber)}
+                        </button>
+                      </td>
+                      <td className="purchase__c-supplier">{supplierWords(r)}</td>
+                      <td className="purchase__c-for">{r.useAt.join(', ')}</td>
+                      <td className={`purchase__c-standing purchase__standing purchase__standing--${s}`}>{standingWords(s, r.owed)}</td>
+                      <td className="purchase__c-last">{lastSlipWords(r, now)}</td>
+                      {list.kind === 'full' && <td className="purchase__c-total purchase__num">{total ? moneyWords(total.amount, total.currency) : 'Not known'}</td>}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

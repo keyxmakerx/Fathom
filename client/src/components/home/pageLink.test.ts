@@ -11,6 +11,14 @@ describe('pages with their own address (r71)', () => {
     expect(readPageLink('')).toBeNull();
   });
 
+  it('reads Purchases’ list, access page and one purchase by id', () => {
+    expect(readPageLink('#purchases/list')).toEqual({ tab: 'purchases', page: 'list' });
+    expect(readPageLink('#purchases/access')).toEqual({ tab: 'purchases', page: 'access' });
+    expect(readPageLink('#purchases/01JQZ0000000000000000000AA')).toEqual({ tab: 'purchases', page: '01JQZ0000000000000000000AA' });
+    expect(readPageLink('#purchases/../x')).toBeNull();
+    expect(readPageLink('#purchases/01JQZ')).toBeNull();
+  });
+
   it('writes the same shape back', () => {
     expect(pageLinkHash({ tab: 'steward', page: 'firmware' })).toBe('#steward/firmware');
   });
