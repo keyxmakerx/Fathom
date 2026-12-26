@@ -560,6 +560,26 @@ async fn app_with_all(
     device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
     engines: Option<Arc<fathom_server::engines::EngineContext>>,
 ) -> axum::Router {
+    app_built(
+        pool,
+        ring,
+        catalogue,
+        device_reader,
+        engines,
+        fathom_server::picture_count::Budget::STANDARD,
+    )
+    .await
+}
+
+/// [`app_with_all`] with the stored-picture count's per-request budget named.
+async fn app_built(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+    picture_count_budget: fathom_server::picture_count::Budget,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
 
@@ -596,6 +616,7 @@ async fn app_with_all(
         client_address: ClientAddress::header(TEST_SOURCE_HEADER),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
+        picture_count_budget,
         ai_connector: None,
         termix: Some(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
@@ -16520,4 +16541,285 @@ async fn a_joined_ha_pair_is_saved_only_by_someone_with_draw() {
     );
     let (status, saved) = call(addr, &drawer, "POST", &path, &body).await;
     assert_eq!(status, "200", "{}", String::from_utf8_lossy(&saved));
+}
+
+// ---- The count of stored pictures that still carry metadata ----
+
+/// A file put into a design the way an install from before #558 stored it: sealed as given, with
+/// no cleaning and no content check. Returns its id.
+async fn stored_as_sent(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    scope: ScopeId,
+    design: DesignId,
+    bytes: &[u8],
+) -> String {
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let id = designs::store_file_in_tx(&tx, &auth, design, Some(scope), bytes)
+        .await
+        .expect("store a file");
+    tx.commit().await.expect("commit");
+    id
+}
+
+/// The count's answer as numbers.
+fn counts(body: &[u8]) -> std::collections::BTreeMap<String, String> {
+    use fathom_canon::Json;
+    let Ok(Json::Obj(map)) = Json::parse_canonical(body) else {
+        panic!("not a count: {}", String::from_utf8_lossy(body));
+    };
+    map.into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                Json::Int(n) => n.to_string(),
+                Json::Bool(b) => b.to_string(),
+                Json::Str(s) => s,
+                Json::Null => "null".to_string(),
+                other => panic!("unexpected {other:?}"),
+            };
+            (k, v)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_finds_pictures_stored_before_cleaning_and_changes_nothing() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    // Five files, as an install from before #558 would hold them, and the phone's real photo
+    // among them with its position still in it.
+    let cleaned_already = fathom_server::image_clean::clean(PHONE_PHOTO)
+        .expect("clean")
+        .bytes;
+    let with_gps = stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+    stored_as_sent(&pool, &ring, &estate, scope, design, &cleaned_already).await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        &PHONE_PHOTO[..PHONE_PHOTO.len() / 2],
+    )
+    .await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>",
+    )
+    .await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        b"interface ge-0/0/0\n",
+    )
+    .await;
+    // A file erased for good is not counted.
+    let erased = stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+    let files = format!(
+        "/organisations/{}/designs/{}/files",
+        estate.organisation, design
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{files}/{erased}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+
+    let path = format!("/organisations/{}/pictures/count", estate.organisation);
+    let (status, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let n = counts(&body);
+    assert_eq!(n["designs_checked"], "1", "{n:?}");
+    assert_eq!(
+        n["pictures"], "3",
+        "the photo, the cleaned photo and the cut-short one: {n:?}"
+    );
+    assert_eq!(n["with_metadata"], "1", "{n:?}");
+    assert_eq!(n["designs_with_metadata"], "1");
+    assert_eq!(n["cannot_clean"], "1");
+    assert_eq!(n["svg_text"], "1");
+    assert_eq!(n["no_draw"], "0");
+    assert_eq!(n["unreadable"], "0");
+    assert_eq!(n["designs_not_readable"], "0");
+    assert_eq!(
+        (n["stopped_short"].as_str(), n["next_after"].as_str()),
+        ("false", "null")
+    );
+
+    // It changed nothing: the photo is still the bytes that were stored, position and all, and
+    // asking again gives the same answer.
+    let (status, got) = call(addr, &drawer, "GET", &format!("{files}/{with_gps}"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(got, PHONE_PHOTO, "the count does not clean");
+    let (_, again) = call(addr, &estate.steward, "GET", &path, b"").await;
+    assert_eq!(counts(&again), n);
+
+    // Only a Steward of the whole organisation: someone who can draw, or read, is refused, and so
+    // is a Steward of another organisation naming this one.
+    for person in [&drawer, &reader] {
+        let (status, body) = call(addr, person, "GET", &path, b"").await;
+        assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+        assert!(!String::from_utf8_lossy(&body).contains("with_metadata"));
+    }
+    let other = bootstrap(&pool, &ring).await;
+    let (status, body) = call(addr, &other.steward, "GET", &path, b"").await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_never_reads_another_organisations_designs() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let mine = bootstrap(&pool, &ring).await;
+    let theirs = bootstrap(&pool, &ring).await;
+    let (my_scope, my_design) = a_scope_and_design(&pool, &mine).await;
+    let (their_scope, their_design) = a_scope_and_design(&pool, &theirs).await;
+    stored_as_sent(&pool, &ring, &mine, my_scope, my_design, PHONE_PHOTO).await;
+    for _ in 0..3 {
+        stored_as_sent(
+            &pool,
+            &ring,
+            &theirs,
+            their_scope,
+            their_design,
+            PHONE_PHOTO,
+        )
+        .await;
+    }
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let (status, body) = call(
+        addr,
+        &mine.steward,
+        "GET",
+        &format!("/organisations/{}/pictures/count", mine.organisation),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let n = counts(&body);
+    assert_eq!(
+        (n["designs_checked"].as_str(), n["with_metadata"].as_str()),
+        ("1", "1"),
+        "{n:?}"
+    );
+    let (status, body) = call(
+        addr,
+        &theirs.steward,
+        "GET",
+        &format!("/organisations/{}/pictures/count", theirs.organisation),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(counts(&body)["with_metadata"], "3");
+
+    // Continuing after a design of the other organisation finds nothing of theirs here.
+    let (status, body) = call(
+        addr,
+        &mine.steward,
+        "GET",
+        &format!(
+            "/organisations/{}/pictures/count/{}",
+            mine.organisation, their_design
+        ),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(
+        counts(&body)["with_metadata"],
+        "0",
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_stops_short_when_its_budget_is_spent_and_says_where_to_go_on() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, first) = a_scope_and_design(&pool, &estate).await;
+    let second = designs::create_design(&pool, estate.organisation, estate.steward.account, scope)
+        .await
+        .expect("a second design");
+    let third = designs::create_design(&pool, estate.organisation, estate.steward.account, scope)
+        .await
+        .expect("a third design");
+    for (design, copies) in [(first, 1), (second, 2), (third, 3)] {
+        for _ in 0..copies {
+            stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+        }
+    }
+    // One byte of budget: each request does one design and stops.
+    let addr = serve(
+        app_built(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            None,
+            None,
+            fathom_server::picture_count::Budget {
+                bytes: 1,
+                time: std::time::Duration::from_secs(60),
+            },
+        )
+        .await,
+    )
+    .await;
+    let base = format!("/organisations/{}/pictures/count", estate.organisation);
+    let mut path = base.clone();
+    let (mut requests, mut checked, mut with_metadata) = (0, 0u64, 0u64);
+    loop {
+        let (status, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        let n = counts(&body);
+        requests += 1;
+        checked += n["designs_checked"].parse::<u64>().unwrap();
+        with_metadata += n["with_metadata"].parse::<u64>().unwrap();
+        if n["stopped_short"] == "false" {
+            assert_eq!(n["next_after"], "null");
+            break;
+        }
+        assert_eq!(n["designs_checked"], "1", "one design at a time: {n:?}");
+        assert_ne!(n["next_after"], "null");
+        path = format!("{base}/{}", n["next_after"]);
+        assert!(requests < 10, "it must make progress");
+    }
+    // Every design was looked at once, and the answers add up to the whole.
+    assert_eq!((requests, checked, with_metadata), (3, 3, 6));
 }

@@ -366,6 +366,7 @@ async fn app_with(
         client_address: ClientAddress::peer(),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
+        picture_count_budget: fathom_server::picture_count::Budget::STANDARD,
         ai_connector: connector,
         termix: None,
         device_reader: None,

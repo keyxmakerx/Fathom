@@ -16,6 +16,19 @@ fn photo() -> Vec<u8> {
 
 /// When `FATHOM_PHOTO_OUT` names a folder, what was kept is written there, so a real decoder can
 /// be pointed at it.
+/// What the stored-picture count (`picture_count`) rests on: a picture with metadata counts as
+/// such, what cleaning made of it counts as clean, and cleaning that again changes nothing.
+fn assert_cleaning_twice_is_cleaning_once(original: &[u8]) {
+    use fathom_server::picture_count::{classify, Kind};
+    let once = clean(original).expect("accepted").bytes;
+    assert_eq!(classify(original), Kind::Metadata);
+    assert_eq!(classify(&once), Kind::Clean);
+    let twice = clean(&once)
+        .expect("a cleaned picture is accepted again")
+        .bytes;
+    assert_eq!(once, twice, "cleaning twice is cleaning once");
+}
+
 fn keep_for_a_decoder(name: &str, bytes: &[u8]) {
     if let Ok(dir) = std::env::var("FATHOM_PHOTO_OUT") {
         std::fs::write(std::path::Path::new(&dir).join(name), bytes).expect("write");
@@ -175,6 +188,7 @@ fn a_real_phone_photo_loses_its_location_and_keeps_its_picture() {
     assert_eq!(&after[after.len() - 2..], [0xff, 0xd9]);
     // The picture itself is the same bytes: the scan, and the tables before it.
     assert!(scan_data(&before).starts_with(scan_data(&after)));
+    assert_cleaning_twice_is_cleaning_once(&before);
 }
 
 /// Real photos tried from outside the repository, when `FATHOM_PHOTO_DIR` names a folder of them.
@@ -301,6 +315,7 @@ fn a_png_keeps_its_picture_and_loses_exif_and_text() {
         &cleaned.bytes,
         &png_chunk(b"IDAT", &unhex("7801010200fdff000000020001"))
     ));
+    assert_cleaning_twice_is_cleaning_once(&p);
 }
 
 fn gif_with_metadata(exif: &[u8]) -> Vec<u8> {
@@ -350,6 +365,7 @@ fn a_gif_keeps_its_picture_and_its_loop_and_loses_comments_and_xmp() {
     assert!(!contains(&cleaned.bytes, b"home address") && !contains(&cleaned.bytes, b"hidden"));
     assert!(contains(&cleaned.bytes, &unhex("21f9040100000000")));
     assert_eq!(*cleaned.bytes.last().unwrap(), 0x3b);
+    assert_cleaning_twice_is_cleaning_once(&g);
 }
 
 fn riff_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
@@ -402,6 +418,7 @@ fn a_webp_keeps_its_picture_and_loses_exif_xmp_and_icc_and_their_flags() {
     assert_only_the_orientation(&exif, &out[at + 8..at + 8 + 26]);
     let riff = u32::from_le_bytes([out[4], out[5], out[6], out[7]]) as usize;
     assert_eq!(riff + 8, out.len());
+    assert_cleaning_twice_is_cleaning_once(&w);
 }
 
 #[test]
@@ -507,4 +524,46 @@ fn an_exif_that_lies_about_its_lengths_gives_no_orientation_and_no_panic() {
     ]
     .concat();
     assert_eq!(orientation_of(&minimal_exif(&sideways).unwrap()), Some(6));
+}
+
+#[test]
+fn the_count_tells_a_clean_picture_a_dirty_one_a_refused_one_an_svg_and_the_rest_apart() {
+    use fathom_server::picture_count::{classify, Kind};
+    let phone = photo();
+    assert_eq!(classify(&phone), Kind::Metadata);
+    assert_eq!(classify(&clean(&phone).unwrap().bytes), Kind::Clean);
+    // The Adobe RGB JPEG from a real encoder has nothing to take out.
+    assert_eq!(classify(&unhex(RGB_JPEG_WITH_ADOBE)), Kind::Clean);
+    // Looks like a JPEG by its first bytes, but the cleaner refuses it: cut short.
+    assert_eq!(classify(&phone[..phone.len() / 2]), Kind::CannotClean);
+    assert_eq!(classify(&phone[..3]), Kind::CannotClean);
+    // An SVG stored before SVG was refused was text.
+    assert_eq!(
+        classify(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>"),
+        Kind::SvgText
+    );
+    assert_eq!(
+        classify(b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- x --><svg/>"),
+        Kind::SvgText
+    );
+    // Text, a PDF, a picture inside a PDF, and empty are not pictures.
+    assert_eq!(
+        classify(b"hostname core-1\ninterface ge-0/0/0\n"),
+        Kind::Other
+    );
+    assert_eq!(
+        classify(b"<config><svg-enabled>yes</svg-enabled></config>"),
+        Kind::Other
+    );
+    assert_eq!(classify(b"%PDF-1.7\n1 0 obj"), Kind::Other);
+    assert_eq!(
+        classify(&[&b"%PDF-1.4\n"[..], &[b'%'; 4000], &phone].concat()),
+        Kind::Other
+    );
+    assert_eq!(classify(b""), Kind::Other);
+    // Never a panic, whatever the bytes.
+    for n in [0usize, 1, 2, 3, 8, 12, 100] {
+        let _ = classify(&phone[..n.min(phone.len())]);
+        let _ = classify(&vec![0xffu8; n]);
+    }
 }

@@ -891,13 +891,14 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
     // The Steward list's organisation-only pages (`stewardRail.ts`), each with the server check
     // this test proves refuses a Steward of one folder. A page marked there and not proved here,
     // or proved here and not marked there, fails: the rail hides exactly what the server refuses.
-    const ORGANISATION_ONLY: [&str; 9] = [
+    const ORGANISATION_ONLY: [&str; 10] = [
         "browsers",
         "view-links",
         "firmware",
         "device-reading",
         "tags",
         "log-shipping",
+        "pictures",
         "order-types",
         "mail",
         "ai-rules",
@@ -1031,11 +1032,12 @@ async fn a_steward_of_one_network_cannot_set_what_belongs_to_the_whole_organisat
         reading.err()
     );
 
-    // Firmware settings, Mail and AI rules: each handler asks `authorise_account(None, Steward)`.
+    // Firmware settings, Mail, AI rules and the stored-picture count: each handler asks
+    // `authorise_account(None, Steward)`.
     let whole = grants::authorise_account(&tx, &auth, None, Capability::Steward).await;
     assert!(
         matches!(whole, Err(AuthorityError::NotAuthorised)),
-        "firmware settings and mail: {:?}",
+        "firmware settings, mail and the stored-picture count: {:?}",
         whole.err()
     );
     let rules = ai::set_policy(&tx, &auth, PolicyInput::default(), 0).await;
