@@ -763,14 +763,23 @@ fn gated_fields() -> Vec<(NodeKind, fathom_ir::bag::FieldKey, &'static str, Read
 }
 
 /// The text fields on edges the credential check reads. A member's subnet routes are prefixes,
-/// one per line, and nothing else: read bare, as pasted device output is.
+/// one per line, and nothing else: read bare, as pasted device output is. Its NetBird peer id is
+/// an opaque id: read as a NetBird field, a setup key's shape refused.
 fn gated_edge_fields() -> Vec<(EdgeKind, fathom_ir::bag::FieldKey, &'static str, Read)> {
-    vec![(
-        EdgeKind::OverlayMember,
-        OverlayMemberField::Routes.key(),
-        "OverlayMember",
-        Read::NetBird(true),
-    )]
+    vec![
+        (
+            EdgeKind::OverlayMember,
+            OverlayMemberField::Routes.key(),
+            "OverlayMember",
+            Read::NetBird(true),
+        ),
+        (
+            EdgeKind::OverlayMember,
+            OverlayMemberField::PeerId.key(),
+            "OverlayMember",
+            Read::NetBird(false),
+        ),
+    ]
 }
 
 /// How one text is read for a hit: the 1-based line, given the text and how its field is read.

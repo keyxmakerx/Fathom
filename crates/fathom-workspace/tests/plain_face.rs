@@ -60,7 +60,7 @@ use std::collections::BTreeSet;
 const PINNED: &str = concat!(
     "fathom-plain 1\n",
     "THIS FILE IS PLAINTEXT. EVERY PROTECTION THE WORKSPACE HAS ENDS HERE.\n",
-    "schema 0.57\n",
+    "schema 0.58\n",
     "\n",
     r#"{"batches":[{"id":"00000000000000000000000002","label":"seed","ops":[{"add_node":{"node":"device:00000000000000000000000001","prov":"00000000000000000000000003"}}]}],"edges":[],"history":[],"nodes":[{"existence":"00000000000000000000000003","fields":{},"id":"device:00000000000000000000000001"}],"provenance":[{"asserted_at":0,"asserted_by":{"user":"00000000000000000000000004"},"confidence":"asserted","id":"00000000000000000000000003","origin":"hand"}]}"#,
     "\n",
@@ -1308,6 +1308,15 @@ fn a_0_50_header_opens() {
     let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.50", 1);
     assert_ne!(older, PINNED, "the substitution must have landed");
     read_plain(older.as_bytes()).expect("a 0.50 payload opens");
+}
+
+/// NetBird read (0.58) only adds optional fields: a 0.57 design opens as it is.
+#[test]
+fn a_0_57_header_opens() {
+    use fathom_ir::generated::ir_types::SCHEMA_VERSION;
+    let older = PINNED.replacen(&format!("schema {SCHEMA_VERSION}"), "schema 0.57", 1);
+    assert_ne!(older, PINNED, "the substitution must have landed");
+    read_plain(older.as_bytes()).expect("a 0.57 payload opens");
 }
 
 /// NetBird (0.57) only adds optional kinds and edges: a 0.54 design opens as it is.

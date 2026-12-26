@@ -4,7 +4,7 @@
 # Top-level key order is fixed and validated (62 §2.3). New declarations are appended to their block.
 
 schema:
-  version: "0.57"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
+  version: "0.58"    # Each version and how it was priced: docs/SCHEMA-HISTORY.md
                     # 0.1   the first baseline
                     # 0.2   physical placement (ADR-0035)
                     # 0.3   Device.role server and access_point (ADR-0037)
@@ -58,6 +58,7 @@ schema:
                     # 0.51  a trunk's native VLAN; a chassis in a known rack at an unknown unit (#86, #295)
                     # 0.54  BIG-IP HA pairs: traffic groups, floating and per-unit addresses (#444)
                     # 0.57  NetBird: groups, access policies, resources, routing peers, proxy services (ADR-0113)
+                    # 0.58  NetBird read from its API: a peer's id, and a service's header, link and restriction flags (ADR-0114)
   oldest_readable: "0.10"   # The oldest header a reader opens. Kinds and edges added later say `since:`;
                             # schemagen derives the accepted versions and the kinds each may hold.
 
@@ -2734,6 +2735,9 @@ kinds:
       - { name: sso_on, type: bool, card: "0..1", emit: "—", doc: "Single sign-on is on." }
       - { name: password_on, type: bool, card: "0..1", emit: "—", doc: "A shared password is on. The password itself is never kept." }
       - { name: pin_on, type: bool, card: "0..1", emit: "—", doc: "A PIN is on. The PIN itself is never kept." }
+      - { name: header_on, type: bool, card: "0..1", emit: "—", doc: "A static header check is on. The header's value is never kept." }
+      - { name: link_on, type: bool, card: "0..1", emit: "—", doc: "A one-time link sign-in is on." }
+      - { name: restricted_on, type: bool, card: "0..1", emit: "—", doc: "Access is restricted by address or country, or the service is NetBird-only. The lists themselves are never kept." }
     identity: []
 
 edges:
@@ -4400,6 +4404,7 @@ edges:
     fields:
       - { name: address, type: IpAddr, card: "0..1", emit: "—", doc: "The member's address on the VPN." }
       - { name: exit_node, type: bool, card: "0..1", emit: "—", doc: "True when the member offers itself as the way out to the internet." }
+      - { name: peer_id, type: Text, card: "0..1", emit: "—", doc: "The id NetBird gave this peer (NetBird networks only), so a later read matches it without guessing." }
       - { name: routes, type: Text, card: "0..1", emit: "—", doc: "Subnet routes the member offers to the VPN, one prefix per line." }
     emit_dict: null
     doc: |

@@ -148,8 +148,8 @@ fn shipped_tree_declaration_counts_hold() {
     // 620 -> 630: guests on a hypervisor (710-719, schema 0.49).
     // 630 -> 640: drawn equipment faces (790-799, schema 0.50).
     // 644 -> 647: BIG-IP HA pairs (900-902), schema 0.54. 642 -> 644: `IpamPrefix.name` (890), `IpamRange.name` (891), schema 0.53. 641 -> 642: `LessonStep.walk` (870), schema 0.52. 640 -> 641: `VlanMember.native` (860), schema 0.51.
-    // 647 -> 663: NetBird (930-945), schema 0.57.
-    assert_eq!(fk.entries.len(), 663, "field-key registry entries");
+    // 647 -> 663: NetBird (930-945), schema 0.57. 663 -> 667: its read (946-949), schema 0.58.
+    assert_eq!(fk.entries.len(), 667, "field-key registry entries");
     // ADR-0037 (2026-08-16) moved exactly ONE of these: version 0.2 -> 0.3. Two
     // `Device.role` variants is not a kind, not an edge, not a field and not a
     // key — the registry is untouched at 307 — and `role` is an INLINE enum, so
@@ -265,7 +265,7 @@ fn shipped_tree_declaration_counts_hold() {
     // 0.53 -> 0.54: BIG-IP HA pairs (#444): three optional fields and two reference edges; MINOR.
     // 0.51 -> 0.52: a lesson step's `walk` (870), an optional bool; MINOR.
     // 0.50 -> 0.51: a trunk's native VLAN, `VlanMember.native` (860), and `MountedIn.position_u` 1 -> 0..1.
-    assert_eq!(tree.version.as_deref(), Some("0.57"));
+    assert_eq!(tree.version.as_deref(), Some("0.58"));
 }
 
 /// The `Placeable` class means *"every kind the diagram can draw as a box"*, and

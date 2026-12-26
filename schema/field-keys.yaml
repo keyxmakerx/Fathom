@@ -794,3 +794,7 @@ fields:
   RoutedBy.metric: 943
   RoutedBy.masquerade: 944
   ServiceTarget.port: 945
+  OverlayMember.peer_id: 946
+  OverlayService.header_on: 947
+  OverlayService.link_on: 948
+  OverlayService.restricted_on: 949

@@ -12,7 +12,7 @@ mod body {
     /// Written into every plaintext face header and checked exactly on
     /// read (17 §2.2: know you cannot read a file before doing anything
     /// else with it).
-    pub const SCHEMA_VERSION: &str = "0.57";
+    pub const SCHEMA_VERSION: &str = "0.58";
 
     /// `schema.oldest_readable`: the oldest declared version a reader still
     /// opens. Every move since is additive.
@@ -20,7 +20,7 @@ mod body {
 
     /// Every declared version from `OLDEST_READABLE_SCHEMA_VERSION` up to, not
     /// including, `SCHEMA_VERSION`: the older headers a reader accepts.
-    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55", "0.56"];
+    pub const ACCEPTED_OLDER_SCHEMA_VERSIONS: &[&str] = &["0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55", "0.56", "0.57"];
 
     /// The closed layer vocabulary (62 §4.2; 19 §2.2). Drives emit exclusion,
     /// the re-identification scope filter, the diagram layer mask and the
@@ -1563,7 +1563,7 @@ mod body {
                 NodeKind::OverlayGroup => &[crate::bag::FieldKey(930)],
                 NodeKind::OverlayPolicy => &[crate::bag::FieldKey(931), crate::bag::FieldKey(932), crate::bag::FieldKey(933), crate::bag::FieldKey(934)],
                 NodeKind::OverlayResource => &[crate::bag::FieldKey(935), crate::bag::FieldKey(936)],
-                NodeKind::OverlayService => &[crate::bag::FieldKey(937), crate::bag::FieldKey(938), crate::bag::FieldKey(939), crate::bag::FieldKey(940), crate::bag::FieldKey(941), crate::bag::FieldKey(942)],
+                NodeKind::OverlayService => &[crate::bag::FieldKey(937), crate::bag::FieldKey(938), crate::bag::FieldKey(939), crate::bag::FieldKey(940), crate::bag::FieldKey(941), crate::bag::FieldKey(942), crate::bag::FieldKey(947), crate::bag::FieldKey(948), crate::bag::FieldKey(949)],
             }
         }
     }
@@ -4317,7 +4317,7 @@ mod body {
                 EdgeKind::HasCableTie => &[],
                 EdgeKind::Ties => &[],
                 EdgeKind::HasOverlay => &[],
-                EdgeKind::OverlayMember => &[crate::bag::FieldKey(483), crate::bag::FieldKey(484), crate::bag::FieldKey(485)],
+                EdgeKind::OverlayMember => &[crate::bag::FieldKey(483), crate::bag::FieldKey(484), crate::bag::FieldKey(946), crate::bag::FieldKey(485)],
                 EdgeKind::HasLesson => &[],
                 EdgeKind::HasLessonStep => &[],
                 EdgeKind::HasCard => &[],
@@ -14624,18 +14624,24 @@ mod body {
         SsoOn,
         PasswordOn,
         PinOn,
+        HeaderOn,
+        LinkOn,
+        RestrictedOn,
     }
 
     impl OverlayServiceField {
-        pub const COUNT: usize = 6;
+        pub const COUNT: usize = 9;
         /// Every field, declaration order.
-        pub const ALL: [OverlayServiceField; 6] = [
+        pub const ALL: [OverlayServiceField; 9] = [
             OverlayServiceField::Name,
             OverlayServiceField::Domain,
             OverlayServiceField::Mode,
             OverlayServiceField::SsoOn,
             OverlayServiceField::PasswordOn,
             OverlayServiceField::PinOn,
+            OverlayServiceField::HeaderOn,
+            OverlayServiceField::LinkOn,
+            OverlayServiceField::RestrictedOn,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
         pub const fn index(self) -> usize { self as usize }
@@ -14648,6 +14654,9 @@ mod body {
                 OverlayServiceField::SsoOn => "sso_on",
                 OverlayServiceField::PasswordOn => "password_on",
                 OverlayServiceField::PinOn => "pin_on",
+                OverlayServiceField::HeaderOn => "header_on",
+                OverlayServiceField::LinkOn => "link_on",
+                OverlayServiceField::RestrictedOn => "restricted_on",
             }
         }
         /// The stable wire key (`schema/field-keys.yaml`).
@@ -14659,6 +14668,9 @@ mod body {
                 OverlayServiceField::SsoOn => crate::bag::FieldKey(940),
                 OverlayServiceField::PasswordOn => crate::bag::FieldKey(941),
                 OverlayServiceField::PinOn => crate::bag::FieldKey(942),
+                OverlayServiceField::HeaderOn => crate::bag::FieldKey(947),
+                OverlayServiceField::LinkOn => crate::bag::FieldKey(948),
+                OverlayServiceField::RestrictedOn => crate::bag::FieldKey(949),
             }
         }
     }
@@ -15136,15 +15148,17 @@ mod body {
     pub enum OverlayMemberField {
         Address,
         ExitNode,
+        PeerId,
         Routes,
     }
 
     impl OverlayMemberField {
-        pub const COUNT: usize = 3;
+        pub const COUNT: usize = 4;
         /// Every field, declaration order.
-        pub const ALL: [OverlayMemberField; 3] = [
+        pub const ALL: [OverlayMemberField; 4] = [
             OverlayMemberField::Address,
             OverlayMemberField::ExitNode,
+            OverlayMemberField::PeerId,
             OverlayMemberField::Routes,
         ];
         /// Dense index, declaration order — the `EnumMap` key.
@@ -15154,6 +15168,7 @@ mod body {
             match self {
                 OverlayMemberField::Address => "address",
                 OverlayMemberField::ExitNode => "exit_node",
+                OverlayMemberField::PeerId => "peer_id",
                 OverlayMemberField::Routes => "routes",
             }
         }
@@ -15162,6 +15177,7 @@ mod body {
             match self {
                 OverlayMemberField::Address => crate::bag::FieldKey(483),
                 OverlayMemberField::ExitNode => crate::bag::FieldKey(484),
+                OverlayMemberField::PeerId => crate::bag::FieldKey(946),
                 OverlayMemberField::Routes => crate::bag::FieldKey(485),
             }
         }
@@ -15346,7 +15362,7 @@ mod body {
     /// The field-key registry, declaration order (62 §17.1): stable integer
     /// keys per field, append-only, keys never reused. Mirrored in
     /// `schema.json`; the wire format's field addressing (11 §14.1).
-    pub const FIELD_KEYS: [(&str, u32); 663] = [
+    pub const FIELD_KEYS: [(&str, u32); 667] = [
         ("Site.name", 1),
         ("Site.code", 2),
         ("Site.address", 3),
@@ -16010,6 +16026,10 @@ mod body {
         ("RoutedBy.metric", 943),
         ("RoutedBy.masquerade", 944),
         ("ServiceTarget.port", 945),
+        ("OverlayMember.peer_id", 946),
+        ("OverlayService.header_on", 947),
+        ("OverlayService.link_on", 948),
+        ("OverlayService.restricted_on", 949),
     ];
 
     /// Every field key the schema declares at `card: "1"`, packed one bit

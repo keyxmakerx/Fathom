@@ -1551,11 +1551,17 @@ fn every_netbird_field_is_text_that_is_read_or_named_as_not_text() {
         "OverlayService.sso_on",
         "OverlayService.password_on",
         "OverlayService.pin_on",
+        "OverlayService.header_on",
+        "OverlayService.link_on",
+        "OverlayService.restricted_on",
         "OverlayMember.address", // IpAddr
         "OverlayMember.exit_node",
         "RoutedBy.metric",
         "RoutedBy.masquerade",
         "ServiceTarget.port",
+        "OverlayService.header_on",
+        "OverlayService.link_on",
+        "OverlayService.restricted_on",
     ];
     let text = [
         "OverlayNetwork.name",
@@ -1568,6 +1574,7 @@ fn every_netbird_field_is_text_that_is_read_or_named_as_not_text() {
         "OverlayService.name",
         "OverlayService.domain",
         "OverlayMember.routes",
+        "OverlayMember.peer_id",
     ];
     let all: Vec<&str> = FIELD_KEYS
         .iter()
@@ -1606,7 +1613,7 @@ fn netbird_text_hit(field: &str, value: &str, n: u128) -> bool {
     };
     let mut g = base();
     g.begin_batch(batch_id(500 + n), "netbird").unwrap();
-    if field == "OverlayMember.routes" {
+    if field.starts_with("OverlayMember.") {
         let net = g
             .insert_node(NodeKind::OverlayNetwork, ulid(1500 + n), prov(1500 + n))
             .unwrap();
@@ -1654,6 +1661,7 @@ fn a_setup_key_is_found_anywhere_in_any_netbird_text_field() {
         "OverlayService.name",
         "OverlayService.domain",
         "OverlayMember.routes",
+        "OverlayMember.peer_id",
     ];
     let split = format!("{}\u{200B}{}", &NB_SETUP_KEY[..18], &NB_SETUP_KEY[18..]);
     let mut n = 0;

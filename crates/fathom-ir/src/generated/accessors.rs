@@ -3379,6 +3379,21 @@ mod body {
         pub fn pin_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
             crate::bag::typed(bag, crate::bag::FieldKey(942))
         }
+        /// `OverlayService.header_on` — `bool`, card `0..1`, emit `—`.
+        /// A static header check is on. The header's value is never kept.
+        pub fn header_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(947))
+        }
+        /// `OverlayService.link_on` — `bool`, card `0..1`, emit `—`.
+        /// A one-time link sign-in is on.
+        pub fn link_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(948))
+        }
+        /// `OverlayService.restricted_on` — `bool`, card `0..1`, emit `—`.
+        /// Access is restricted by address or country, or the service is NetBird-only. The lists themselves are never kept.
+        pub fn restricted_on<B: crate::bag::FieldBag + ?Sized>(bag: &B) -> Result<&bool, crate::bag::FieldError> {
+            crate::bag::typed(bag, crate::bag::FieldKey(949))
+        }
     }
     /// The declared slot type for a wire key: its `TypeId` and the exact type
     /// path the read accessors use, for every entry in the field-key registry,
@@ -4049,6 +4064,10 @@ mod body {
             943 => Some((core::any::TypeId::of::<u16>(), "u16")),
             944 => Some((core::any::TypeId::of::<bool>(), "bool")),
             945 => Some((core::any::TypeId::of::<u16>(), "u16")),
+            946 => Some((core::any::TypeId::of::<crate::scalar::Text>(), "crate::scalar::Text")),
+            947 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            948 => Some((core::any::TypeId::of::<bool>(), "bool")),
+            949 => Some((core::any::TypeId::of::<bool>(), "bool")),
             _ => None,
         }
     }
@@ -4720,6 +4739,10 @@ mod body {
             943 => crate::canon::slot_to::<u16>(943, "u16", value),
             944 => crate::canon::slot_to::<bool>(944, "bool", value),
             945 => crate::canon::slot_to::<u16>(945, "u16", value),
+            946 => crate::canon::slot_to::<crate::scalar::Text>(946, "crate::scalar::Text", value),
+            947 => crate::canon::slot_to::<bool>(947, "bool", value),
+            948 => crate::canon::slot_to::<bool>(948, "bool", value),
+            949 => crate::canon::slot_to::<bool>(949, "bool", value),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
@@ -5389,6 +5412,10 @@ mod body {
             943 => crate::canon::slot_from::<u16>(j),
             944 => crate::canon::slot_from::<bool>(j),
             945 => crate::canon::slot_from::<u16>(j),
+            946 => crate::canon::slot_from::<crate::scalar::Text>(j),
+            947 => crate::canon::slot_from::<bool>(j),
+            948 => crate::canon::slot_from::<bool>(j),
+            949 => crate::canon::slot_from::<bool>(j),
             _ => Err(crate::canon::CanonError::UnknownKey { key: key.0 }),
         }
     }
