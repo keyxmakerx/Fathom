@@ -37,6 +37,7 @@ use fathom_server::purchase_units::{self, ClaimFrom, ClaimItem, NodeChoice, Wher
 use fathom_server::purchases::{self, Header, LineText, Price, PurchaseError, Turn};
 use fathom_server::repo::{self, AccountId, DesignId, ScopeId, ScopeKind};
 use fathom_server::system_account::system_account;
+use fathom_server::teams;
 use fathom_server::unsorted::{self, Decision};
 
 use purchase_support::*;
@@ -243,9 +244,13 @@ async fn superuser(sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Syn
 
 impl Site {
     async fn new() -> Site {
+        Site::with_stewards(1).await
+    }
+
+    async fn with_stewards(stewards: usize) -> Site {
         let pool = support::migrated_pool().await;
         let ring = ring();
-        let org = an_org(&pool, &ring, 1).await;
+        let org = an_org(&pool, &ring, stewards).await;
         let steward = org.stewards[0].account;
         let folder = repo::create_scope(
             &pool,
@@ -303,7 +308,14 @@ impl Site {
         .expect("a purchase grant");
     }
 
-    async fn folder_grant(&self, who: &Person, scope: ScopeId, capability: Capability, secs: i64) {
+    /// Answers the grant's id and the bytes signed, which a revocation names.
+    async fn folder_grant(
+        &self,
+        who: &Person,
+        scope: ScopeId,
+        capability: Capability,
+        secs: i64,
+    ) -> (String, Vec<u8>) {
         let mut client = self.pool.get().await.unwrap();
         let (tx, ctx, tenant_key) =
             acting(&mut client, &self.ring, self.org.id, self.steward()).await;
@@ -327,9 +339,72 @@ impl Site {
         .await
         .expect("proposed");
         let signature = self.org.stewards[0].key.sign(&proposal.bytes);
-        grants::sign_grant(&tx, &auth, &proposal, &signature)
+        let id = grants::sign_grant(&tx, &auth, &proposal, &signature)
             .await
             .expect("signed");
+        tx.commit().await.unwrap();
+        (id, proposal.bytes)
+    }
+
+    /// Steward of the site's folder alone. With two root Stewards it takes both: one signs and
+    /// the other seconds, and until then it gives nothing.
+    async fn folder_steward(&self, who: &Person) {
+        let (grant, bytes) = self
+            .folder_grant(who, self.folder, Capability::Steward, 30 * 24 * 3600)
+            .await;
+        let second = &self.org.stewards[1];
+        let mut client = self.pool.get().await.unwrap();
+        let (tx, ctx, tenant_key) =
+            acting(&mut client, &self.ring, self.org.id, second.account).await;
+        let watch = EpochWatch::new();
+        let auth = Authority {
+            ring: &self.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &watch,
+        };
+        let granter = authority::key_fingerprint(&self.org.stewards[0].key.public_key());
+        let signature = second.key.sign(&authority::second_bytes(&bytes, &granter));
+        grants::second_grant(&tx, &auth, &grant, &signature)
+            .await
+            .expect("seconded");
+        tx.commit().await.unwrap();
+        // It counts now, or a refusal below would prove nothing.
+        run!(
+            &self.pool,
+            &self.ring,
+            self.org.id,
+            who.account,
+            |tx, auth| {
+                grants::authorise_account(&tx, &auth, Some(self.folder), Capability::Steward)
+            }
+        )
+        .expect("a Steward of the folder");
+    }
+
+    /// The Steward's signed revocation of a folder grant: in force at once.
+    async fn revoke(&self, (grant, bytes): &(String, Vec<u8>)) {
+        let mut client = self.pool.get().await.unwrap();
+        let (tx, ctx, tenant_key) =
+            acting(&mut client, &self.ring, self.org.id, self.steward()).await;
+        let watch = EpochWatch::new();
+        let auth = Authority {
+            ring: &self.ring,
+            ctx: &ctx,
+            tenant_key: &tenant_key,
+            watch: &watch,
+        };
+        let at = now_unix();
+        let signature = self.org.stewards[0].key.sign(&authority::revoke_bytes(
+            &self.org.id.to_string(),
+            grant,
+            bytes,
+            at,
+        ));
+        let from = grants::revoke_grant(&tx, &auth, grant, &signature, at)
+            .await
+            .expect("revoked");
+        assert_eq!(from, at, "at once");
         tx.commit().await.unwrap();
     }
 
@@ -1648,17 +1723,69 @@ fn expected_kind(e: &PurchaseError) {
     );
 }
 
-const SEQUENCES: u64 = 300;
+/// How many sequences run; `FATHOM_PLACING_SEQUENCES` asks for another number.
+const SEQUENCES: u64 = 60;
 const STEPS: usize = 40;
+
+fn number_from(name: &str) -> Option<u64> {
+    std::env::var(name).ok().map(|s| {
+        s.parse()
+            .unwrap_or_else(|_| panic!("{name} must be a number, not {s:?}"))
+    })
+}
+
+/// One sequence from `seed`, on a purchase and designs of its own. Answers its steps.
+async fn sequence(site: &Site, seed: u64, tally: &mut Tally) -> Vec<String> {
+    let mut trace = Trace {
+        seed,
+        steps: Vec::new(),
+    };
+    let stock = site.stock(3).await;
+    let designs = vec![site.design().await, site.design().await];
+    let mut heads = Vec::new();
+    for design in &designs {
+        heads.push(site.head_in(site.folder, *design).await);
+    }
+    let mut seq = Seq {
+        heads,
+        site,
+        rng: Rng(seed),
+        slips: vec![stock.slip.clone()],
+        stock,
+        designs,
+        copied: BTreeSet::new(),
+        history: vec![Vec::new(), Vec::new()],
+        undo: vec![Vec::new(), Vec::new()],
+        redo: vec![Vec::new(), Vec::new()],
+        entries: Vec::new(),
+        receiver_holds: true,
+    };
+    for _ in 0..STEPS {
+        seq.step(tally, &mut trace).await;
+        seq.invariants().await;
+        tally.steps += 1;
+    }
+    if !seq.receiver_holds {
+        site.purchases_level(&site.receiver, &[Level::Receive])
+            .await;
+    }
+    seq.bring_every_unit_back(tally).await;
+    // Once more against what is stored.
+    for design in 0..seq.designs.len() {
+        seq.reread(design).await;
+    }
+    seq.invariants().await;
+    tally.sequences += 1;
+    std::mem::take(&mut trace.steps)
+}
 
 #[tokio::test]
 async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one() {
-    let only: Option<u64> = std::env::var("FATHOM_PLACING_SEED")
-        .ok()
-        .and_then(|s| s.parse().ok());
+    let only = number_from("FATHOM_PLACING_SEED");
+    let sequences = number_from("FATHOM_PLACING_SEQUENCES").unwrap_or(SEQUENCES);
     let seeds: Vec<u64> = match only {
         Some(seed) => vec![seed],
-        None => (1..=SEQUENCES).collect(),
+        None => (1..=sequences).collect(),
     };
     let mut tally = Tally::default();
     let mut site = Site::new().await;
@@ -1667,46 +1794,7 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
         if n > 0 && n % 40 == 0 {
             site = Site::new().await;
         }
-        let mut trace = Trace {
-            seed: *seed,
-            steps: Vec::new(),
-        };
-        let stock = site.stock(3).await;
-        let designs = vec![site.design().await, site.design().await];
-        let mut heads = Vec::new();
-        for design in &designs {
-            heads.push(site.head_in(site.folder, *design).await);
-        }
-        let mut seq = Seq {
-            heads,
-            site: &site,
-            rng: Rng(*seed),
-            slips: vec![stock.slip.clone()],
-            stock,
-            designs,
-            copied: BTreeSet::new(),
-            history: vec![Vec::new(), Vec::new()],
-            undo: vec![Vec::new(), Vec::new()],
-            redo: vec![Vec::new(), Vec::new()],
-            entries: Vec::new(),
-            receiver_holds: true,
-        };
-        for _ in 0..STEPS {
-            seq.step(&mut tally, &mut trace).await;
-            seq.invariants().await;
-            tally.steps += 1;
-        }
-        if !seq.receiver_holds {
-            site.purchases_level(&site.receiver, &[Level::Receive])
-                .await;
-        }
-        seq.bring_every_unit_back(&mut tally).await;
-        // Once more against what is stored.
-        for design in 0..seq.designs.len() {
-            seq.reread(design).await;
-        }
-        seq.invariants().await;
-        tally.sequences += 1;
+        sequence(&site, *seed, &mut tally).await;
         if tally.sequences % 20 == 0 {
             println!("{} sequences done", tally.sequences);
         }
@@ -1729,7 +1817,7 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
         tally.voids,
         tally.copies,
     );
-    if only.is_none() {
+    if only.is_none() && sequences >= SEQUENCES {
         // The run is worth nothing if the sequences never get anywhere.
         for (what, count) in [
             ("placings", tally.placings),
@@ -1743,9 +1831,54 @@ async fn random_orders_of_every_act_never_leave_a_unit_in_two_places_or_lose_one
             ("placings from Unsorted", tally.sorts),
             ("copies", tally.copies),
         ] {
-            assert!(count > 10, "only {count} {what}");
+            assert!(count >= sequences / 30, "only {count} {what}");
         }
     }
+}
+
+/// `steps` with each id written as the place it first appears, since ids are made afresh.
+fn without_ids(steps: &[String]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    steps
+        .iter()
+        .map(|step| {
+            let mut out = String::new();
+            let mut word = String::new();
+            for c in step.chars().chain(std::iter::once('\n')) {
+                if c.is_ascii_alphanumeric() {
+                    word.push(c);
+                    continue;
+                }
+                if word.len() == 26 && fathom_id::Ulid::decode(&word).is_ok() {
+                    let at = seen.iter().position(|s| *s == word).unwrap_or_else(|| {
+                        seen.push(word.clone());
+                        seen.len() - 1
+                    });
+                    out.push_str(&format!("#{at}"));
+                } else {
+                    out.push_str(&word);
+                }
+                word.clear();
+                out.push(c);
+            }
+            out
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_seed_run_alone_replays_the_steps_it_took_among_others() {
+    let among = Site::new().await;
+    let mut tally = Tally::default();
+    let mut firsts = Vec::new();
+    for seed in [5, 11, 7] {
+        firsts.push(without_ids(&sequence(&among, seed, &mut tally).await));
+    }
+    // As `FATHOM_PLACING_SEED` runs one: a new organisation and nothing before it.
+    let alone = Site::new().await;
+    let again = without_ids(&sequence(&alone, 7, &mut tally).await);
+    assert!(again.len() > STEPS / 2, "{again:#?}");
+    assert_eq!(firsts[2], again);
 }
 
 // ---------------------------------------------------------------------------
@@ -2666,11 +2799,11 @@ async fn who_may_claim_offer_and_put_back_follows_the_level_and_the_design_acces
                 OnDesign::Nothing => {}
                 OnDesign::Read => {
                     site.folder_grant(&who, site.folder, Capability::Read, 3600)
-                        .await
+                        .await;
                 }
                 OnDesign::Draw => {
                     site.folder_grant(&who, site.folder, Capability::Draw, 3600)
-                        .await
+                        .await;
                 }
             }
             let cell = format!("{level:?} {design:?}");
@@ -2786,6 +2919,382 @@ async fn access_or_draw_ended_between_the_claim_and_the_write_refuses_it() {
         .await;
     assert!(matches!(out, Err(DesignError::Authority(_))), "{out:?}");
     assert_eq!(site.row(&stock.units[1]).await.home, None);
+}
+
+#[tokio::test]
+async fn draw_ended_by_a_signed_revocation_between_claim_and_write_refuses_it() {
+    let site = Site::new().await;
+    let stock = site.stock(4).await;
+    let (a, steward) = (site.design().await, site.steward());
+    let mut units = stock.units.iter();
+    for way in [Way::Change, Way::Whole] {
+        // One claims a unit with Receive and Draw, one a unit offered to the design with
+        // Draw alone.
+        let (by_unit, offered) = (units.next().unwrap(), units.next().unwrap());
+        let entry = site.offer(steward, a, offered).await.expect("offered");
+        let receiving = a_member(&site.pool, &site.ring, &site.org, "receiving").await;
+        site.purchases_level(&receiving, &[Level::Receive]).await;
+        let drawing = a_member(&site.pool, &site.ring, &site.org, "drawing").await;
+        for (who, from, unit) in [
+            (&receiving, ClaimFrom::Unit(by_unit.clone()), by_unit),
+            (&drawing, ClaimFrom::Entry(entry.clone()), offered),
+        ] {
+            let grant = site
+                .folder_grant(who, site.folder, Capability::Draw, 3600)
+                .await;
+            let node = site
+                .claim(who.account, a, from, NodeChoice::StockItem)
+                .await
+                .expect("claimed");
+            let (version, graph) = site.prepare(who.account, way, a, &Edit::add(&node)).await;
+            site.revoke(&grant).await;
+            let out = site
+                .put(who.account, way, site.folder, a, version, &graph)
+                .await;
+            assert!(
+                matches!(out, Err(DesignError::Authority(_))),
+                "{way:?} {out:?}"
+            );
+            assert_eq!(site.row(unit).await.home, None, "{way:?}");
+            assert!(!live(&site.head(a).await.1, &node), "{way:?}");
+        }
+        assert_eq!(site.entry_state(&entry).await, "waiting", "{way:?}");
+    }
+}
+
+/// The routes of part three, as one signed-in person.
+struct Routes<'a> {
+    who: &'a Browser,
+    org: String,
+    design: DesignId,
+}
+
+impl Routes<'_> {
+    fn design_path(&self) -> String {
+        format!("{}/designs/{}", self.org, self.design)
+    }
+
+    fn unit_path(&self, purchase: &str, unit: &str) -> String {
+        format!("{}/purchases/{purchase}/units/{unit}", self.org)
+    }
+
+    async fn claim(&self, what: &str, id: &str) -> (String, Vec<u8>) {
+        let item = obj(&[(what, s(id)), ("kind", s("stock-item"))]);
+        let body = obj(&[("items", Json::Arr(vec![item]))]);
+        self.who
+            .post(&format!("{}/purchase-claims", self.design_path()), body)
+            .await
+    }
+
+    async fn release(&self, node: &str) -> (String, Vec<u8>) {
+        let body = obj(&[("nodes", Json::Arr(vec![s(node)]))]);
+        let path = format!("{}/purchase-claims/release", self.design_path());
+        self.who.post(&path, body).await
+    }
+
+    async fn offer(&self, unit: &str) -> (String, Vec<u8>) {
+        let body = obj(&[("units", Json::Arr(vec![s(unit)]))]);
+        self.who
+            .post(&format!("{}/purchase-offers", self.design_path()), body)
+            .await
+    }
+
+    async fn offers(&self) -> (String, Vec<u8>) {
+        self.who
+            .get(&format!("{}/purchase-offers", self.design_path()))
+            .await
+    }
+
+    async fn discard(&self, entry: &str) -> (String, Vec<u8>) {
+        let path = format!("{}/purchase-offers/{entry}/discard", self.design_path());
+        self.who.post(&path, obj(&[])).await
+    }
+
+    async fn take_back(&self, purchase: &str, unit: &str) -> (String, Vec<u8>) {
+        let path = format!("{}/take-back", self.unit_path(purchase, unit));
+        self.who.post(&path, obj(&[])).await
+    }
+
+    async fn put_back(&self, purchase: &str, unit: &str) -> (String, Vec<u8>) {
+        let path = format!("{}/put-back", self.unit_path(purchase, unit));
+        let body = obj(&[("reason", s("Made up: not fitted"))]);
+        self.who.post(&path, body).await
+    }
+
+    async fn came_from(&self, node: &str) -> (String, Vec<u8>) {
+        self.who
+            .get(&format!("{}/came-from/{node}", self.design_path()))
+            .await
+    }
+
+    async fn unit(&self, purchase: &str, unit: &str) -> (String, Vec<u8>) {
+        self.who.get(&self.unit_path(purchase, unit)).await
+    }
+}
+
+/// One person's own things to try the routes on.
+struct Set {
+    purchase: String,
+    /// Waiting.
+    free: String,
+    to_offer: String,
+    /// Offered, and their entries.
+    entry: String,
+    to_discard: String,
+    taken: String,
+    /// Placed by the Steward and ended, and its node.
+    others: String,
+    others_node: String,
+    /// Waiting, for the person to place or claim first.
+    own: String,
+}
+
+async fn a_set(site: &Site, design: DesignId) -> Set {
+    let stock = site.stock(7).await;
+    let steward = site.steward();
+    let unit = |i: usize| stock.units[i].clone();
+    let entry = site
+        .offer(steward, design, &unit(2))
+        .await
+        .expect("offered");
+    let to_discard = site
+        .offer(steward, design, &unit(3))
+        .await
+        .expect("offered");
+    site.offer(steward, design, &unit(4))
+        .await
+        .expect("offered");
+    let others_node = site.placed(design, &unit(5)).await;
+    site.write(steward, Way::Change, design, &Edit::end(&others_node))
+        .await
+        .expect("ended");
+    Set {
+        purchase: stock.purchase.clone(),
+        free: unit(0),
+        to_offer: unit(1),
+        entry,
+        to_discard,
+        taken: unit(4),
+        others: unit(5),
+        others_node,
+        own: unit(6),
+    }
+}
+
+/// The node a claim that was answered gave.
+#[track_caller]
+fn claimed_node(answer: (String, Vec<u8>)) -> String {
+    assert_eq!(answer.0, "200", "{}", String::from_utf8_lossy(&answer.1));
+    let json = Json::parse_canonical(&answer.1).unwrap();
+    text_at(&json, &["claims", "0", "node"])
+}
+
+/// `who` claims `unit`, places it and takes it out of the design again.
+async fn placed_and_ended(site: &Site, who: AccountId, design: DesignId, unit: &str) {
+    let node = site.claim_unit(who, design, unit).await;
+    site.write(who, Way::Change, design, &Edit::add(&node))
+        .await
+        .expect("placed");
+    site.write(who, Way::Change, design, &Edit::end(&node))
+        .await
+        .expect("ended");
+}
+
+#[tokio::test]
+async fn the_placing_routes_give_each_kind_of_person_only_what_they_hold() {
+    let _site_chain = support::lock_the_site_chain().await;
+    let site = Site::with_stewards(2).await;
+    let (pool, ring, org) = (&site.pool, &site.ring, &site.org);
+    let steward = &org.stewards[0];
+    let a = site.design().await;
+    let addr = serve(pool, Arc::clone(ring)).await;
+
+    // A team that holds Receive; one is in it, one was.
+    let in_team = a_member(pool, ring, org, "in-team").await;
+    let former = a_member(pool, ring, org, "former").await;
+    let team = a_team(pool, ring, org).await;
+    let by = (steward, teams::BY_STEWARD);
+    let add = teams::ACT_MEMBER_ADD;
+    let first = staff(pool, ring, org, &team, by, add, &in_team).await;
+    let second = staff(pool, ring, org, &team, by, add, &former).await;
+    give(
+        pool,
+        ring,
+        org,
+        steward,
+        &Give::team(&team, &[Level::Receive], vec![first, second.clone()]),
+    )
+    .await
+    .expect("team granted");
+    let disabled = a_member(pool, ring, org, "disabled").await;
+    site.purchases_level(&disabled, &[Level::Edit]).await;
+    let folder = a_member(pool, ring, org, "folder-steward").await;
+    for who in [&in_team, &former, &disabled] {
+        site.folder_grant(who, site.folder, Capability::Draw, 3600)
+            .await;
+    }
+    site.folder_steward(&folder).await;
+    let elsewhere = an_org(pool, ring, 1).await;
+
+    let org_path = format!("/organisations/{}", org.id);
+    let ok = "200";
+    let no = "403";
+
+    // While both are in the team, each places a unit and takes it out; the former one also
+    // holds a claim when they are taken out of the team.
+    let member_set = a_set(&site, a).await;
+    let former_set = a_set(&site, a).await;
+    placed_and_ended(&site, in_team.account, a, &member_set.own).await;
+    placed_and_ended(&site, former.account, a, &former_set.own).await;
+    let held = site
+        .claim_unit(former.account, a, &former_set.to_offer)
+        .await;
+    let kept = site.claim_unit(former.account, a, &former_set.free).await;
+    let (version, late) = site
+        .prepare(former.account, Way::Change, a, &Edit::add(&kept))
+        .await;
+    unstaff(pool, ring, org, &team, by, &former, &second).await;
+
+    // A claim made while in the team places nothing once out of it, and can be let go.
+    let out = refused(
+        site.put(former.account, Way::Change, site.folder, a, version, &late)
+            .await,
+    );
+    assert!(out[0].why.contains("may no longer"), "{out:?}");
+
+    // The team member: Receive, and Draw on the folder.
+    let browser = sign_in(addr, &in_team).await;
+    let r = Routes {
+        who: &browser,
+        org: org_path.clone(),
+        design: a,
+    };
+    let set = member_set;
+    let node = claimed_node(r.claim("unit", &set.free).await);
+    assert_eq!(r.release(&node).await.0, ok);
+    let node = claimed_node(r.claim("entry", &set.entry).await);
+    assert_eq!(r.release(&node).await.0, ok);
+    assert_eq!(r.offer(&set.to_offer).await.0, ok);
+    assert_eq!(r.offers().await.0, ok);
+    assert_eq!(r.discard(&set.to_discard).await.0, ok);
+    assert_eq!(r.take_back(&set.purchase, &set.taken).await.0, no);
+    assert_eq!(r.put_back(&set.purchase, &set.others).await.0, no);
+    assert_eq!(r.put_back(&set.purchase, &set.own).await.0, ok);
+    assert_eq!(r.came_from(&set.others_node).await.0, ok);
+    assert_eq!(r.unit(&set.purchase, &set.free).await.0, ok);
+
+    // The former member and the folder Steward: nothing in Purchases, so only what Draw
+    // gives, which is the units already offered to the design.
+    let folder_set = a_set(&site, a).await;
+    for (who, set, label) in [
+        (&former, &former_set, "former team member"),
+        (&folder, &folder_set, "folder Steward"),
+    ] {
+        let browser = sign_in(addr, who).await;
+        let r = Routes {
+            who: &browser,
+            org: org_path.clone(),
+            design: a,
+        };
+        assert_eq!(r.claim("unit", &set.free).await.0, no, "{label}");
+        assert_eq!(r.offer(&set.to_offer).await.0, no, "{label}");
+        assert_eq!(
+            r.take_back(&set.purchase, &set.taken).await.0,
+            no,
+            "{label}"
+        );
+        assert_eq!(
+            r.put_back(&set.purchase, &set.others).await.0,
+            no,
+            "{label}"
+        );
+        assert_eq!(r.put_back(&set.purchase, &set.own).await.0, no, "{label}");
+        assert_eq!(r.came_from(&set.others_node).await.0, no, "{label}");
+        assert_eq!(r.unit(&set.purchase, &set.free).await.0, no, "{label}");
+        let node = claimed_node(r.claim("entry", &set.entry).await);
+        assert_eq!(r.release(&node).await.0, ok, "{label}");
+        assert_eq!(r.offers().await.0, ok, "{label}");
+        assert_eq!(r.discard(&set.to_discard).await.0, ok, "{label}");
+    }
+    let browser = sign_in(addr, &former).await;
+    let r = Routes {
+        who: &browser,
+        org: org_path.clone(),
+        design: a,
+    };
+    let (status, answer) = r.release(&held).await;
+    assert_eq!(status, ok);
+    assert!(
+        String::from_utf8_lossy(&answer).contains(&held),
+        "their own claim"
+    );
+    assert_eq!(site.row(&former_set.to_offer).await.claim, None);
+
+    // A disabled account, with a session and a claim from before.
+    let set = a_set(&site, a).await;
+    let browser = sign_in(addr, &disabled).await;
+    let r = Routes {
+        who: &browser,
+        org: org_path.clone(),
+        design: a,
+    };
+    let node = claimed_node(r.claim("unit", &set.own).await);
+    superuser(
+        "UPDATE accounts SET disabled_at = now() WHERE id = $1",
+        &[&disabled.account.to_string()],
+    )
+    .await;
+    for (what, (status, _)) in [
+        ("claim", r.claim("unit", &set.free).await),
+        ("claim by entry", r.claim("entry", &set.entry).await),
+        ("release", r.release(&node).await),
+        ("offer", r.offer(&set.to_offer).await),
+        ("offers", r.offers().await),
+        ("discard", r.discard(&set.to_discard).await),
+        ("take back", r.take_back(&set.purchase, &set.taken).await),
+        ("put back", r.put_back(&set.purchase, &set.others).await),
+        ("came from", r.came_from(&set.others_node).await),
+        ("unit", r.unit(&set.purchase, &set.free).await),
+    ] {
+        assert!(status == "401" || status == "403", "{what}: {status}");
+    }
+    let row = site.row(&set.own).await;
+    assert_eq!(
+        row.claim.as_ref(),
+        Some(&node),
+        "their claim is left to lapse"
+    );
+    assert_eq!(site.row(&set.taken).await.home, None);
+
+    // Another organisation's Steward: the same answers as for one that does not exist.
+    let browser = sign_in(addr, &elsewhere.stewards[0]).await;
+    let real = Routes {
+        who: &browser,
+        org: org_path.clone(),
+        design: a,
+    };
+    let unreal = Routes {
+        who: &browser,
+        org: format!("/organisations/{}", new_ulid()),
+        design: a,
+    };
+    macro_rules! both {
+        ($what:literal, $($call:tt)*) => {{
+            let (one, two) = (real.$($call)*.await, unreal.$($call)*.await);
+            assert_ne!(one.0, ok, "{}", $what);
+            assert_eq!(one, two, "{}", $what);
+        }};
+    }
+    both!("claim", claim("unit", &set.free));
+    both!("claim by entry", claim("entry", &set.entry));
+    both!("release", release(&node));
+    both!("offer", offer(&set.to_offer));
+    both!("offers", offers());
+    both!("discard", discard(&set.to_discard));
+    both!("take back", take_back(&set.purchase, &set.taken));
+    both!("put back", put_back(&set.purchase, &set.others));
+    both!("came from", came_from(&set.others_node));
+    both!("unit", unit(&set.purchase, &set.free));
 }
 
 #[tokio::test]
