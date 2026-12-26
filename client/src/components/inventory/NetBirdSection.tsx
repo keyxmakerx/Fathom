@@ -34,6 +34,7 @@ import {
   type ServiceMode,
 } from '../../document/netbird';
 import { getSession } from '../../state/sessionState';
+import { NetBirdRead } from './NetBirdRead';
 
 interface Props {
   doc: Document;
@@ -250,13 +251,13 @@ function ServiceRow({ doc, service, view, apply, canDraw }: { doc: Document; ser
   const [domain, setDomain] = useState(service.domain);
   const [target, setTarget] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const tick = (key: 'sso' | 'password' | 'pin', label: string) => (
+  const tick = (key: 'sso' | 'password' | 'pin' | 'link' | 'header' | 'restricted', label: string) => (
     <label className="vpns__check">
       <input type="checkbox" checked={service[key]} disabled={!canDraw} onChange={(e) => attempt(() => apply(setService(doc, service.id, { [key]: e.target.checked }, actorOpts())), setError)} />
       {label}
     </label>
   );
-  const none = !service.sso && !service.password && !service.pin;
+  const none = !service.sso && !service.password && !service.pin && !service.link && !service.header && !service.restricted;
   const options = [...devices(doc).map((d) => ({ id: d.id, label: d.hostname })), ...view.resources.map((r) => ({ id: r.id, label: `${r.name} (resource)` }))].filter((o) => !service.targets.some((t) => t.targetId === o.id));
   const label = (id: string): string => view.resources.find((r) => r.id === id)?.name ?? devices(doc).find((d) => d.id === id)?.hostname ?? 'unnamed';
   return (
@@ -287,9 +288,12 @@ function ServiceRow({ doc, service, view, apply, canDraw }: { doc: Document; ser
         {tick('sso', 'SSO')}
         {tick('password', 'Password')}
         {tick('pin', 'PIN')}
+        {tick('link', 'Shared link')}
+        {tick('header', 'Header value')}
+        {tick('restricted', 'Restricted access')}
         {none ? <span className="nb__public">No sign-in: public</span> : null}
       </div>
-      <p className="vpns__note">Only whether each is on is kept, never the password or PIN itself.</p>
+      <p className="vpns__note">Only whether each is on is kept, never the password, PIN, link or header value itself. Restricted access means addresses, countries or NetBird only.</p>
       <div className="nb__line">
         <span className="nb__legend">Points at</span>
         {service.targets.map((t) => (
@@ -353,9 +357,10 @@ export function NetBirdSection({ doc, overlayId, applyDocChange, canDraw }: Prop
       <h4 className="vpns__sub">NetBird access</h4>
       <p className="vpns__note">
         {hasNetBird(view)
-          ? 'A path trace over this network says which policy lets a flow cross. It does not read NetBird: this is what you enter.'
+          ? 'A path trace over this network says which policy lets a flow cross. You can enter it here, or have a Steward read it from NetBird and choose what goes in.'
           : 'Optional. Add groups and policies and a path trace will say which policy lets a flow cross, or that none does. With no policy here the trace does not judge this network.'}
       </p>
+      <NetBirdRead doc={doc} overlayId={overlayId} applyDocChange={applyDocChange} canDraw={canDraw} />
 
       <h5 className="nb__h">Groups</h5>
       <ul className="vpns__members">
@@ -385,7 +390,7 @@ export function NetBirdSection({ doc, overlayId, applyDocChange, canDraw }: Prop
       <h5 className="nb__h">Reverse-proxy services</h5>
       <ul className="vpns__members">
         {view.services.map((s) => (
-          <ServiceRow key={sig([s.id, s.name, s.domain, s.mode, s.sso, s.password, s.pin, s.targets])} doc={doc} service={s} view={view} apply={apply} canDraw={canDraw} />
+          <ServiceRow key={sig([s.id, s.name, s.domain, s.mode, s.sso, s.password, s.pin, s.link, s.header, s.restricted, s.targets])} doc={doc} service={s} view={view} apply={apply} canDraw={canDraw} />
         ))}
       </ul>
       {canDraw && <AddOne label="service" second placeholder2="wiki.example.com" onAdd={(a, b) => apply(addService(doc, overlayId, { name: a, domain: b, mode: 'http' }, actorOpts()).doc)} />}

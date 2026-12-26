@@ -303,3 +303,9 @@
 .nb {
   padding-bottom: 96px;
 }
+
+/* Reading NetBird into the VPN screen (ADR-0114 §7). */
+.nbr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 10px; }
+.nbr__choose { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.nbr__group { margin-top: 10px; }
+.nbr__title { font-size: var(--t-micro); letter-spacing: var(--track-head); text-transform: uppercase; font-weight: 700; margin-bottom: 4px; }

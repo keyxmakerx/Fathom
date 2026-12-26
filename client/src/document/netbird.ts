@@ -95,6 +95,10 @@ export interface NbService {
   sso: boolean;
   password: boolean;
   pin: boolean;
+  /** A shared link, a header value, and an access restriction (addresses, countries or NetBird only): schema 0.58. */
+  link: boolean;
+  header: boolean;
+  restricted: boolean;
   targets: NbTarget[];
 }
 export interface NetBirdView {
@@ -161,6 +165,9 @@ export function readNetBird(doc: Document, overlayId: string): NetBirdView {
     sso: fieldValue(n.fields, 'OverlayService.sso_on') === true,
     password: fieldValue(n.fields, 'OverlayService.password_on') === true,
     pin: fieldValue(n.fields, 'OverlayService.pin_on') === true,
+    link: fieldValue(n.fields, 'OverlayService.link_on') === true,
+    header: fieldValue(n.fields, 'OverlayService.header_on') === true,
+    restricted: fieldValue(n.fields, 'OverlayService.restricted_on') === true,
     targets: edgesOut(doc, n.id, 'ServiceTarget')
       .filter((e) => liveTo(doc, e.to))
       .map((e) => {
@@ -392,6 +399,9 @@ export interface ServiceInput {
   sso?: boolean;
   password?: boolean;
   pin?: boolean;
+  link?: boolean;
+  header?: boolean;
+  restricted?: boolean;
 }
 
 function writeService(b: Build, id: string, p: Partial<ServiceInput>): void {
@@ -401,6 +411,9 @@ function writeService(b: Build, id: string, p: Partial<ServiceInput>): void {
   if (p.sso !== undefined) putField(b, id, 'OverlayService.sso_on', p.sso ? boolField(true) : undefined);
   if (p.password !== undefined) putField(b, id, 'OverlayService.password_on', p.password ? boolField(true) : undefined);
   if (p.pin !== undefined) putField(b, id, 'OverlayService.pin_on', p.pin ? boolField(true) : undefined);
+  if (p.link !== undefined) putField(b, id, 'OverlayService.link_on', p.link ? boolField(true) : undefined);
+  if (p.header !== undefined) putField(b, id, 'OverlayService.header_on', p.header ? boolField(true) : undefined);
+  if (p.restricted !== undefined) putField(b, id, 'OverlayService.restricted_on', p.restricted ? boolField(true) : undefined);
 }
 
 export function addService(doc: Document, overlayId: string, input: ServiceInput, opts?: Actor): { doc: Document; id: string } {
@@ -410,7 +423,7 @@ export function addService(doc: Document, overlayId: string, input: ServiceInput
   const b = begin(doc, opts);
   const id = addNode(b, 'OverlayService', { 'OverlayService.name': text(name), 'OverlayService.domain': text(domain), 'OverlayService.mode': token(input.mode) });
   addEdge(b, 'HasOverlayService', overlayId, id);
-  writeService(b, id, { sso: input.sso, password: input.password, pin: input.pin });
+  writeService(b, id, { sso: input.sso, password: input.password, pin: input.pin, link: input.link, header: input.header, restricted: input.restricted });
   return { doc: finish(b, 'add NetBird service'), id };
 }
 

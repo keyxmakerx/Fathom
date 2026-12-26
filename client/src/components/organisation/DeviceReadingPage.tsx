@@ -24,6 +24,7 @@ import { inRange } from '../reading/ranges';
 import { useVault } from '../vault/useVault';
 import { dateTimeLabel } from './model';
 import { Sources, Sweep } from './DiscoverySections';
+import { NetBirdHosts } from './NetBirdHostsSection';
 import '../reading/reading.css';
 import { PageHeader } from '../ui/PageHeader';
 
@@ -450,6 +451,7 @@ export function DeviceReadingPage({ organisationId }: { organisationId: string }
       <>
         <Sweep organisationId={organisationId} ranges={load.value.ranges} onSwept={() => setSwept((n) => n + 1)} />
         <Sources organisationId={organisationId} ranges={load.value.ranges} />
+        <NetBirdHosts organisationId={organisationId} ranges={load.value.ranges} />
       </>
     ) : null}
     </>

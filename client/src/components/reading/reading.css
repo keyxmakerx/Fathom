@@ -140,3 +140,24 @@ table.pve-table b { font-weight: 700; color: var(--ink); }
   table.pve-table td:nth-child(3), table.pve-table td:nth-child(4) { grid-column: 2 / span 2; }
   table.pve-table td:nth-child(5) { grid-column: 3; grid-row: 1; }
 }
+
+/* Steward › Device reading › NetBird (ADR-0114): hosts, and the step where a Steward confirms what Fathom was shown. */
+.nbh__list { list-style: none; margin: var(--s2) 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); max-width: 52rem; }
+.nbh__card { border: var(--rule-hair) solid var(--hairline); background: var(--surface); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+.nbh__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s3); }
+.nbh__head .btn-small { margin-left: auto; }
+.nbh__where { font-size: var(--t-mono); color: var(--muted); overflow-wrap: anywhere; }
+.nbh__trust { font-size: var(--t-micro); letter-spacing: var(--track-head); text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.nbh__ok { color: var(--ink); }
+.nbh__wait { color: var(--muted); font-weight: 600; }
+.nbh__look { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.nbh__keys { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.nbh__keys li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--s3); }
+.nbh__who { min-width: 9rem; font-weight: 600; }
+.nbh__fp { font-size: var(--t-mono); overflow-wrap: anywhere; color: var(--muted); }
+.nbh__tail { color: var(--ink); font-weight: 700; }
+.nbh__confirm { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s2); border-top: var(--rule-hair) solid var(--hairline); }
+.nbh__inputs { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.nbh__inputs .org-input { width: 12.5rem; }
+.nbh__routes, .nbh__public { display: flex; align-items: flex-start; gap: 6px; font-size: var(--t-small); max-width: 46rem; margin: var(--s2) 0; }
+.nbh__routes { margin: 0; color: var(--muted); }
