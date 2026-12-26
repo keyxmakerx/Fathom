@@ -8,6 +8,8 @@ interface Props {
   onKeepTheirs: () => void;
   onPutMineBack: (id: string) => void;
   onDismissNote: () => void;
+  /** "Restore the rest" (`true`) or "Cancel". */
+  onAnswerRestore?: (rest: boolean) => void;
   /** Which notices this draws: the connection's strip under the bar (`down`), everything else (`rest`), or both. */
   part?: 'all' | 'down' | 'rest';
   onRetry?: () => void;
@@ -30,7 +32,7 @@ const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 /** Is there anything to show? */
 export function hasLiveNotices(live: LiveStatus, part: 'all' | 'down' | 'rest' = 'all'): boolean {
   const down = live.mode !== 'legacy' && live.reconnecting;
-  const rest = live.overwrite != null || live.merged != null || live.note != null;
+  const rest = live.overwrite != null || live.merged != null || live.note != null || live.ask != null;
   return part === 'down' ? down : part === 'rest' ? rest : rest || down;
 }
 
@@ -40,6 +42,7 @@ export function announcement(live: LiveStatus): string {
   if (live.overwrite != null) out.push(...live.overwrite.lines);
   if (live.merged != null) out.push(live.merged);
   if (live.note != null) out.push(live.note);
+  if (live.ask != null) out.push(live.ask);
   if (live.mode !== 'legacy' && live.reconnecting) {
     out.push(live.stuck ? `Reconnecting; your changes are kept. Still trying. ${live.stuck}` : 'Reconnecting; your changes are kept.');
   }
@@ -48,7 +51,7 @@ export function announcement(live: LiveStatus): string {
 
 /** The live design's lines (ADR-0063), drawn where they belong: under the field, or the canvas's top right.
  * Not a live region: the shell's own hidden status region carries the announcement, so this can move. */
-export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote, part = 'all', onRetry }: Props) {
+export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote, onAnswerRestore, part = 'all', onRetry }: Props) {
   if (!hasLiveNotices(live, part)) return null;
   const down = live.mode !== 'legacy' && live.reconnecting && part !== 'rest';
   const o = part === 'down' ? null : live.overwrite;
@@ -75,6 +78,19 @@ export function LiveNotices({ live, onKeepTheirs, onPutMineBack, onDismissNote, 
   }
   return (
     <div className="live-notices">
+      {live.ask != null && (
+        <div className="live-notice live-notice--ink" role="group" aria-label="Restore this version" data-testid="live-restore-ask">
+          <span className="live-notice__text">{live.ask}</span>
+          <span className="live-notice__buttons">
+            <button type="button" className="live-notice__btn" onClick={() => onAnswerRestore?.(true)}>
+              Restore the rest
+            </button>
+            <button type="button" className="live-notice__btn" onClick={() => onAnswerRestore?.(false)}>
+              Cancel
+            </button>
+          </span>
+        </div>
+      )}
       {o != null && (
         <div className="live-notice live-notice--ink" data-testid="live-overwrite">
           {o.parts.map((part) => (

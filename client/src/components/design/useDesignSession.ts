@@ -26,8 +26,9 @@ import { openDesign } from '../../api/payload';
 import { applyEditorChange } from './applyChange';
 import { CabledPortError } from '../../document/faceMarks';
 import { writeChange } from '../../document/change';
+import { namedRefusals, notSavedSentence } from '../../document/refused';
 import { ConditionalSave } from './conditionalSave';
-import { LiveEditing, type LiveMode, type LiveView } from './liveSession';
+import { LiveEditing, type LiveMode, type LiveView, type Outcome } from './liveSession';
 import type { EditorChange } from '../drawing';
 import {
   AlreadyPlacedError,
@@ -75,6 +76,13 @@ export function canDrawFor(capability: DesignCapability): boolean {
   return capability !== 'read';
 }
 
+/** A refused whole-design save that names items, said with their names; any other error as it was. `bytes` is
+ * what was sent. */
+export function saveRefusalFor(error: unknown, bytes: Uint8Array): unknown {
+  if (!(error instanceof ApiRefusal) || error.refused === null) return error;
+  return new ApiRefusal(error.status, notSavedSentence(namedRefusals(readPlain(bytes), error.refused)), null, error.refused);
+}
+
 export function refusalFor(error: unknown): { refused: string } | undefined {
   if (error instanceof FieldValueError) return { refused: error.message };
   if (error instanceof UnknownSlotError || error instanceof SlotAlreadyFittedError || error instanceof FixedSlotError) {
@@ -117,6 +125,8 @@ export interface LiveStatus {
   note: string | null;
   overwrite: LiveView['overwrite'];
   merged: string | null;
+  /** A refused restore's question (`liveSession.ts`). */
+  ask?: string | null;
   self: Person | null;
   people: Person[];
 }
@@ -160,6 +170,10 @@ export interface DesignSession {
   /** As `applyDocChange`, but resolves once a save that carries `next` has landed (void) or has
    * been refused (`{ refused }`), so a caller can undo a promise it made on the strength of it. */
   applyAndConfirm: (next: Document) => Promise<{ refused: string } | void>;
+  /** As `applyDocChange`, for "Restore this version": one that cannot go whole is asked about first. */
+  applyRestore: (next: Document) => void;
+  /** The answer to `live.ask`: restore the rest, or cancel. */
+  answerRestore: (rest: boolean) => void;
   /** ADR-0046 §2, "edited from either": the one `EditorChange` dispatcher
    * both places' `EditorFor` calls raise through `EditorActions.onEdit`. */
   handleEdit: (change: EditorChange) => { refused: string } | void;
@@ -253,11 +267,14 @@ export function useDesignSession(organisationId: string, designId: string, capab
             onPointers: (list) => pointerListeners.current.forEach((fn) => fn(list)),
             onPerson: (person) => rememberNames(getSession()?.accountId ?? null, designId, [person]),
             makeFeed: (since, events, view) => new LiveFeed({ organisationId, designId, since, events, view }),
-            save: (next) => saveQueueRef.current?.push(writePlain(next)),
+            save: (next, done) => {
+              if (done) waitersRef.current.push(done);
+              saveQueueRef.current?.push(writePlain(next));
+            },
             onView: (v) => {
               if (cancelledRef.current) return;
               setDoc(v.doc);
-              setLive({ mode: v.mode, connected: v.connected, reconnecting: v.reconnecting, stuck: v.stuck, pendingCount: v.pendingCount, note: v.note, overwrite: v.overwrite, merged: v.merged, self: v.self, people: v.people });
+              setLive({ mode: v.mode, connected: v.connected, reconnecting: v.reconnecting, stuck: v.stuck, pendingCount: v.pendingCount, note: v.note, overwrite: v.overwrite, merged: v.merged, ask: v.ask, self: v.self, people: v.people });
             },
           },
           opened0,
@@ -295,8 +312,6 @@ export function useDesignSession(organisationId: string, designId: string, capab
 
   // Callers waiting on the next save to start: it carries everything they applied before it began.
   const waitersRef = useRef<Array<(error: unknown) => void>>([]);
-  // Callers waiting for a live session to confirm everything it has sent.
-  const liveWaitersRef = useRef<Array<() => void>>([]);
   // Closing the tab with changes the server has not confirmed loses them: they are never kept in browser storage.
   const pendingCount = live.pendingCount;
   useEffect(() => {
@@ -307,10 +322,6 @@ export function useDesignSession(organisationId: string, designId: string, capab
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [pendingCount]);
-  useEffect(() => {
-    if (pendingCount !== 0) return;
-    liveWaitersRef.current.splice(0).forEach((w) => w());
   }, [pendingCount]);
 
   const saveQueue = useMemo(
@@ -337,8 +348,9 @@ export function useDesignSession(organisationId: string, designId: string, capab
               mine.forEach((w) => w(null));
             },
             (error: unknown) => {
-              mine.forEach((w) => w(error));
-              throw error;
+              const said = saveRefusalFor(error, bytes);
+              mine.forEach((w) => w(said));
+              throw said;
             },
           );
         },
@@ -365,20 +377,10 @@ export function useDesignSession(organisationId: string, designId: string, capab
   );
 
   const applyAndConfirm = useCallback(
-    (next: Document): Promise<{ refused: string } | void> => {
+    (next: Document): Promise<Outcome> => {
       if (!canDraw) return Promise.resolve({ refused: 'You can only read this design.' });
       const session = liveRef.current;
-      if (session != null && session.currentMode !== 'legacy') {
-        // Live: confirmed once the session has nothing left unsent.
-        return new Promise((resolve) => {
-          session.edit(next);
-          if (session.pendingCount === 0) {
-            resolve({ refused: 'That edit no longer fits what others just changed, so nothing was changed.' });
-            return;
-          }
-          liveWaitersRef.current.push(() => resolve(undefined));
-        });
-      }
+      if (session != null && session.currentMode !== 'legacy') return session.confirm(next);
       return new Promise((resolve) => {
         waitersRef.current.push((error) => resolve(error == null ? undefined : { refused: describeError(error) }));
         applyDocChange(next);
@@ -386,6 +388,15 @@ export function useDesignSession(organisationId: string, designId: string, capab
     },
     [applyDocChange, canDraw],
   );
+  const applyRestore = useCallback(
+    (next: Document) => {
+      const session = liveRef.current;
+      if (session != null) session.edit(next, true);
+      else applyDocChange(next);
+    },
+    [applyDocChange],
+  );
+  const answerRestore = useCallback((rest: boolean) => liveRef.current?.answerRestore(rest), []);
   const putMineBack = useCallback((id: string) => liveRef.current?.putBack(id), []);
   const dismissOverwrite = useCallback(() => liveRef.current?.dismissOverwrite(), []);
   const dismissNote = useCallback(() => liveRef.current?.dismissNote(), []);
@@ -451,6 +462,8 @@ export function useDesignSession(organisationId: string, designId: string, capab
     trailHidden,
     applyDocChange,
     applyAndConfirm,
+    applyRestore,
+    answerRestore,
     handleEdit,
     reloadDesign,
   };

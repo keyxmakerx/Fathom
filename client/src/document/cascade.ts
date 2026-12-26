@@ -14,7 +14,7 @@ interface SchemaEdgeEntry {
   class: string;
 }
 
-const CONTAINMENT_EDGE_KINDS: ReadonlySet<EdgeKind> = new Set(
+export const CONTAINMENT_EDGE_KINDS: ReadonlySet<EdgeKind> = new Set(
   (schemaJson as unknown as { edges: SchemaEdgeEntry[] }).edges
     .filter((e) => e.class === 'containment')
     .map((e) => e.edge as EdgeKind),

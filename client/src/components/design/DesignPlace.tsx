@@ -1120,6 +1120,7 @@ export function DesignPlace(props: DesignPlaceProps) {
         onKeepTheirs={session.dismissOverwrite}
         onPutMineBack={session.putMineBack}
         onDismissNote={session.dismissNote}
+        onAnswerRestore={session.answerRestore}
       />
     ) : null,
     search,
@@ -1195,7 +1196,7 @@ export function DesignPlace(props: DesignPlaceProps) {
     const when = whenLabel(history.saves?.find((s) => s.designVersion === pickedSave.version)?.atUnix ?? 0);
     if (doc == null || accountId == null) return;
     // Real ops, so a live session sends it and peers see an ordinary change.
-    session.applyDocChange(restoreTo(doc, pickedSave.doc, `Restored the save from ${when}`, { actor: accountId, now: Date.now() }));
+    session.applyRestore(restoreTo(doc, pickedSave.doc, `Restored the save from ${when}`, { actor: accountId, now: Date.now() }));
     setHistoryOpen(false);
   };
   // Sign-off r60: names in a save's Changed line, read off that save's own document. Only what can still be

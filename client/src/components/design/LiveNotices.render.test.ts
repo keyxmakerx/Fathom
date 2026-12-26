@@ -113,3 +113,15 @@ describe('LiveNotices', () => {
     expect(css).toMatch(/\.live-notice__close\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px/);
   });
 });
+
+describe('a refused restore (ADR-0111 7.4)', () => {
+  const ask = 'Cannot come back: a spare (spent). Restore the rest without it?';
+
+  it('is asked with its two buttons, among the notices, and announced', () => {
+    const markup = renderToStaticMarkup(createElement(LiveNotices, { live: { ...QUIET, ask }, part: 'rest', onKeepTheirs: noop, onPutMineBack: noop, onDismissNote: noop }));
+    expect(markup).toContain(ask);
+    expect(markup).toContain('>Restore the rest<');
+    expect(markup).toContain('>Cancel<');
+    expect(announcement({ ...QUIET, ask })).toBe(ask);
+  });
+});

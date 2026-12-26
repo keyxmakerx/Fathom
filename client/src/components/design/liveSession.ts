@@ -30,6 +30,7 @@ import {
   applyRefusal,
   applyReload,
   applyRemote,
+  documentWith,
   droppedSentence,
   keepLabel,
   localEdit,
@@ -40,12 +41,14 @@ import {
   overwriteStands,
   panelLabel,
   putMineBack,
+  replacePending,
   yoursLine,
   type LiveState,
   type Overwrite,
   type OverwritePart,
 } from '../../document/liveDoc';
 import type { Document } from '../../document/model';
+import { leftWholeSentence, namedRefusals, refusedAgainSentence, resentSentence, restoreQuestion, splitRefused, tiedNames } from '../../document/refused';
 import { PointerThrottle, pointerGapMs, type Point, type PointerInfo } from '../collab/pointers';
 
 export type LiveMode = 'connecting' | 'live' | 'legacy';
@@ -76,11 +79,19 @@ export interface LiveView {
   } | null;
   /** Said once when this person's change merged with someone else's. */
   merged: string | null;
+  /** A restore the server would not take whole: what cannot come back, and "Restore the rest?". */
+  ask?: string | null;
   /** This person, as the server names them. */
   self: Person | null;
   /** The others in this view, with what each has selected. */
   people: Person[];
 }
+
+/** What a change that was to be confirmed came to: nothing when the server has it, else why not. */
+export type Outcome = { refused: string } | void;
+
+const NO_FIT = 'That edit no longer fits what others just changed, so nothing was changed.';
+const CLOSED_UNCONFIRMED = 'The design was closed before this was confirmed, so it may not have been saved.';
 
 export interface FeedLike {
   start(): void;
@@ -102,8 +113,8 @@ export interface LiveDeps {
   /** A person the server named (presence or an author frame). */
   onPerson?(person: Person): void;
   makeFeed(since: () => number, events: FeedEvents, view: () => string): FeedLike;
-  /** Legacy mode: save the whole document. */
-  save(doc: Document): void;
+  /** Legacy mode: save the whole document. `done` hears how the save that carries it went: `null`, or the error. */
+  save(doc: Document, done?: (error: unknown) => void): void;
   onView(view: LiveView): void;
   now?: () => number;
 }
@@ -158,6 +169,14 @@ export class LiveEditing {
   private heard: { people: Person[]; ownerView: string | undefined } = { people: [], ownerView: undefined };
   private directory = new Map<string, Person>();
   private readonly sent = new Set<string>();
+  /** Batches sent again with items left out: a second refusal drops them. */
+  private readonly resent = new Set<string>();
+  private readonly restores = new Set<string>();
+  /** A refused restore waiting for the person: the rest of it, pending under `batch` and not sent. */
+  private asking: { batch: string; words: string } | null = null;
+  /** Batches left out, and why. */
+  private readonly lost = new Map<string, string>();
+  private waiters: Array<{ ids: readonly string[]; done: (outcome: Outcome) => void }> = [];
   private sending = false;
   private retries = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -200,6 +219,7 @@ export class LiveEditing {
 
   dispose(): void {
     this.disposed = true;
+    this.waiters.splice(0).forEach((w) => w.done({ refused: CLOSED_UNCONFIRMED }));
     this.feed.stop();
     clearTimeout(this.retryTimer);
     clearTimeout(this.viewTimer);
@@ -223,6 +243,8 @@ export class LiveEditing {
     if (this.disposed) return;
     // A notice about a field goes for good once that field is written again, by this person or anyone else.
     if (this.overwrites.length > 0) this.overwrites = this.overwrites.filter((o) => overwriteStands(this.state.visible, o));
+    if (this.asking !== null && !this.state.pending.some((p) => p.batch.id === this.asking!.batch)) this.asking = null;
+    this.settle();
     this.d.onView({
       doc: this.state.visible,
       mode: this.mode,
@@ -233,6 +255,7 @@ export class LiveEditing {
       note: this.note,
       overwrite: this.overwriteView(),
       merged: this.merged,
+      ask: this.asking?.words ?? null,
       self: this.self,
       people: this.people,
     });
@@ -260,23 +283,67 @@ export class LiveEditing {
 
   // ---- what the person does -------------------------------------------
 
-  /** A command produced `next`; show it and send it. */
-  edit(next: Document): void {
-    if (this.disposed) return;
+  /** A command produced `next`; show it and send it. `restore` when it puts a past version back, which is asked
+   * about before it is sent with anything left out. Returns the batches to be sent, or `null` when nothing of it
+   * was taken. */
+  edit(next: Document, restore = false): readonly string[] | null {
+    if (this.disposed) return null;
     if (this.mode === 'legacy') {
       this.state = { ...this.state, visible: next, confirmed: next };
       if (this.d.canDraw) this.d.save(next);
       this.emit();
-      return;
+      return [];
     }
-    if (!this.d.canDraw) return;
+    if (!this.d.canDraw) return null;
+    let changes: Change[];
     try {
-      this.state = localEdit(this.state, next).state;
+      ({ state: this.state, changes } = localEdit(this.state, next));
     } catch (e) {
       if (!(e instanceof ChangeError)) throw e;
-      this.note = 'That edit no longer fits what others just changed, so nothing was changed.';
+      this.note = NO_FIT;
       this.emit();
-      return;
+      return null;
+    }
+    if (restore) for (const c of changes) this.restores.add(c.batch.id);
+    this.emit();
+    void this.pump();
+    return changes.map((c) => c.batch.id);
+  }
+
+  /** As `edit`, and resolves once the server has the change, or with why it was left out. A change sent with
+   * some items left out counts as had: the note says which. */
+  confirm(next: Document): Promise<Outcome> {
+    const ids = this.edit(next);
+    const waiting = ids !== null && ids.length > 0 ? ids : this.state.pending.map((p) => p.batch.id);
+    if (ids === null || waiting.length === 0) return Promise.resolve({ refused: NO_FIT });
+    return new Promise((done) => {
+      this.waiters.push({ ids: waiting, done });
+      this.settle();
+    });
+  }
+
+  private settle(): void {
+    if (this.waiters.length === 0) return;
+    const pending = new Set(this.state.pending.map((p) => p.batch.id));
+    this.waiters = this.waiters.filter((w) => {
+      const why = w.ids.map((id) => this.lost.get(id)).find((x) => x !== undefined);
+      if (why === undefined && w.ids.some((id) => pending.has(id))) return true;
+      w.done(why === undefined ? undefined : { refused: why });
+      return false;
+    });
+  }
+
+  /** "Restore the rest" or "Cancel". */
+  answerRestore(rest: boolean): void {
+    const asked = this.asking;
+    if (asked === null) return;
+    this.asking = null;
+    if (!rest) {
+      const r = applyRefusal(this.state, asked.batch);
+      this.state = r.state;
+      const also = droppedSentence(r.dropped.slice(1));
+      if (also !== '') this.note = also;
+      this.lose(r.dropped, 'The restore was cancelled.');
     }
     this.emit();
     void this.pump();
@@ -435,7 +502,14 @@ export class LiveEditing {
         this.mode = 'legacy';
         const waiting = this.state.pending.length > 0;
         this.state = { ...this.state, confirmed: this.state.visible, pending: [] };
-        if (waiting && this.d.canDraw) this.d.save(this.state.visible);
+        if (waiting && this.d.canDraw) {
+          // Whoever waits for these now waits for the whole save.
+          const waiters = this.waiters.splice(0);
+          this.d.save(this.state.visible, (error) => {
+            const outcome: Outcome = error == null ? undefined : { refused: error instanceof Error ? error.message : 'The server refused that save.' };
+            waiters.forEach((w) => w.done(outcome));
+          });
+        }
       }
     }
     this.emit();
@@ -496,8 +570,8 @@ export class LiveEditing {
       }
       this.state = r.state;
       if (r.dropped.length > 0) {
-        for (const c of r.dropped) this.sent.delete(c.batch.id);
         this.note = droppedSentence(r.dropped);
+        this.lose(r.dropped, this.note);
       }
       for (const o of r.overwrites) {
         this.overwrites = [...this.overwrites.filter((x) => x.element !== o.element || x.key !== o.key), o];
@@ -539,7 +613,10 @@ export class LiveEditing {
       const r = applyReload(this.state, doc, version);
       this.state = r.state;
       this.sent.clear();
-      if (r.dropped.length > 0) this.note = droppedSentence(r.dropped);
+      if (r.dropped.length > 0) {
+        this.note = droppedSentence(r.dropped);
+        this.lose(r.dropped, this.note);
+      }
       this.emit();
       void this.pump();
       return true;
@@ -555,13 +632,61 @@ export class LiveEditing {
 
   // ---- sending --------------------------------------------------------
 
+  private lose(changes: readonly Change[], why: string): void {
+    for (const c of changes) {
+      this.lost.set(c.batch.id, why);
+      this.sent.delete(c.batch.id);
+    }
+  }
+
+  /** The server refused `change`. Where it names items and the change only adds, the rest is sent again, once
+   * (ADR-0111 7.4); a restore is asked about first. Anything else is left out whole. */
+  private refused(change: Change, e: unknown): void {
+    const id = change.batch.id;
+    const items = e instanceof ApiRefusal ? e.refused : null;
+    let why = e instanceof ApiRefusal ? e.message : 'The server refused that change.';
+    const doc = items === null ? undefined : documentWith(this.state, id);
+    if (items !== null && doc !== undefined) {
+      const named = namedRefusals(doc, items);
+      if (this.resent.has(id)) {
+        why = refusedAgainSentence(leftWholeSentence(named, false));
+      } else {
+        const split = splitRefused(doc, change, items.map((i) => i.node));
+        const asks = this.restores.has(id);
+        const rest = asks || split.addsOnly ? split.rest : null;
+        why = leftWholeSentence(named, !asks && !split.addsOnly);
+        if (rest !== null) {
+          const r = replacePending(this.state, rest);
+          // The rest may not stand without what was left out: then the whole change goes, below.
+          if (!r.dropped.some((c) => c.batch.id === id)) {
+            this.resent.add(id);
+            this.state = r.state;
+            const also = droppedSentence(r.dropped);
+            this.lose(r.dropped, also);
+            if (asks) this.asking = { batch: id, words: restoreQuestion(named) };
+            const said = asks ? also : [resentSentence(named, tiedNames(doc, split, items)), also].filter(Boolean).join(' ');
+            if (said !== '') this.note = said;
+            return;
+          }
+        }
+      }
+    } else if (this.resent.has(id)) {
+      why = refusedAgainSentence(why);
+    }
+    const r = applyRefusal(this.state, id);
+    this.state = r.state;
+    this.note = [why, droppedSentence(r.dropped.slice(1))].filter(Boolean).join(' ');
+    this.lose(r.dropped, this.note);
+  }
+
   private async pump(): Promise<void> {
     if (this.sending || !this.d.canDraw || !this.connected || this.mode !== 'live' || this.disposed) return;
     this.sending = true;
     try {
       for (;;) {
         const next = this.state.pending.find((p) => !this.sent.has(p.batch.id));
-        if (!next || !this.connected || this.disposed) break;
+        // A restore being asked about is not sent, nor anything made after it.
+        if (!next || !this.connected || this.disposed || next.batch.id === this.asking?.batch) break;
         try {
           await this.d.post(next, this.state.version);
           this.sent.add(next.batch.id);
@@ -572,10 +697,7 @@ export class LiveEditing {
           }
         } catch (e) {
           if (isRefusal(e) && !(e instanceof ApiRefusal && e.status === 403)) {
-            const r = applyRefusal(this.state, next.batch.id);
-            this.state = r.state;
-            this.note = e instanceof ApiRefusal ? e.message : 'The server refused that change.';
-            for (const c of r.dropped.slice(1)) this.sent.delete(c.batch.id);
+            this.refused(next, e);
             this.emit();
             continue;
           }

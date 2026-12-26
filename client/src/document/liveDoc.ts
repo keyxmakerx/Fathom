@@ -283,6 +283,21 @@ export function applyRefusal(state: LiveState, batchId: string): { state: LiveSt
   return { state: { ...state, pending: r.kept, visible: r.visible }, dropped: [first, ...r.dropped] };
 }
 
+/** The document as the pending change `batchId` left it: `confirmed`, then the pending changes up to and with it. */
+export function documentWith(state: LiveState, batchId: string): Document | undefined {
+  const at = state.pending.findIndex((p) => p.batch.id === batchId);
+  return at < 0 ? undefined : rebase(state.confirmed, state.pending.slice(0, at + 1)).visible;
+}
+
+/** The pending change of `rest`'s batch replaced by `rest`, in its place, and what follows replayed on it. */
+export function replacePending(state: LiveState, rest: Change): { state: LiveState; dropped: Change[] } {
+  const r = rebase(
+    state.confirmed,
+    state.pending.map((p) => (p.batch.id === rest.batch.id ? rest : p)),
+  );
+  return { state: { ...state, pending: r.kept, visible: r.visible }, dropped: r.dropped };
+}
+
 /** A whole save landed at `version` (type 2): the design as reopened, with
  * the pending changes replayed on it. */
 export function applyReload(state: LiveState, doc: Document, version: number): { state: LiveState; dropped: Change[] } {

@@ -6,6 +6,9 @@ import { changeOf, writeChange, type Change } from '../../document/change';
 import { createRack, placeChassis } from '../../document/commands';
 import { setDeviceField, setRackField } from '../../document/edit';
 import { PUT_BACK_LABEL, putMineBack } from '../../document/liveDoc';
+import { foldFrom } from '../../document/freeform';
+import { restoreTo } from '../../document/restore';
+import { addStock, removeStock, setStockItem } from '../../document/stock';
 import { edgesIn, emptyDocument, findNode, formatNodeId, type Document } from '../../document/model';
 import { newUlid } from '../../document/ulid';
 import type { PointerInfo } from '../collab/pointers';
@@ -222,6 +225,148 @@ describe('sending', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(r.post).not.toHaveBeenCalled();
     expect(last(r).pendingCount).toBe(0);
+  });
+});
+
+/** A change that adds two spares, and the ids. */
+function twoSpares(base: Document) {
+  const out = addStock(
+    base,
+    [
+      { part: 'optic', model: 'SFP-10G-SR', serial: 'TEST-1' },
+      { part: 'optic', model: 'SFP-10G-SR', serial: 'TEST-2' },
+    ],
+    { actor: ME, now: Date.now() },
+  );
+  return { doc: out.doc, good: out.ids[0]!, bad: out.ids[1]! };
+}
+
+const spentFor = (node: string) => new ApiRefusal(422, 'some items cannot be placed', null, [{ node, why: 'it was put back' }]);
+const has = (doc: Document, id: string) => findNode(doc, id) !== undefined && findNode(doc, id)!.absentSince === undefined;
+const sent = (r: Rig, n: number) => r.post.mock.calls[n]![0] as Change;
+const nodesIn = (c: Change) => c.batch.ops.flatMap((o) => (o.type === 'add_node' || o.type === 'revive' ? [o.type === 'add_node' ? o.node : o.element] : []));
+
+describe('a refusal that names items (ADR-0111 7.4)', () => {
+  it('sends an arrival again without them, once, under the same batch, and says what was left out', async () => {
+    const { base, deviceId } = world();
+    const r = rig(base);
+    const { doc, good, bad } = twoSpares(base);
+    r.post.mockRejectedValueOnce(spentFor(bad));
+    const done = r.live.confirm(doc);
+    const named = setDeviceField(doc, deviceId, 'hostname', 'one', { actor: ME, now: Date.now() + 1 });
+    r.live.edit(named);
+    r.live.edit(setStockItem(named, bad, { bin: 'bin 1' }, { actor: ME, now: Date.now() + 2 }));
+    r.events().status('up');
+    await vi.advanceTimersByTimeAsync(0);
+    // The change, the rest of it, then the later change that does not depend on what was left out.
+    expect(r.post).toHaveBeenCalledTimes(3);
+    expect(sent(r, 1).batch.id).toBe(sent(r, 0).batch.id);
+    expect(nodesIn(sent(r, 1))).toEqual([good]);
+    expect(has(last(r).doc, good)).toBe(true);
+    expect(has(last(r).doc, bad)).toBe(false);
+    expect(findNode(last(r).doc, deviceId)!.fields['Device.hostname']!.value).toBe('one');
+    expect(last(r).note).toContain('Left out: SFP-10G-SR (serial TEST-2) (it was put back). The rest was sent again.');
+    r.events().frame(frame(FRAME_CHANGE, 11, writeChange(sent(r, 1))));
+    r.events().frame(frame(FRAME_CHANGE, 12, writeChange(sent(r, 2))));
+    expect(last(r).pendingCount).toBe(0);
+    await expect(done).resolves.toBeUndefined();
+  });
+
+  it('drops the change on a second refusal, and says so', async () => {
+    const { base } = world();
+    const r = rig(base);
+    r.events().status('up');
+    const { doc, good, bad } = twoSpares(base);
+    r.post.mockRejectedValueOnce(spentFor(bad)).mockRejectedValueOnce(spentFor(good));
+    const done = r.live.confirm(doc);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.post).toHaveBeenCalledTimes(2);
+    expect(last(r).pendingCount).toBe(0);
+    expect(has(last(r).doc, good)).toBe(false);
+    expect(last(r).note).toContain('refused again, so it was dropped');
+    await expect(done).resolves.toEqual({ refused: last(r).note });
+  });
+
+  it('sends nothing of a change that also removes something, and resolves as refused', async () => {
+    const { base } = world();
+    const had = twoSpares(base);
+    const r = rig(had.doc);
+    r.events().status('up');
+    const ended = removeStock(had.doc, had.good, { actor: ME, now: Date.now() + 1 });
+    const placed = addStock(ended, { part: 'card', model: 'CARD-X', serial: 'TEST-3' }, { actor: ME, now: Date.now() + 2 });
+    r.post.mockRejectedValueOnce(spentFor(placed.ids[0]!));
+    const done = r.live.confirm(foldFrom(placed.doc, had.doc.batches.length));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.post).toHaveBeenCalledTimes(1);
+    expect(has(last(r).doc, had.good)).toBe(true);
+    expect(has(last(r).doc, placed.ids[0]!)).toBe(false);
+    expect(last(r).note).toBe(
+      'Nothing was changed. Could not add CARD-X (serial TEST-3) (it was put back). The same change also removes or alters other things, so none of it was sent.',
+    );
+    await expect(done).resolves.toEqual({ refused: last(r).note });
+  });
+
+  /** A past save with two spares, and the design now: both removed, the device renamed. */
+  function restoring() {
+    const { base, deviceId } = world();
+    const past = twoSpares(base);
+    let now = removeStock(past.doc, past.good, { actor: ME, now: Date.now() + 1 });
+    now = removeStock(now, past.bad, { actor: ME, now: Date.now() + 2 });
+    now = setDeviceField(now, deviceId, 'hostname', 'since', { actor: ME, now: Date.now() + 3 });
+    const next = restoreTo(now, past.doc, 'Restored a save', { actor: ME, now: Date.now() + 4 });
+    return { ...past, past: past.doc, now, next, deviceId };
+  }
+
+  it('asks before restoring the rest, and sends nothing until answered', async () => {
+    const w = restoring();
+    const r = rig(w.now);
+    r.events().status('up');
+    r.post.mockRejectedValueOnce(spentFor(w.bad));
+    r.live.edit(w.next, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last(r).ask).toContain('Cannot come back: SFP-10G-SR (serial TEST-2) (it was put back). Restore the rest without it?');
+    r.live.edit(setDeviceField(last(r).doc, w.deviceId, 'role', 'switch', { actor: ME, now: Date.now() + 9 }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(r.post).toHaveBeenCalledTimes(1);
+
+    r.live.answerRestore(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last(r).ask).toBeNull();
+    expect(r.post).toHaveBeenCalledTimes(3);
+    expect(sent(r, 1).batch.id).toBe(sent(r, 0).batch.id);
+    expect(nodesIn(sent(r, 1))).toEqual([w.good]);
+    expect(has(last(r).doc, w.good)).toBe(true);
+    expect(has(last(r).doc, w.bad)).toBe(false);
+  });
+
+  it('restores nothing on Cancel, and keeps what came after', async () => {
+    const w = restoring();
+    const r = rig(w.now);
+    r.events().status('up');
+    r.post.mockRejectedValueOnce(spentFor(w.bad));
+    r.live.edit(w.next, true);
+    await vi.advanceTimersByTimeAsync(0);
+    r.live.edit(setDeviceField(last(r).doc, w.deviceId, 'role', 'switch', { actor: ME, now: Date.now() + 9 }));
+    r.live.answerRestore(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(last(r).ask).toBeNull();
+    expect(r.post).toHaveBeenCalledTimes(2);
+    expect(nodesIn(sent(r, 1))).toEqual([]);
+    expect(has(last(r).doc, w.good)).toBe(false);
+    expect(findNode(last(r).doc, w.deviceId)!.fields['Device.hostname']!.value).toBe('since');
+    expect(findNode(last(r).doc, w.deviceId)!.fields['Device.role']!.value).toBe('switch');
+  });
+
+  it('a change waiting while the design falls back to whole saves hears how that save went', async () => {
+    const { base } = world();
+    let done!: (error: unknown) => void;
+    const r = rig(base, { save: (_doc, d) => (done = d!) });
+    const { doc, good } = twoSpares(base);
+    const outcome = r.live.confirm(doc);
+    r.events().status('unavailable');
+    expect(has(last(r).doc, good)).toBe(true);
+    done(new ApiRefusal(422, 'Not saved.', null));
+    await expect(outcome).resolves.toEqual({ refused: 'Not saved.' });
   });
 });
 

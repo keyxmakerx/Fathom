@@ -275,8 +275,12 @@ switches it.
    - The screen asks "Was it fitted, or thrown away? Then leave it as it is." After an Undo of a placing,
      the notice offers this act in one press. Until it is pressed, Redo works.
    - An undo, a redo or "Restore this version" can hold a spent id among other things. A refusal names every
-     such item, and the browser sends the rest again without them and lists what it left out, so one spent
-     id does not block the others.
+     such item. A change that only adds or brings back things is sent again, once, without them and what is
+     tied to them, and the browser lists what it left out, so one spent id does not block the others. A change
+     that also removes or alters something is not sent again: nothing in it says which removal goes with which
+     arrival. The person is told that nothing was changed. "Restore this version" always may remove, so it
+     asks first: restore the rest, or cancel. A second refusal drops the change. A whole-design save (the
+     older mode) is not sent again, and says what was refused.
    - Fathom has no way to delete a design today. If one comes, a design that can still be brought back goes on
      holding its units.
 5. **Unsorted holds an offer, not the unit.** Someone who can read the design but not draw may offer units to
