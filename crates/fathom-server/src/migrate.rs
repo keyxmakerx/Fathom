@@ -884,6 +884,23 @@ async fn run_once(client: &mut Client) -> Result<u32, MigrateError> {
 }
 
 async fn run_locked(client: &mut Client) -> Result<u32, MigrateError> {
+    run_locked_through(client, i32::MAX).await
+}
+
+/// Apply the migrations up to and including `last`, and no later one. For a test that needs a
+/// database as an older build left it, to prove what a later migration does to the rows in it.
+pub async fn run_through(client: &mut Client, last: i32) -> Result<u32, MigrateError> {
+    client
+        .execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK_KEY])
+        .await?;
+    let result = run_locked_through(client, last).await;
+    let _ = client
+        .execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK_KEY])
+        .await;
+    result
+}
+
+async fn run_locked_through(client: &mut Client, last: i32) -> Result<u32, MigrateError> {
     let mut applied = 0;
 
     // Migration 1 creates the table the others are recorded in, so on a fresh
@@ -898,7 +915,7 @@ async fn run_locked(client: &mut Client) -> Result<u32, MigrateError> {
         .await?
         .get(0);
 
-    for m in MIGRATIONS {
+    for m in MIGRATIONS.iter().filter(|m| m.version <= last) {
         // Each migration and its bookkeeping in ONE transaction. Without this a
         // crash between the two leaves a migration applied and unrecorded,
         // which the next start would apply again.
