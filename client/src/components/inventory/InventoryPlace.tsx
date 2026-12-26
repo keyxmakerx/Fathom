@@ -520,6 +520,16 @@ export function InventoryPlace(props: InventoryPlaceProps) {
   );
   // The stock item find asked for: On hand opens it.
   const [stockFocus, setStockFocus] = useState<string | undefined>(undefined);
+  // An address naming one spare (the Work tab's warranties) opens it in On hand, as find does.
+  const spareAsked = kind === 'parts' && openKey?.startsWith('stock-item:') ? openKey : null;
+  useEffect(() => {
+    if (spareAsked === null) return;
+    setStockFocus(spareAsked);
+    setOnHand(true);
+    go({ open: '' }, 'replace');
+    // Only a new ask; `go` and the setter are not what it waits for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spareAsked]);
   const openHit = (h: Hit) => {
     setPrefs(null);
     setNotice(null);

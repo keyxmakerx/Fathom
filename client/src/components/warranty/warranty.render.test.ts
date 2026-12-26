@@ -11,7 +11,7 @@ import { addStock, copyWarrantyDates, type NewStock } from '../../document/stock
 import { MailSettingsView } from '../account/MailSettings';
 import { WarrantyField } from '../drawing/WarrantyField';
 import { STARTER_FIELDS, StockPanel } from '../inventory/StockPanel';
-import { scanHash } from '../phone/scan';
+import { scanHash, spareHash } from '../phone/scan';
 import { WarrantyCopyOffer } from './WarrantyCopyOffer';
 import { WarrantyList, warrantyTitle } from './WarrantiesSection';
 import { daysUntil, endsWords, soonWords, today, warrantyLine } from './words';
@@ -139,7 +139,10 @@ describe('a spare’s page', () => {
 
   it('is opened by its own address, as the Work list opens it', () => {
     const added = addStock(emptyDocument(), { part: 'device' });
-    expect(scanHash(added.doc, added.ids[0]!)).toContain(encodeURIComponent(added.ids[0]!));
+    expect(spareHash(added.doc, added.ids[0]!)).toContain(encodeURIComponent(added.ids[0]!));
+    expect(spareHash(added.doc, 'stock-item:01ARZ3NDEKTSV4RRFFQ69G5FZZ')).toBeNull();
+    // A spare has no label row, so a scan is unchanged.
+    expect(scanHash(added.doc, added.ids[0]!)).toBeNull();
   });
 });
 

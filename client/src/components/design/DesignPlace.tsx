@@ -110,7 +110,7 @@ import { ScanSheet } from '../phone/ScanSheet';
 import { VerifyOffer } from '../verify/VerifyOffer';
 import { VerifySheet } from '../verify/VerifySheet';
 import { offerFor, offerForCloset, useVerify } from '../verify/useVerify';
-import { canvasSelectionOf, parseScannedText, scanHash, type ScanTarget } from '../phone/scan';
+import { canvasSelectionOf, parseScannedText, scanHash, spareHash, type ScanTarget } from '../phone/scan';
 import { CloseButton } from '../ui/NavButtons';
 
 export interface DesignPlaceProps extends Omit<ShellProps, 'editor' | 'rail' | 'children' | 'place'> {
@@ -892,7 +892,7 @@ export function DesignPlace(props: DesignPlaceProps) {
       else setScanMessage('That plan is no longer in this design.');
       return;
     }
-    const hash = scanHash(scanDoc, scanRequest.nodeId);
+    const hash = scanHash(scanDoc, scanRequest.nodeId) ?? spareHash(scanDoc, scanRequest.nodeId);
     if (hash != null) {
       goToInventory(hash, true);
       // ADR-0094 decision 9: a label opened from the Camera app offers "Count it in …" to a person who has a count open.
