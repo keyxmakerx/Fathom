@@ -438,6 +438,33 @@ async fn require_holder(
     Ok(())
 }
 
+/// Refused unless the signed-in person holds the login themselves, at its current epoch.
+pub async fn require_holds(
+    tx: &Transaction<'_>,
+    auth: &Authority<'_>,
+    credential: &str,
+) -> Result<(), VaultError> {
+    let tenant = auth.ctx.tenant().to_string();
+    let epoch: i32 = tx
+        .query_opt(
+            "SELECT epoch FROM vault.entries \
+              WHERE organisation_id = $1 AND id = $2 AND deleted_at IS NULL",
+            &[&tenant, &credential],
+        )
+        .await?
+        .ok_or(VaultError::NotFound)?
+        .get(0);
+    require_holder(
+        tx,
+        &tenant,
+        &auth.ctx.actor().to_string(),
+        credential,
+        epoch,
+        "choose a login you hold yourself: Fathom sends a login to a host a Steward listed only for someone who can open it",
+    )
+    .await
+}
+
 fn seal_copy(
     fk: &FathomKey,
     tenant: &str,
@@ -980,6 +1007,9 @@ pub async fn use_token_for_source(
     design: &str,
     source: &str,
 ) -> Result<UsedLogin, VaultError> {
+    // Draw on the design is not enough to send a login somewhere: the person who starts the read
+    // must hold the login themselves (#579; the same rule as an organisation-wide login).
+    require_holds(tx, auth, credential).await?;
     let (login, _) = open_for(
         tx,
         auth,

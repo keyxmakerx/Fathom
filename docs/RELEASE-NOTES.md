@@ -18,6 +18,8 @@ What exists is listed, feature by feature, in `docs/STATE.md`. In short: one typ
 
 ### Upgrading
 
+- **Add any Zabbix source again (migration 0312).** A monitoring source listed before this build never worked: its login could not be a real vault login, so it could never open its token. The upgrade marks every such source removed, and a Steward adds the source again (Steward › Device reading › Monitoring sources). Sources are now sealed against edits made outside Fathom, and listing one needs a login you hold yourself.
+
 Back up the keys and the database first, and look inside both (`docs/OPERATING.md`, "Pinning a host to one build", step 2). An install whose compose file is older than `vault.key` must update its compose file: see "What to check after an upgrade". Migrations run forward only on start; going back means restoring a backup.
 
 ### Pinning a host to this build
