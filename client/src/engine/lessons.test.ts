@@ -24,10 +24,11 @@ import {
 import { recordTrace } from '../components/lessons/LessonBuilder';
 import { fromDesignLesson } from '../components/lessons/lessonModel';
 import { connectPorts } from '../document/cables';
+import { setDeviceTarget, setRunningVersion } from '../document/firmware';
 import { addLessonStep, createLesson, publishedCopy, publishedLesson, TYPED_AS_WRITTEN } from '../document/lessons';
 import { readPlain, writePlain } from '../document/plain';
 import { edgesIn, edgesOut, type Document } from '../document/model';
-import { attachToVlan, detachVlanMember } from '../document/networks';
+import { attachToSubnet, attachToVlan, detachAddress, detachVlanMember } from '../document/networks';
 import { Engine } from './engine';
 import { Mirror } from './mirror';
 import { CATALOGUE } from './testCatalogue';
@@ -53,18 +54,33 @@ function moveAccessVlan(doc: Document, ref: string, vlanId: number): Document {
   return attachToVlan(next, { vlanId, target: { kind: 'unit', unitId } });
 }
 
+/** Gives a host port a new address in a subnet, the way Inventory's Networks panel does: detach it, then add it again. */
+function readdress(doc: Document, ref: string, prefix: string, address: string): Document {
+  const portId = portByRef(doc, ref)!;
+  const iface = edgesIn(doc, portId, 'Occupies').find((e) => e.absentSince === undefined)!.from;
+  const unitId = edgesOut(doc, iface, 'HasUnit').find((e) => e.absentSince === undefined)!.to;
+  let next = doc;
+  for (const a of edgesOut(doc, unitId, 'HasAddress')) if (a.absentSince === undefined) next = detachAddress(next, a.to);
+  return attachToSubnet(next, { prefix, target: { kind: 'unit', unitId }, address });
+}
+
 /** What a learner does for each change step, keyed `lesson/step index`. */
 const CHANGES: Record<string, (doc: Document) => Document> = {
   'vlans/4': (doc) => moveAccessVlan(doc, 'switch-2:1', 30),
   'vlans/5': (doc) => moveAccessVlan(doc, 'switch-2:1', 10),
   'single-points-of-failure/4': (doc) => connectPorts(doc, portByRef(doc, 'switch-3:2')!, portByRef(doc, 'switch-2:4')!, { sheath: 'blue' }),
+  'ip-plan-and-subnetting/4': (doc) => readdress(doc, 'printer-1:eth0', '192.168.10.0/24', '192.168.10.255/24'),
+  'ip-plan-and-subnetting/5': (doc) => readdress(doc, 'printer-1:eth0', '192.168.10.0/24', '192.168.10.60/24'),
+  // ADR-0117: what the learner types in switch-1's Firmware section.
+  'maintenance-window/2': (doc) => setDeviceTarget(doc, deviceByHostname(doc, 'switch-1')!, '23.4R2-S3'),
+  'maintenance-window/5': (doc) => setRunningVersion(doc, deviceByHostname(doc, 'switch-1')!, '23.4R2-S3'),
 };
 
 const ALL = lessons();
 
 describe('the lessons', () => {
   it('are the first lessons, each on a sample that exists', () => {
-    expect(ALL.map((l) => l.id)).toEqual(['vlans', 'single-points-of-failure', 'firewall-policy-order', 'cards-and-optics', 'doing-a-plan-with-termix']);
+    expect(ALL.map((l) => l.id)).toEqual(['vlans', 'single-points-of-failure', 'firewall-policy-order', 'cards-and-optics', 'doing-a-plan-with-termix', 'ha-pairs', 'ip-plan-and-subnetting', 'maintenance-window']);
     for (const l of ALL) expect(() => sample(l.sample)).not.toThrow();
   });
 
