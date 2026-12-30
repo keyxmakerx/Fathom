@@ -927,6 +927,14 @@ Firmware; the `.env` names below are optional starting values:
 | `FATHOM_FIRMWARE_ORGANISATION_MAX_BYTES` | 20 GiB | One organisation's staged images, plus declared ones whose upload can still start |
 | `FATHOM_FIRMWARE_TOTAL_MAX_BYTES` | 50 GiB | Every `.img` and `.part` file in the staging directory |
 
+**SCP/SFTP delivery (optional).** Off unless you set `FATHOM_SSH_FETCH_HOST` and run
+`docker compose --profile ssh-fetch up -d`. It adds a container on the host's network (port
+`FATHOM_SSH_FETCH_PORT`, default 2222) that serves a staged image, read-only, to one-time accounts
+from the addresses a maintenance lists. Open that port to the devices only. Its three volumes
+(`ssh-spool`, `ssh-info`, `ssh-hostkey`) hold no image and need no backup; losing `ssh-hostkey` only
+changes the fingerprint devices are shown. The password is shown once on the plan and kept nowhere.
+Read `docs/SSH-FETCH.md` first, including which protocol each device speaks: not known until tested.
+
 **Set the total below what the volume can hold.** Fathom does not read the disk's free space (std
 has no portable call for it, and reading it needs a dependency not yet approved), so this number is
 the guard. If the volume shares a disk with PostgreSQL, leave room for the database to grow too.
@@ -1080,10 +1088,10 @@ The backup service's image, `ghcr.io/keyxmakerx/fathom-backup`, carries the same
 promoted by the same release run, which prints its digest as `FATHOM_BACKUP_DIGEST`; set that too
 to pin it to bytes as well. The optional Passbolt helper is promoted the same way (since
 2026-11-02), as `FATHOM_PASSBOLT_DIGEST`. The device reader is promoted the same way (since 2026-12-23), as
-`FATHOM_READER_DIGEST`.
+`FATHOM_READER_DIGEST`, and the optional SCP/SFTP add-on as `FATHOM_SSH_FETCH_DIGEST`.
 
 **Or skip `.env` and use the release's compose file.** Since 2026-11-02 each release on GitHub
-carries `compose.pinned.yaml`: that commit's `compose.yaml` with Fathom's three images already
+carries `compose.pinned.yaml`: that commit's `compose.yaml` with Fathom's images already
 written as `name:<release>@sha256:<digest>`, read back from the registry and checked against the
 image `main` published for that commit. Every image in it is a hash, so a compose front end
 (Cosmos, Portainer, Unraid) shows them all that way. Paste it in place of `compose.yaml`, or save

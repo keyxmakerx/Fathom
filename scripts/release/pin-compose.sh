@@ -28,7 +28,7 @@ printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' \
   || { echo "'$commit' is not a 40-hex commit" >&2; exit 1; }
 
 registry=ghcr.io/keyxmakerx
-images=(fathom-server fathom-backup fathom-passbolt-helper fathom-reader)
+images=(fathom-server fathom-backup fathom-passbolt-helper fathom-reader fathom-ssh-fetch)
 
 digest_of() {
   local out d

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { newestAsk, sourcesFor } from './linkSources';
+import { grantsWhileDoing, newestAsk, sourcesFor } from './linkSources';
 
 // These guard two bugs found in the audit of #546. The client has no DOM test environment (no jsdom), so
 // the two rules are tested where they live, as plain functions the plan panel uses; `key={plan.id}` on the
@@ -43,5 +43,15 @@ describe('a late answer about a plan\'s firmware window', () => {
   it('is dropped when the ask was made for no plan', () => {
     const { ask } = newestAsk();
     expect(ask(null).accept(null)).toBe(false);
+  });
+});
+
+describe('the SCP/SFTP password on a plan', () => {
+  const held = { img: { password: 'shown-once' } };
+  it('is shown while the maintenance is under way', () => {
+    expect(grantsWhileDoing('doing', held)).toBe(held);
+  });
+  it('is gone the moment it is Done, called off, or not started', () => {
+    for (const stage of ['done', 'called_off', 'planned', 'cancelled']) expect(grantsWhileDoing(stage, held)).toEqual({});
   });
 });

@@ -138,6 +138,7 @@ jobs:
           ./scripts/tests/lockfile-lookalikes-test.sh
           ./scripts/tests/crate-cooldown-test.sh
           ./scripts/tests/forbidden-claims-test.sh
+          ./scripts/tests/gate-ssh-fetch-test.sh
           ./scripts/tests/licences-npm-test.sh
 
       # ---- Layers 2 and 3, still before anything compiles. ----
@@ -424,6 +425,18 @@ jobs:
           '
           docker logs pbh
           docker rm -f pbh
+
+  # The opt-in SCP/SFTP firmware add-on (docs/SSH-FETCH.md): its base image and OpenSSH package are pinned
+  # (scripts/gate-ssh-fetch.sh fails if either moves without its record), and its tests run INSIDE the image
+  # it ships, as root, with a real sshd and the real helper.
+  ssh-fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pins, build the image, run the add-on's tests inside it
+        run: ./scripts/gate-ssh-fetch.sh --build
 
   # ADR-0082 §4.3: the device reader, `helpers/reader/`, is its own workspace with its own lockfile
   # so that its SNMP and SSH packages never enter Fathom's (owner's answers 2026-11-02,

@@ -48,6 +48,8 @@ const SHA = {
   4: 'e83a5f4e3d2c1b0a99887766554433221100ffeeddccbbaa99887766554f5c6b',
   5: '2b70c9d8e7f6a5b4c3d2e1f0091827364554637281900a1b2c3d4e5f6a7b91aa',
 };
+const SSH_PASSWORD = 'Qx7mK2vN9rTb4WcLsE8h';
+const SSH_HOSTKEY = 'SHA256:3K1v0dW0aGx2Lq9oZpYf8mQ7uTnR4sVbJ6cXe1HhA2k';
 const FETCH_URL = 'https://fathom.example/fw/fetch/Zk3Jq9XvT2mP7sLw4NcR8tYb';
 
 const INSTALL_NOTE = "ADR-0045 §4.4: Fathom stages and verifies and never installs. This line is here so you can copy it, not so that anything runs it.";
@@ -136,7 +138,7 @@ const freshImages = () => [
 
 /** Installs the stub on a page. `mode`: 'on' serves the list; 'off' answers the bare 404 a server without firmware gives. */
 async function stub(page, { mode = 'on', steward = true } = {}) {
-  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [],
+  const state = { images: freshImages(), declared: [], uploads: 0, links: 0, modelsPuts: [], linkBodies: [], sshBodies: [], sshLive: [],
     // One maintenance is under way (a link is only given inside one); Start on a plan opens another.
     windows: [{ window: fwId(90), plan: 'maintenance-plan:UNDERWAY', expires_at_unix: NOW + 3600 }] };
   const reply = (route, status, obj) => route.fulfill({ status, contentType: 'application/json', body: obj === undefined ? '' : JSON.stringify(obj) });
@@ -149,9 +151,11 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
     if (win) {
       if (method === 'GET') return reply(route, 200, { windows: state.windows });
       const sent = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
-      if (win[2]) {
+      if (win[2] || win[1] === 'close') {
         state.windows = state.windows.filter((w) => w.plan !== sent.plan);
-        return reply(route, 200, { closed: true, urls_voided: 0 });
+        // A grant whose file would not go: after Done it is still there, now "still ending".
+        for (const g of state.sshLive) g.ending = true;
+        return reply(route, 200, { closed: true, urls_voided: 0, ssh_still_ending: state.sshLive.length });
       }
       const opened = { window: fwId(91 + state.windows.length), plan: sent.plan, expires_at_unix: NOW + 86400 };
       state.windows = state.windows.filter((w) => w.plan !== sent.plan).concat(opened);
@@ -196,6 +200,29 @@ async function stub(page, { mode = 'on', steward = true } = {}) {
         allowed_sources: sentBody.allowed_sources ?? [],
         image_id: hit.image_id, filename: hit.filename, sha256: hit.sha256, fetch_url: FETCH_URL,
         fetch_url_expires_at_unix: NOW + 900, commands: commandsFor(hit.platform, hit.filename, hit.sha256, FETCH_URL),
+      });
+    }
+    if (/\/firmware\/ssh-access$/.test(path) && method === 'GET') {
+      return reply(route, 200, { enabled: true, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY });
+    }
+    if (/\/firmware\/ssh-grants\/(?:plan\/[^/]+\/[^/]+|[^/]+)$/.test(path) && method === 'GET') return reply(route, 200, { grants: state.sshLive });
+    if (/\/firmware\/ssh-grants\/[^/]+\/end$/.test(path) && method === 'POST') {
+      const had = state.sshLive.length > 0;
+      state.sshLive = [];
+      return reply(route, 200, { ended: had });
+    }
+    const sshGrant = /\/firmware\/([^/]+)\/ssh-grants$/.exec(path);
+    if (sshGrant && method === 'POST') {
+      const hit = state.images.find((i) => i.image_id === sshGrant[1]);
+      if (!hit) return route.fulfill({ status: 404, body: 'no such image\n' });
+      const sentBody = JSON.parse(req.postDataBuffer()?.toString('utf8') ?? '{}');
+      state.sshBodies.push(sentBody);
+      state.sshLive.push({ grant: 'G'.repeat(26), image: hit.image_id, sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: sentBody.allowed_sources ?? [], expires_at_unix: NOW + 3600, issued_at_unix: NOW });
+      return reply(route, 200, {
+        grant: 'G'.repeat(26), password: SSH_PASSWORD, sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001',
+        sftp_url: `sftp://wsftpuser0001@fw.example:2222/${hit.filename}`, scp_url: `scp://wscpuser00001@fw.example:2222/${hit.filename}`,
+        file: hit.filename, host: 'fw.example', port: 2222, host_key_sha256: SSH_HOSTKEY,
+        allowed_sources: sentBody.allowed_sources ?? [], expires_at_unix: NOW + 3600,
       });
     }
     return route.fulfill({ status: 404, body: 'not stubbed\n' });
@@ -579,6 +606,48 @@ try {
     await shot(page, '14b-plan-link-dark');
     await page.emulateMedia({ colorScheme: 'light' });
     await settle(page, 400);
+    // The opt-in SCP/SFTP add-on: asked for from the same list, shown once.
+    const ssh = T(page, 'plans-firmware').locator('[data-testid=fw-ssh]');
+    check('[ssh] the control is there, with the add-on\'s host key to compare, and no password yet', (await ssh.count()) === 1 && (await ssh.innerText()).includes(SSH_HOSTKEY) && !(await ssh.innerText()).includes(SSH_PASSWORD));
+    await ssh.scrollIntoViewIfNeeded();
+    await shot(page, '14c-plan-ssh-ask');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14h-plan-ssh-ask-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    await ssh.getByRole('button', { name: 'Get SCP/SFTP access' }).click();
+    await settle(page, 600);
+    const sshText = (await ssh.innerText()).replace(/\s+/g, ' ');
+    check('[ssh] the password is shown once, with both accounts and the host key', sshText.includes(SSH_PASSWORD) && sshText.includes('wsftpuser0001') && sshText.includes('wscpuser00001') && sshText.includes(SSH_HOSTKEY) && /Shown once/.test(sshText), sshText.slice(0, 200));
+    check('[ssh] it asked from the same sorted list, inside the open window', server.sshBodies.length === 1 && server.sshBodies[0].allowed_sources.length >= 1, JSON.stringify(server.sshBodies));
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14d-plan-ssh-grant');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await ssh.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, '14e-plan-ssh-grant-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    const savedBeforeDone = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
+    check('[gate] the SCP/SFTP password is never written to the design', savedBeforeDone.every((b) => !b.includes(SSH_PASSWORD)), `${savedBeforeDone.length} saves`);
+    const live = T(page, 'plans-firmware').locator('[data-testid=fw-ssh-live]');
+    check('[ssh] a Steward sees the access in use, with no secret', (await live.count()) === 1 && /in use · 1/i.test(await live.innerText()) && !(await live.innerText()).includes(SSH_PASSWORD), (await live.count()) === 1 ? await live.innerText() : 'no list');
+    await live.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14f-plan-ssh-live');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await live.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14g-plan-ssh-live-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    await ssh.getByRole('button', { name: 'I have copied it' }).click();
+    await settle(page, 300);
+    check('[ssh] closing it drops the password from the page', !(await T(page, 'plans-firmware').innerText()).includes(SSH_PASSWORD));
+    await live.getByRole('button', { name: 'End now' }).click();
+    await settle(page, 500);
+    check('[ssh] End now ends it, and the list goes', (await T(page, 'plans-firmware').locator('[data-testid=fw-ssh-live]').count()) === 0);
     await T(page, 'plans-firmware').getByRole('button', { name: 'Copy link' }).click();
     await settle(page, 400);
     check('[plan] Copy link copies the whole url', (await page.evaluate(() => navigator.clipboard.readText())) === FETCH_URL);
@@ -586,6 +655,39 @@ try {
     check('[plan] "Not established" lines from the server are shown', /Not established: whether Junos verifies TLS/.test(planBody), planBody.slice(-300));
     const saved = await page.evaluate(() => window.__requests__.filter((r) => r.method === 'POST' && /versions/.test(r.url)).map((r) => r.bodyLatin1));
     check('[gate] the one-time link is never written to the design', saved.length > 0 && saved.every((b) => !b.includes('Zk3Jq9XvT2mP7sLw4NcR8tYb')), `${saved.length} saves`);
+    // After Done (Record mode), a grant whose access would not end is still shown, with Try again (round 6 review).
+    server.sshLive = [{ grant: 'G'.repeat(26), image: 'I', sftp_user: 'wsftpuser0001', scp_user: 'wscpuser00001', allowed_sources: ['10.20.0.5/32'], expires_at_unix: NOW + 3600, issued_at_unix: NOW }];
+    // The plan is part-way through its steps: mark the rest done, and the panel goes to Record (the maintenance is done).
+    for (let i = 0; i < 10 && (await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).count()) > 0; i++) {
+      await T(page, 'plans-panel').getByRole('button', { name: 'Mark done' }).first().click();
+      await settle(page, 500);
+    }
+    await settle(page, 900);
+    check('[ssh] the panel is in Record mode', (await T(page, 'plans-panel').getAttribute('data-mode')) === 'record', String(await T(page, 'plans-panel').getAttribute('data-mode')));
+    const endingList = T(page, 'plans-panel').locator('[data-testid=fw-ssh-live]');
+    check('[ssh] in Record before Done, the access is live (End now), not ending', (await endingList.count()) === 1 && (await endingList.getByRole('button', { name: 'End now' }).count()) === 1 && !/still ending/i.test(await endingList.innerText()), (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
+    // Press Record: that is Done, and the window is closed. The list is read again after the close.
+    // Record wants the checks after the work answered and an outcome chosen.
+    const checkRows = T(page, 'plans-panel').locator('[data-testid=plans-check]');
+    for (let i = 0, n = await checkRows.count(); i < n; i++) {
+      await checkRows.nth(i).locator('.plans-chip').first().click();
+      await settle(page, 300);
+    }
+    await T(page, 'plans-panel').locator('.plans-chips').last().locator('.plans-chip').first().click();
+    await T(page, 'plans-panel').getByRole('button', { name: 'Record', exact: true }).click();
+    await settle(page, 1200);
+    check('[ssh] after Record (Done) the access that would not end shows as still ending, with Try again', (await endingList.count()) === 1 && /still ending/i.test(await endingList.innerText()) && (await endingList.getByRole('button', { name: 'Try again' }).count()) === 1, (await endingList.count()) === 1 ? await endingList.innerText() : 'no list');
+    await endingList.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14i-plan-ssh-still-ending');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await settle(page, 300);
+    await endingList.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(page, '14j-plan-ssh-still-ending-dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await settle(page, 300);
+    await endingList.getByRole('button', { name: 'Try again' }).click();
+    await settle(page, 600);
+    check('[ssh] Try again ends it, and the list goes', (await T(page, 'plans-panel').locator('[data-testid=fw-ssh-live]').count()) === 0);
     check('[plan] no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
     await context.close();
   }

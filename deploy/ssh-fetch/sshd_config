@@ -1,0 +1,44 @@
+# Fathom firmware add-on. Default deny: no authentication method works anywhere except inside the
+# per-account Match blocks the helper writes to /etc/ssh/fathom.d (each names its own source addresses).
+Port 2222
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+
+# Every way of proving who you are is OFF globally. A Match block turns on password for one account
+# from one address list; a login from any other address, or any other user, has no method at all.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication no
+GSSAPIAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+UsePAM no
+AuthenticationMethods any
+AllowGroups fathomfetch
+
+# Nothing but a read of one file: no shell session, no forwarding of any kind, no compression.
+DisableForwarding yes
+AllowTcpForwarding no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+Compression no
+PrintMotd no
+
+MaxAuthTries 3
+LoginGraceTime 20
+MaxStartups 3:50:10
+MaxSessions 5
+ClientAliveInterval 30
+ClientAliveCountMax 4
+LogLevel VERBOSE
+
+# Last, so the Match blocks in it cannot capture anything written above.
+# The only subsystem, and read-only. Each grant's ForceCommand decides what actually runs.
+Subsystem sftp internal-sftp -R
+
+Include /etc/ssh/fathom.d/*.conf

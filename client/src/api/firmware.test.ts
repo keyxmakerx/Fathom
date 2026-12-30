@@ -10,7 +10,12 @@ import {
   declareImage,
   firmwareRefusalWords,
   closeFirmwareWindow,
+  endSshGrant,
+  fetchSshAccess,
   issueFetchLink,
+  issueSshGrant,
+  listSshGrants,
+  listSshGrantsForPlan,
   listFirmwareWindows,
   openFirmwareWindow,
   listFirmware,
@@ -272,6 +277,61 @@ describe('the one-time link', () => {
   });
 });
 
+describe('SCP/SFTP access (the opt-in add-on)', () => {
+  it('reads that the add-on is off, or its host, port and host key', async () => {
+    signed.mockResolvedValue(bytes({ enabled: false }));
+    expect(await fetchSshAccess('org')).toEqual({ enabled: false, host: '', port: 0, hostKeySha256: null });
+    signed.mockResolvedValue(bytes({ enabled: true, host: 'fw.example', port: 2222, host_key_sha256: 'SHA256:abc' }));
+    expect(await fetchSshAccess('org')).toEqual({ enabled: true, host: 'fw.example', port: 2222, hostKeySha256: 'SHA256:abc' });
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-access');
+    signed.mockResolvedValue(bytes({ enabled: true, host: 'fw.example', port: 2222, host_key_sha256: null }));
+    expect((await fetchSshAccess('org')).hostKeySha256).toBeNull();
+  });
+
+  it('asks from a sorted list inside a window, and reads the one-time password out of the answer', async () => {
+    signed.mockResolvedValue(
+      bytes({ grant: 'G1', password: 'pw-shown-once', sftp_user: 'wsftp', scp_user: 'wscp', sftp_url: 'sftp://wsftp@h:2222/a.tgz', scp_url: 'scp://wscp@h:2222/a.tgz', file: 'a.tgz', host: 'h', port: 2222, host_key_sha256: 'SHA256:abc', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 77 }),
+    );
+    const g = await issueSshGrant('org', 'I1', 'W1', ['10.1.0.0/24', '10.0.0.5']);
+    expect(g).toMatchObject({ grant: 'G1', password: 'pw-shown-once', sftpUser: 'wsftp', scpUser: 'wscp', file: 'a.tgz', expiresAtUnix: 77, allowedSources: ['10.0.0.5/32'] });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/I1/ssh-grants', expect.anything());
+    const body = new TextDecoder().decode(signed.mock.calls.at(-1)![2] as Uint8Array);
+    expect(body).toBe('{"allowed_sources":["10.0.0.5","10.1.0.0/24"],"window":"W1"}\n');
+  });
+});
+
+describe('SCP/SFTP grants in use (Steward)', () => {
+  it('reads a plan\'s grants by plan, so one still ending after Done (a closed window) is still listed', async () => {
+    const base = { image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 };
+    signed.mockResolvedValue(bytes({ grants: [{ ...base, grant: 'G1', ending: true }] }));
+    const got = await listSshGrantsForPlan('org', 'D1', 'P:1');
+    expect(got.map((g) => [g.grant, g.ending])).toEqual([['G1', true]]);
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-grants/plan/D1/P%3A1');
+  });
+
+  it('reads a grant that is still ending and one the helper could not make, and Done\'s count', async () => {
+    const base = { image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 };
+    signed.mockResolvedValue(bytes({ grants: [{ ...base, grant: 'G1', ending: true }, { ...base, grant: 'G2', failed: 'image could not be copied' }, { ...base, grant: 'G3', failed: 42 }] }));
+    const got = await listSshGrants('org', 'W1');
+    expect(got.map((g) => [g.grant, g.ending, g.failed])).toEqual([['G1', true, null], ['G2', false, 'image could not be copied'], ['G3', false, null]]);
+    signed.mockResolvedValue(bytes({ closed: true, urls_voided: 2, ssh_still_ending: 1 }));
+    expect(await closeFirmwareWindow('org', 'D1', 'P1')).toEqual({ closed: true, urlsVoided: 2, sshStillEnding: 1 });
+    signed.mockResolvedValue(bytes({ closed: true, urls_voided: 0 }));
+    expect((await closeFirmwareWindow('org', 'D1', 'P1')).sshStillEnding).toBe(0);
+  });
+
+  it('reads the live ones without any secret, and ends one', async () => {
+    signed.mockResolvedValue(bytes({ grants: [{ grant: 'G1', image: 'I1', sftp_user: 'wa', scp_user: 'wb', allowed_sources: ['10.0.0.5/32'], expires_at_unix: 9, issued_at_unix: 3 }] }));
+    expect(await listSshGrants('org', 'W1')).toEqual([{ grant: 'G1', image: 'I1', sftpUser: 'wa', scpUser: 'wb', allowedSources: ['10.0.0.5/32'], expiresAtUnix: 9, issuedAtUnix: 3, ending: false, failed: null }]);
+    expect(signed).toHaveBeenCalledWith('GET', '/organisations/org/firmware/ssh-grants/W1');
+    signed.mockResolvedValue(bytes({ ended: true }));
+    expect(await endSshGrant('org', 'G1')).toEqual({ ended: true });
+    expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/ssh-grants/G1/end');
+    signed.mockResolvedValue(bytes({ ended: false }));
+    expect(await endSshGrant('org', 'G1')).toEqual({ ended: false });
+  });
+});
+
 describe('firmware windows', () => {
   it('opens one for a plan in a design, and says when it ends', async () => {
     signed.mockResolvedValue(bytes({ window: 'W1', expires_at_unix: 99, opened_seq: 4, design: 'D1', plan: 'p' }));
@@ -281,7 +341,7 @@ describe('firmware windows', () => {
   });
   it('closes it and counts the links that stopped working', async () => {
     signed.mockResolvedValue(bytes({ closed: true, urls_voided: 2 }));
-    expect(await closeFirmwareWindow('org', 'D1', 'p')).toEqual({ closed: true, urlsVoided: 2 });
+    expect(await closeFirmwareWindow('org', 'D1', 'p')).toEqual({ closed: true, urlsVoided: 2, sshStillEnding: 0 });
     expect(signed).toHaveBeenCalledWith('POST', '/organisations/org/firmware/windows/close', expect.anything());
   });
   it('lists the windows open in a design', async () => {
