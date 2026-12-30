@@ -1,4 +1,4 @@
-# Running Fathom — 2026-09-21, links checked 2026-10-23
+# Running Fathom — 2026-09-21, links checked 2026-10-23, read against main 2026-12-22
 
 Two ways to start it: **Docker Compose**, one published port behind your own reverse proxy, which
 CI runs end to end on every push (image built, stack up, the first operator's setup password
@@ -8,8 +8,10 @@ who can invite people.
 
 **Read `docs/STATE.md` for what is and is not built.** In short: you sign in, land on Home, draw a
 network on one canvas (racks, devices, ports, cables, free boxes), paste a device config through the
-redaction gate, keep inventory, notes and docs, run Checks, print, and share a design read-only. Not
-there yet: mail, the credential vault, live devices.
+redaction gate, keep inventory, notes and docs, run Checks, print, and share a design read-only.
+Mail (once you set SMTP), the password vault and reading a device a person points it at are there
+too, each off until someone turns it on. Not there: private notes and anything that watches the
+network on its own (see "What does not work yet").
 
 ---
 
@@ -19,8 +21,10 @@ there yet: mail, the credential vault, live devices.
   the same machine.
 - **Rust**, the version `rust-toolchain.toml` pins. `rustup toolchain install` reads it.
 - **Node 22 or newer**, for the browser client.
-- **Two 32-byte keys.** Instructions below. Losing them loses the data; there is no recovery path
-  and that is deliberate (ADR-0043).
+- **Two 32-byte keys to start with** (`master.key` and `chain.key`), instructions below. Losing them
+  loses the data; there is no recovery path and that is deliberate (ADR-0043). Backups and logins
+  Fathom itself may use have keys of their own, `backup.key` and `vault.key`; Compose makes all four
+  (see "Update the compose file with the image", and `docs/OPERATING.md`, "The key file").
 
 ---
 
@@ -159,8 +163,8 @@ time), or from `FATHOM_ADMIN_HOSTS` / `FATHOM_ADMIN_SOURCES` in the environment,
 whatever the console has set and make its form read-only when they do. See "Where the operator
 console answers" below.
 
-**Recovery**, until SMTP is set in the console (the mail client itself is not built — see "What does
-not work yet"): `fathom-server recover-operator <address>`, run on the host where the key volume is
+**Recovery**, until SMTP is set in the console (mail is built, ADR-0085; it just has no server to
+send through until you give it one): `fathom-server recover-operator <address>`, run on the host where the key volume is
 mounted. It works for an operator who already exists — it mints no new operator — prints a one-shot
 ten-minute setup code to stdout, and every use is sealed on the site chain and banners every
 operator's session for seven days. `docs/OPERATING.md` has the drill. `reissue-bootstrap-token` is

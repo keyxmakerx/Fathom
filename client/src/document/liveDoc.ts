@@ -327,6 +327,7 @@ const PANEL_LABELS: Readonly<Record<string, string>> = {
   'Device.role': 'role',
   'Device.management_address': 'mgmt address',
   'Chassis.serial': 'serial',
+  'Chassis.hostname': 'unit name',
   'Chassis.model': 'model',
   'Rack.row': 'row',
   'Rack.bay': 'bay',

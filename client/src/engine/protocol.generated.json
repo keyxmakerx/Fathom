@@ -84,7 +84,8 @@
     "FACE_DOCKER_CONTAINER": 46,
     "FACE_DOCKER_NOTE": 47,
     "FACE_GUARD": 48,
-    "FACE_BARCODE": 49
+    "FACE_BARCODE": 49,
+    "FACE_JOIN": 50
   },
   "faceColumns": {
     "FACE_HEADER": ["kind_label", "column_1", "column_2", "column_3", "column_4", "column_5", "column_6", "opinions"],
@@ -136,7 +137,8 @@
     "FACE_DOCKER_CONTAINER": ["name", "networks", "ports", "", "", "", "", ""],
     "FACE_DOCKER_NOTE": ["kind", "what", "why", "", "", "", "", ""],
     "FACE_GUARD": ["code", "element", "field", "words", "", "", "", ""],
-    "FACE_BARCODE": ["format", "text", "", "", "", "", "", ""]
+    "FACE_BARCODE": ["format", "text", "", "", "", "", "", ""],
+    "FACE_JOIN": ["outcome", "kind", "name", "node", "", "", "", ""]
   },
   "errors": {
     "ERR_UNKNOWN_OP": 1,

@@ -155,6 +155,7 @@ async fn serve() -> Result<ExitCode, ExitCode> {
         client_address: client_address.clone(),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
+        picture_count_budget: fathom_server::picture_count::Budget::STANDARD,
         ai_connector,
         termix: config.termix.clone(),
         device_reader: device_reader.clone(),

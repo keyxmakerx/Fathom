@@ -71,6 +71,17 @@ pub(crate) fn write_field(
     record: fathom_graph::ProvenanceRecord,
     nodes: &[NodeId],
 ) -> Result<(), WriteError> {
+    let value = bound_any(element, assertion, nodes)?;
+    graph.set_field_boxed(element, assertion.key, value, record)
+}
+
+/// The store value an assertion holds, with every fragment index swapped for the store id
+/// `nodes` gives it: what `write_field` writes, and what a unit's join compares (`unit.rs`).
+pub(crate) fn bound_any(
+    element: ElementId,
+    assertion: &FieldAssertion,
+    nodes: &[NodeId],
+) -> Result<Box<dyn core::any::Any>, WriteError> {
     // A fragment index becomes the store id minted for it. `validate` proved
     // every index in range, so the error arm is unreachable, not assumed.
     let node = |at: FragNodeId| {
@@ -80,7 +91,6 @@ pub(crate) fn write_field(
             .map(|n| fathom_id::NodeId(n.ulid))
             .ok_or(WriteError::UnknownElement { element })
     };
-    let key = assertion.key;
     // ONE call, through the boxed door, rather than one `set_field::<T>` per
     // variant.
     //
@@ -180,5 +190,5 @@ pub(crate) fn write_field(
         }
         BoundValue::NatAction(v) => Box::new(v.clone()),
     };
-    graph.set_field_boxed(element, key, value, record)
+    Ok(value)
 }

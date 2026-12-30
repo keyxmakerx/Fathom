@@ -46,9 +46,11 @@ pub mod apply;
 pub mod mint;
 pub mod plan;
 pub mod prov;
+pub mod unit;
 
 pub use apply::{apply_into_device, apply_new_device, Unresolved, WeldError, WeldOutput};
 pub use mint::{Mint, MintError};
+pub use unit::{apply_as_unit, JoinOutcome, JoinRow, UnitJoin};
 
 use fathom_ir::generated::ir_types::{EdgeClass, EdgeKind, NodeKind};
 

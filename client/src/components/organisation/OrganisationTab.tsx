@@ -35,6 +35,7 @@ import { FirmwareSettingsPage } from './FirmwareSettingsPage';
 import { DeviceReadingPage } from './DeviceReadingPage';
 import { LogShippingPage } from './LogShippingPage';
 import { MailPage } from './MailPage';
+import { PicturesPage } from './PicturesPage';
 import { isOrganisationOnly, shownRail, type StewardPage } from './stewardRail';
 import { SideRail } from '../ui/SideRail';
 import { OrgTagsPage } from './OrgTagsPage';
@@ -65,6 +66,7 @@ type Page =
   | { kind: 'device-reading' }
   | { kind: 'tags' }
   | { kind: 'log-shipping' }
+  | { kind: 'pictures' }
   | { kind: 'order-types' }
   | { kind: 'ip-plan' }
   | { kind: 'mail' };
@@ -260,6 +262,7 @@ export function OrganisationTab({ organisation, scopes, onCreateScope, scopeForm
     if (page.kind === 'device-reading') return <DeviceReadingPage organisationId={org} />;
     if (page.kind === 'tags') return <OrgTagsPage organisationId={org} />;
     if (page.kind === 'log-shipping') return <LogShippingPage organisationId={org} />;
+    if (page.kind === 'pictures') return <PicturesPage organisationId={org} />;
     if (page.kind === 'order-types') return <OrderTypesPage organisationId={org} />;
     if (page.kind === 'ip-plan') {
       const everyone = people.status === 'ready' ? people.value.people : [];

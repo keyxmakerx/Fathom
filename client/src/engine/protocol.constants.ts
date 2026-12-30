@@ -133,6 +133,8 @@ export const FACES = {
   FACE_GUARD: 48,
   /** `OP_BARCODE`'s one row: the format (`code_128`, `code_39`, `ean_13`, `upc_a`) and the text read. */
   FACE_BARCODE: 49,
+  /** `OP_PASTE_INTO` into an HA pair that holds a unit (#444): outcome (`agrees`, `differs`, `own`, `only`), kind, name, the pair's node id. */
+  FACE_JOIN: 50,
 } as const;
 
 /** `protocol.rs`'s `ERR_*` codes carried on a `KIND_ERROR` (0) reply. */

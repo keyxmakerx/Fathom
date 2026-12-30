@@ -3,7 +3,8 @@
 //! credential key the BIG-IP reader knows, in the place tmsh prints it. Whatever surrounds it,
 //! no piece of the secret may survive the gate. Its seventh round widened the shapes (one-line
 //! objects whose quotes run over lines, terminal wraps, CRLF, tabs, `\"`, comments, typed
-//! `create`, deeper nesting) and the keys. 10,000 fixed cases run in CI, then 10,000 from a seed
+//! `create`, deeper nesting) and the keys. The seeds that once found a leak and 10,000 fixed
+//! cases run in CI, then 10,000 from a seed
 //! drawn per run and printed; set `FATHOM_BIGIP_CASES` to run more, and `FATHOM_BIGIP_SEED` to
 //! replay one.
 //!
@@ -405,6 +406,46 @@ fn paste(rng: &mut Rng, s: &str) -> (String, BTreeSet<String>) {
                 _ => format!("{block}{self_ip}{planted}"),
             };
         }
+        // The security round on #540: HA pairs, with the secret as a value a group's line binds no
+        // field from, as a unit-id or failback value, as a type, as a member, and in text and
+        // lists the reader does not read. A secret in a name the reader keeps as a name (a group's
+        // own) is not planted: a name is kept as written.
+        if rng.chance(2) {
+            let id = 1 + n % 15;
+            let group = format!(
+                "cm device-group /Common/pair{n} {{\n    type sync-failover\n}}\ncm traffic-group /Common/tg{n} {{\n    auto-failback-enabled disabled\n    unit-id {id}\n}}\nnet self /Common/f{n} {{\n    address 10.4.{n}.2/24\n    traffic-group /Common/tg{n}\n}}\n"
+            );
+            allowed.extend(group.split_whitespace().map(str::to_owned));
+            let local = "cm traffic-group /Common/traffic-group-local-only {";
+            let planted = match rng.below(9) {
+                0 => format!("{local}\n    unit-id {s}\n}}\n"),
+                1 => format!("{local}\n    auto-failback-enabled {s}\n}}\n"),
+                2 => format!("cm traffic-group /Common/tx{n} {{\n    unit-id {s}\n}}\n"),
+                3 => format!("cm traffic-group /Common/tx{n} {{\n    auto-failback-enabled {s}\n}}\n"),
+                4 => format!("cm device-group /Common/dx{n} {{\n    type {s}\n}}\n"),
+                5 => format!("cm device-group /Common/dx{n} {{\n    devices {{\n        /Common/{s} {{ }}\n    }}\n    type sync-failover\n}}\n"),
+                6 => format!("cm device-group /Common/dx{n} {{\n    description \"{s}\"\n    type sync-failover\n}}\n"),
+                7 => format!("cm traffic-group /Common/tx{n} {{\n    ha-order {{ /Common/{s} }}\n    unit-id {id}\n}}\n"),
+                _ => format!("net self /Common/f{n} {{\n    traffic-group /Common/tg{n}\n    traffic-group {s}\n}}\n"),
+            };
+            let head = planted.lines().next().unwrap_or_default();
+            allowed.extend([
+                "unit-id".to_owned(),
+                id.to_string(),
+                "type".to_owned(),
+                "sync-failover".to_owned(),
+            ]);
+            allowed.extend(
+                head.split_whitespace()
+                    .filter(|w| !w.contains(s))
+                    .map(str::to_owned),
+            );
+            return if rng.chance(2) {
+                format!("{planted}{group}")
+            } else {
+                format!("{group}{planted}")
+            };
+        }
         if rng.chance(5) {
             let t = format!("net vlan /Common/v{n} {{\n    tag {}\n}}\n", 1 + n);
             allowed.extend(t.split_whitespace().map(str::to_owned));
@@ -491,6 +532,14 @@ fn kept(stored: &str, s: &str) -> bool {
         .any(|p| joined.contains(p))
 }
 
+/// Seeds that once kept a secret, run first on every run. A change to the generator changes what
+/// a seed draws, so each also has a written case in `tests/bigip.rs`.
+const REGRESSIONS: &[u64] = &[
+    // Main at b2b5e592: a repeated `net self` block's second `traffic-group` kept the password
+    // (`a_repeated_self_block_keeps_no_second_traffic_group` in tests/bigip.rs).
+    1_797_971_350_735_088_162,
+];
+
 /// Runs the cases from `seeds` and returns what any kept, at most five.
 fn run(dict: &Dictionary, seeds: impl Iterator<Item = u64>) -> Vec<String> {
     let mut leaks = Vec::new();
@@ -531,7 +580,7 @@ fn a_planted_secret_never_survives_a_generated_paste() {
     }
     // The fixed seeds, the same on every run, then as many again from a seed this run draws,
     // printed so that a failure can be replayed with FATHOM_BIGIP_SEED.
-    let mut leaks = run(&dict, 1..=cases);
+    let mut leaks = run(&dict, REGRESSIONS.iter().copied().chain(1..=cases));
     let base = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos() as u64)
@@ -541,4 +590,129 @@ fn a_planted_secret_never_survives_a_generated_paste() {
         leaks = run(&dict, base..base + cases);
     }
     assert!(leaks.is_empty(), "{}", leaks.join("\n=====\n"));
+}
+
+/// #540's final check: for every key the reader takes one value of, a second line giving it a
+/// secret, after a first line that said anything (nothing, an empty or spaced quote, a block, a
+/// name outside ASCII, a name, a number, a word the device itself prints), in one block, in the
+/// block said again, and in the whole paste said twice. The second line never survives.
+#[test]
+fn a_second_line_for_a_one_value_key_never_keeps_a_secret() {
+    let dict =
+        Dictionary::load_platform(&repo_root(), "bigip").expect("the bigip dictionary loads");
+    let paths = fathom_ingest::bigip::one_value_paths(&dict);
+    // The keys the final check named are among them, so the family cannot quietly shrink.
+    for want in [
+        "net self $s traffic-group $t",
+        "net self $s vlan $v",
+        "sys global-settings hostname $h",
+    ] {
+        assert!(
+            paths.iter().any(|p| p.join(" ") == want),
+            "{want} is not a one-value key: {paths:?}"
+        );
+    }
+    // A wrapped line is compared by its first words alone, so no key may be longer.
+    for p in &paths {
+        assert!(
+            p.len() <= fathom_ingest::bigip::WRAPPED_WORDS,
+            "{} is longer than a wrapped line is compared",
+            p.join(" ")
+        );
+    }
+    let firsts = [
+        "",
+        "\"\"",
+        "\"two words\"",
+        "{ }",
+        "é-x",
+        "v1",
+        "/Common/v1",
+        "traffic-group-local-only",
+        "0",
+        "enabled",
+    ];
+    let mut rng = Rng(0x5eed_0540);
+    let mut leaks = Vec::new();
+    let mut cases = 0;
+    for path in &paths {
+        // The object: words up to its last name; the key: the words after it up to the value.
+        // The object: the words up to its last name; the key: the words after it, up to the
+        // value. A path with a name inside its key (a pool's member) is not one this family
+        // writes.
+        let key_end = path.iter().rposition(|w| !w.starts_with('$')).unwrap_or(0);
+        let object_end = path[..key_end]
+            .iter()
+            .rposition(|w| w.starts_with('$'))
+            .map_or(0, |i| i + 1);
+        if path[object_end..=key_end]
+            .iter()
+            .any(|w| w.starts_with('$'))
+        {
+            continue;
+        }
+        let head: Vec<String> = path[..object_end]
+            .iter()
+            .map(|w| match w.as_str() {
+                "$i" => "1.1".to_owned(),
+                w if w.starts_with('$') => "/Common/o1".to_owned(),
+                w => w.to_owned(),
+            })
+            .collect();
+        let quoted_head: Vec<String> = head
+            .iter()
+            .map(|w| {
+                if w == "/Common/o1" {
+                    "\"/Common/o1\"".to_owned()
+                } else {
+                    w.clone()
+                }
+            })
+            .collect();
+        let head = head.join(" ");
+        let quoted_head = quoted_head.join(" ");
+        let key = path[object_end..=key_end].join(" ");
+        let long = format!("password {}", "x".repeat(120));
+        for first in firsts {
+            for layout in 0..6 {
+                let s = secret(&mut rng);
+                let one = format!("{key} {first}").trim_end().to_owned();
+                let two = format!("{key} {s}");
+                let block_of = |head: &str, lines: &[&str]| {
+                    let body: String = lines.iter().map(|l| format!("    {l}\n")).collect();
+                    format!("{head} {{\n{body}}}\n")
+                };
+                let block = |lines: &[&str]| block_of(&head, lines);
+                // #560's shapes: both on one line; the object named quoted, then not; and the
+                // first line after a long one, destroyed as its wrapped rest.
+                let both = format!("{one} {two}");
+                let text = match layout {
+                    0 => block(&[&one, &two]),
+                    1 => format!("{}{}", block(&[&one]), block(&[&two])),
+                    2 => block(&[&one, &two]).repeat(2),
+                    3 => block(&[&both]),
+                    4 => format!("{}{}", block_of(&quoted_head, &[&one]), block(&[&two])),
+                    _ => block(&[&long, &one, &two]),
+                };
+                let mut allowed: BTreeSet<String> = BTreeSet::new();
+                allowed.extend(head.split_whitespace().map(str::to_owned));
+                allowed.extend(quoted_head.split_whitespace().map(str::to_owned));
+                allowed.extend(long.split_whitespace().map(str::to_owned));
+                allowed.extend(one.split_whitespace().map(str::to_owned));
+                let out = ingest_bigip(text.as_bytes(), &dict).expect("within the caps");
+                let stored = out.capture.text();
+                let stray = strays(stored, &allowed);
+                cases += 1;
+                if kept(stored, &s) || !stray.is_empty() {
+                    leaks.push(format!("{text}---\n{stored}\nstray: {stray:?}"));
+                }
+            }
+        }
+    }
+    assert!(cases > 100, "only {cases} cases");
+    assert!(
+        leaks.is_empty(),
+        "{}",
+        leaks[..leaks.len().min(5)].join("\n=====\n")
+    );
 }

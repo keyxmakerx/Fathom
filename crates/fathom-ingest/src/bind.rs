@@ -76,7 +76,7 @@ pub struct PendingEdge {
     pub prov: BindProv,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PendingTarget {
     ByName {
         kind: NodeKind,
@@ -215,6 +215,8 @@ pub enum BoundNextHop {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Deferred {
+    /// The statement, by its place in the slice bound, that asked for the edge.
+    stmt: usize,
     kind: EdgeKind,
     from: FragNodeId,
     target: PendingTarget,
@@ -243,11 +245,22 @@ struct Builder {
     /// (kind index, owner, key text) -> node. A BTreeMap, never a HashMap:
     /// iteration order is part of the output (invariant 9).
     index: BTreeMap<(usize, Option<u32>, String), FragNodeId>,
+    /// The same nodes by (kind index, key text, owner), for [`Builder::find`]: a lookup by
+    /// name is then a range, not a walk over every node (the security round on #540: 20,000
+    /// self IPs naming undefined traffic groups took 46 s).
+    by_name: BTreeMap<(usize, String, Option<u32>), FragNodeId>,
     deferred: Vec<Deferred>,
     hops: Vec<DeferredHop>,
     /// Edges between two nodes the same statement bound (`to: { node: n0 }`):
     /// nothing to resolve, so they skip the deferred pass.
     local_edges: Vec<FragEdge>,
+    /// The statement each of `local_edges` came from.
+    local_stmts: Vec<usize>,
+    /// The statement being bound, by its place in the slice.
+    at: usize,
+    /// The statements that wrote something: a node made, a field it did not have, an edge
+    /// written or kept pending (#540's final check: only these are kept from a BIG-IP paste).
+    used: BTreeSet<usize>,
 }
 
 pub(crate) fn bind(
@@ -257,6 +270,50 @@ pub(crate) fn bind(
     dict: &Dictionary,
     outcomes: &mut [Outcome],
 ) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, None).0
+}
+
+/// [`bind`] for BIG-IP, where a second edge past a bound of one keeps the first. An HA unit
+/// gives one VLAN two self IPs, its own and the floating one, and `L3Interface` is `0..1` from
+/// the VLAN: without this the store refuses the whole paste. Only the edge is not written; the
+/// line and its nodes stand. A second edge to a name the paste never defines (a second
+/// `traffic-group` on one self) is not written either, and its line is left unread and added to
+/// `unread`, so the allowlist destroys the whole line. Not shared: on Junos the last value set
+/// wins, so keeping the first would be wrong there (the security round on #540).
+pub(crate) fn bind_keep_first(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    unread: &mut BTreeSet<u32>,
+) -> Fragment {
+    bind_with(tree, stmts, matches, dict, outcomes, Some(unread)).0
+}
+
+/// [`bind_keep_first`], and which statements, by their place in `stmts`, wrote something: a
+/// node made, a field the node did not have, an edge written or kept pending. A statement that
+/// repeats a value, conflicts with one, or asks for an edge past a bound wrote nothing.
+pub(crate) fn bind_keep_first_used(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    unread: &mut BTreeSet<u32>,
+) -> (Fragment, BTreeSet<usize>) {
+    bind_with(tree, stmts, matches, dict, outcomes, Some(unread))
+}
+
+fn bind_with(
+    tree: &StmtTree,
+    stmts: &[Stmt],
+    matches: &[Match],
+    dict: &Dictionary,
+    outcomes: &mut [Outcome],
+    mut unread: Option<&mut BTreeSet<u32>>,
+) -> (Fragment, BTreeSet<usize>) {
+    let keep_first = unread.is_some();
     let mut b = Builder {
         nodes: vec![FragNode {
             kind: NodeKind::Device,
@@ -264,12 +321,20 @@ pub(crate) fn bind(
             fields: Vec::new(),
         }],
         index: BTreeMap::new(),
+        by_name: BTreeMap::new(),
         deferred: Vec::new(),
         hops: Vec::new(),
         local_edges: Vec::new(),
+        local_stmts: Vec::new(),
+        at: 0,
+        used: BTreeSet::new(),
     };
     b.index.insert(
         (NodeKind::Device.index(), None, String::new()),
+        FragNodeId(0),
+    );
+    b.by_name.insert(
+        (NodeKind::Device.index(), String::new(), None),
         FragNodeId(0),
     );
 
@@ -311,6 +376,7 @@ pub(crate) fn bind(
         if quarantined {
             continue;
         }
+        b.at = idx;
         bind_statement(&mut b, tree, dict, stmt, m, outcomes);
     }
 
@@ -344,12 +410,30 @@ pub(crate) fn bind(
     // 14 §7.3's deferred resolution, restricted to the fragment: scope is
     // pinned `Fragment`, so unresolved is always Pending, never Broken.
     let mut edges: Vec<FragEdge> = Vec::new();
-    for edge in std::mem::take(&mut b.local_edges) {
-        if !edges.iter().any(|e| same_edge(e, &edge)) {
-            edges.push(edge);
+    let mut bounds = Bounds::default();
+    let local_stmts = std::mem::take(&mut b.local_stmts);
+    for (edge, at) in std::mem::take(&mut b.local_edges)
+        .into_iter()
+        .zip(local_stmts)
+    {
+        let said = bounds.said(&edges, &edge);
+        if said || keep_first && bounds.over(&edge) {
+            if !said {
+                // Past a bound, between nodes the statements made: every name in it is a node's
+                // (an HA unit's floating self IP names its VLAN as the unit's own does).
+                b.used.insert(at);
+            }
+            continue;
         }
+        bounds.add(&edge);
+        edges.push(edge);
+        b.used.insert(at);
     }
+    let mut pending_stmts: Vec<usize> = Vec::new();
     let mut pending: Vec<PendingEdge> = Vec::new();
+    // Which pending edges each (kind, from, target) has, so a duplicate is found among those
+    // alone: one `from` with many targets (a self with many traffic groups) is not walked.
+    let mut pending_from: BTreeMap<(usize, u32, PendingTarget), Vec<usize>> = BTreeMap::new();
     let deferred_all = std::mem::take(&mut b.deferred);
     for deferred in &deferred_all {
         let found = resolve(&b, &deferred.target).or_else(|| {
@@ -368,8 +452,16 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !edges.iter().any(|e| same_edge(e, &edge)) {
+                let said = bounds.said(&edges, &edge);
+                if !(said || keep_first && bounds.over(&edge)) {
+                    bounds.add(&edge);
                     edges.push(edge);
+                    b.used.insert(deferred.stmt);
+                } else if !said {
+                    // Past a bound, to a node the bound statements define: the name is one the
+                    // paste gives an object, so the line says nothing that is not read elsewhere
+                    // (an HA unit's floating self IP names its VLAN as the unit's own does).
+                    b.used.insert(deferred.stmt);
                 }
             }
             None if deferred.also == Some(NodeKind::AddressSet) => {
@@ -400,9 +492,11 @@ pub(crate) fn bind(
                         fields: deferred.fields.clone(),
                         prov: deferred.prov,
                     };
-                    if !edges.iter().any(|e| same_edge(e, &edge)) {
+                    if !bounds.said(&edges, &edge) {
+                        bounds.add(&edge);
                         edges.push(edge);
                     }
+                    b.used.insert(deferred.stmt);
                     if let Some(o) = outcomes.get_mut(deferred.prov.line.0 as usize) {
                         o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
                     }
@@ -416,18 +510,109 @@ pub(crate) fn bind(
                     fields: deferred.fields.clone(),
                     prov: deferred.prov,
                 };
-                if !pending.iter().any(|e| same_pending(e, &edge)) {
+                // Past a bound of one, a repeat is not folded into the edge it repeats: only the
+                // first stands below, so a repeat of a later one is not kept for being a repeat.
+                let bounded = keep_first && out_bound_one(edge.kind);
+                let from = pending_from
+                    .entry((edge.kind.index(), edge.from.0, edge.target.clone()))
+                    .or_default();
+                if bounded
+                    || !from
+                        .iter()
+                        .any(|at| pending.get(*at).is_some_and(|e| same_pending(e, &edge)))
+                {
+                    from.push(pending.len());
                     pending.push(edge);
+                    pending_stmts.push(deferred.stmt);
                 }
             }
         }
     }
-
-    Fragment {
-        nodes: b.nodes,
-        edges,
-        pending,
+    if keep_first {
+        // An edge to a name the paste never defines does not count against the bound: every
+        // resolved edge was written above. Past a bound of one, a pending edge is not kept when
+        // its `from` already has a resolved one, or an earlier pending one; its line is unread.
+        let mut kept: Vec<PendingEdge> = Vec::new();
+        let mut kept_stmts: Vec<usize> = Vec::new();
+        for (edge, at) in pending.into_iter().zip(std::mem::take(&mut pending_stmts)) {
+            if out_bound_one(edge.kind) && !bounds.out.insert((edge.kind.index(), edge.from.0)) {
+                if let Some(o) = outcomes.get_mut(edge.prov.line.0 as usize) {
+                    o.outcome = LineOutcome::Unmapped { known_prefix: 0 };
+                }
+                if let Some(lines) = unread.as_deref_mut() {
+                    lines.insert(edge.prov.line.0);
+                }
+                continue;
+            }
+            kept.push(edge);
+            kept_stmts.push(at);
+        }
+        pending = kept;
+        pending_stmts = kept_stmts;
     }
+    b.used.extend(pending_stmts);
+
+    (
+        Fragment {
+            nodes: b.nodes,
+            edges,
+            pending,
+        },
+        b.used,
+    )
+}
+
+/// The `from` and `to` ends the written edges already use, for each kind with a bound of one,
+/// so a bound is checked without a walk over every edge.
+/// It also holds which written edges each (kind, from, to) has, so a duplicate is found among
+/// those alone and not by a walk over every edge (as for pending ones).
+#[derive(Default)]
+struct Bounds {
+    out: BTreeSet<(usize, u32)>,
+    inn: BTreeSet<(usize, u32)>,
+    from: BTreeMap<(usize, u32, u32), Vec<usize>>,
+    written: usize,
+}
+
+impl Bounds {
+    /// Whether `edge` is already written, as [`same_edge`] says.
+    fn said(&self, edges: &[FragEdge], edge: &FragEdge) -> bool {
+        self.from
+            .get(&(edge.kind.index(), edge.from.0, edge.to.0))
+            .is_some_and(|ats| {
+                ats.iter()
+                    .any(|at| edges.get(*at).is_some_and(|e| same_edge(e, edge)))
+            })
+    }
+
+    /// Would `edge` give its `from` more edges of its kind than the schema's upper bound, or its
+    /// `to` more than the inward one? Only a bound of one is checked: it is the only one a
+    /// statement-by-statement reader meets.
+    fn over(&self, edge: &FragEdge) -> bool {
+        let k = edge.kind.index();
+        (out_bound_one(edge.kind) && self.out.contains(&(k, edge.from.0)))
+            || (edge.kind.in_bound_l0().max == Some(1) && self.inn.contains(&(k, edge.to.0)))
+    }
+
+    /// Records `edge`, which the caller pushes onto the written edges next.
+    fn add(&mut self, edge: &FragEdge) {
+        let k = edge.kind.index();
+        self.from
+            .entry((k, edge.from.0, edge.to.0))
+            .or_default()
+            .push(self.written);
+        self.written += 1;
+        if out_bound_one(edge.kind) {
+            self.out.insert((k, edge.from.0));
+        }
+        if edge.kind.in_bound_l0().max == Some(1) {
+            self.inn.insert((k, edge.to.0));
+        }
+    }
+}
+
+fn out_bound_one(kind: EdgeKind) -> bool {
+    kind.out_bound_l0().max == Some(1)
 }
 
 fn same_edge(a: &FragEdge, b: &FragEdge) -> bool {
@@ -566,6 +751,9 @@ fn bind_statement(
         let owner = spec.owner.and_then(|o| local.get(o).copied());
         let (id, is_new) = b.upsert(kind, owner, &key);
         local.push(id);
+        if is_new {
+            b.used.insert(b.at);
+        }
         // Assign `ordinal` exactly once, at the moment the node is first
         // created — never on a later re-assertion, and never from the
         // statement's own line number, which would put the four different
@@ -584,6 +772,7 @@ fn bind_statement(
                     .saturating_sub(1) as u32;
                 if b.assert_node(id, FieldKey(k), BoundValue::U32(ordinal), prov, &mut diags) {
                     fields_written = fields_written.saturating_add(1);
+                    b.used.insert(b.at);
                 }
             }
         }
@@ -629,6 +818,7 @@ fn bind_statement(
                 Ok(value) => {
                     if b.assert_node(id, key_id, value, prov, &mut diags) {
                         fields_written = fields_written.saturating_add(1);
+                        b.used.insert(b.at);
                     }
                 }
                 Err(()) => diags.push(Diag::ValueUnparsed { key: key_id }),
@@ -685,14 +875,18 @@ fn bind_statement(
             }
         }
         match (local_to, target) {
-            (Some(to), _) => b.local_edges.push(FragEdge {
-                kind: spec.kind,
-                from,
-                to,
-                fields,
-                prov,
-            }),
+            (Some(to), _) => {
+                b.local_edges.push(FragEdge {
+                    kind: spec.kind,
+                    from,
+                    to,
+                    fields,
+                    prov,
+                });
+                b.local_stmts.push(b.at);
+            }
             (None, Some(target)) => b.deferred.push(Deferred {
+                stmt: b.at,
                 kind: spec.kind,
                 from,
                 target,
@@ -788,6 +982,8 @@ impl Builder {
             owner,
             fields: Vec::new(),
         });
+        self.by_name
+            .insert((kind.index(), key.to_owned(), index_key.1), id);
         self.index.insert(index_key, id);
         (id, true)
     }
@@ -808,10 +1004,13 @@ impl Builder {
         }
     }
 
+    /// The node of `kind` keyed `key` under any owner: the one with no owner, else the lowest,
+    /// as the walk over [`Builder::index`] in its order found it.
     fn find(&self, kind: NodeKind, key: &str) -> Option<FragNodeId> {
-        self.index
-            .iter()
-            .find(|((k, _, text), _)| *k == kind.index() && text == key)
+        self.by_name
+            .range((kind.index(), key.to_owned(), None)..)
+            .next()
+            .filter(|((k, text, _), _)| *k == kind.index() && text == key)
             .map(|(_, id)| *id)
     }
 }
@@ -1137,6 +1336,7 @@ fn scalar_value(dict: &Dictionary, ty: ValueTy, raw: &str) -> Result<BoundValue,
         ValueTy::VlanId => BoundValue::VlanId(parse(mapped)?),
         ValueTy::TzName => BoundValue::TzName(parse(mapped)?),
         ValueTy::U16 => BoundValue::U16(mapped.parse::<u16>().map_err(|_| ())?),
+        ValueTy::U8 => BoundValue::U8(mapped.parse::<u8>().map_err(|_| ())?),
         ValueTy::Ip4Addr => BoundValue::Ip4Addr(parse(mapped)?),
         ValueTy::IpAddr => BoundValue::IpAddr(parse(mapped)?),
         ValueTy::Asn => BoundValue::Asn(parse(mapped)?),

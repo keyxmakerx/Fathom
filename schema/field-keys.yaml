@@ -773,3 +773,7 @@ fields:
   # 0.53: a name on prefixes and ranges (AI first-fill, sign-off ai-ip-first-fill); keys 890-899 were set aside for this build
   IpamPrefix.name: 890
   IpamRange.name: 891
+  # 0.54: BIG-IP HA pairs (#444); keys 900-909 were set aside for this build
+  RedundancyGroup.name: 900
+  Chassis.hostname: 901
+  Device.ha_group: 902

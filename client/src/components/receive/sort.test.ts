@@ -48,7 +48,7 @@ function rig(opts: { apply?: { refused: string }; sort?: Refused; photo?: Refuse
     actor: 'acct-draw',
     storeFile: async (bytes: Uint8Array): Promise<StoredFile> => {
       calls.push(`store:${bytes.length}`);
-      return { fileId: 'f'.repeat(32), media: 'image', sha256: 'a'.repeat(64) };
+      return { fileId: 'f'.repeat(32), media: 'image', sha256: 'a'.repeat(64), size: bytes.length };
     },
     apply: async (next: Document) => {
       calls.push('apply');

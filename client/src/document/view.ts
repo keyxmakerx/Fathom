@@ -18,7 +18,7 @@ import { portSpeed } from './portSpeed';
 import { cableRunsOf, type CableRunView } from './cableRuns';
 import { cardOfPort, cardsOf, opticOf, type CardView, type Optic } from './cards';
 import { connectorTokenOf, isPortFace, type PortFace } from './compat';
-import { labelView, lineEnds, lineLabelOf, liveLabelNodes, liveLineNodes, pinOf } from './freeform';
+import { BOX_W, labelView, lineEnds, lineLabelOf, liveLabelNodes, liveLineNodes, pinOf } from './freeform';
 import type {
   CataloguePort,
   CatalogueFaceplate,
@@ -197,6 +197,9 @@ export interface ChassisView {
   id: string;
   deviceId: string;
   hostname: string;
+  /** #444: the name is this unit's own (`Chassis.hostname`, an HA pair's unit), so a rename
+   * renames the unit and not its pair's device. */
+  unitName?: true;
   model: string;
   vendor: string;
   positionU: number;
@@ -447,6 +450,23 @@ export interface ClosetView {
   lines: FreeLineView[];
   /** Text labels and areas. */
   labels: LabelView[];
+  /** #444: the HA pairs with two or more units on the canvas. */
+  pairs?: PairView[];
+}
+
+/** #444 option A: an HA pair whose units are free boxes. The canvas draws one band round its units
+ * when they sit together; its floating addresses sit on the band, not on a unit, because they
+ * belong to whichever unit is active. */
+export interface PairView {
+  deviceId: string;
+  /** The pair's name: its sync-failover group, without the partition (the trace's own rule). */
+  name: string;
+  /** The units' chassis ids, each a free box. */
+  unitIds: string[];
+  /** The traffic groups' names, in name order. */
+  groups: string[];
+  /** The floating addresses, without their prefix length, in order. */
+  floats: string[];
 }
 
 export interface FreeBoxView {
@@ -459,7 +479,13 @@ export interface FreeBoxView {
   x: number;
   y: number;
   portCount: number;
+  /** #444 (sign-off f5-ha-join-look, answer A): a unit of an HA pair that is not placed yet, drawn
+   * beside its pair's unit on the canvas until it is moved, or put in a rack. It has no pin. */
+  pairOf?: { id: string; name: string };
 }
+
+/** The space between a pair's unit on the canvas and its unit not placed yet. */
+const PAIR_GAP = 96;
 
 export interface FreeLineView {
   id: string;
@@ -895,12 +921,13 @@ function chassisView(
   const hasChassis = edgesIn(doc, chassisId, 'HasChassis')[0];
   const deviceId = hasChassis?.from ?? '';
   const deviceNode = deviceId ? findNode(doc, deviceId) : undefined;
-  const hostname = deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '';
+  const chassisFields = readChassisFields(chassisNode);
+  // A unit of an HA pair (#444) carries its own hostname; one chassis goes by its device's.
+  const hostname = chassisFields.hostname || (deviceNode ? (readDeviceFields(deviceNode).hostname ?? '') : '');
   const role = fieldString(deviceNode, 'Device.role');
   const managementAddress = fieldString(deviceNode, 'Device.management_address');
   const serial = fieldString(chassisNode, 'Chassis.serial');
 
-  const chassisFields = readChassisFields(chassisNode);
   const model = chassisFields.model ?? '';
   const catalogueModel = catalogueMatch(catalogue, model);
 
@@ -936,6 +963,7 @@ function chassisView(
     id: chassisId,
     deviceId,
     hostname,
+    ...(chassisFields.hostname ? { unitName: true as const } : {}),
     model,
     vendor: catalogueModel?.vendor ?? '',
     positionU: mounted ? (mountedFields?.positionU ?? 0) : 1,
@@ -1541,11 +1569,36 @@ export function viewOfAll(doc: Document, catalogue: CatalogueModel[]): AllPremis
 }
 
 /** The free boxes, lines and labels (`document/freeform.ts` writes them). */
-function freeViews(doc: Document, unplaced: readonly ChassisView[]): Pick<ClosetView, 'free' | 'lines' | 'labels'> {
+function freeViews(doc: Document, unplaced: readonly ChassisView[]): Pick<ClosetView, 'free' | 'lines' | 'labels' | 'pairs'> {
   const free: FreeBoxView[] = [];
   for (const c of unplaced) {
     const pin = pinOf(doc, c.id);
     if (pin) free.push({ id: c.id, hostname: c.hostname, role: c.role, model: c.model, x: pin.x, y: pin.y, portCount: c.ports.length });
+  }
+  // #444: a unit with no pin whose pair has a unit on the canvas is drawn beside it, one box along
+  // for each such unit, until a move pins it or a rack takes it. Inventory still lists it as not placed.
+  const pinned = new Map(free.map((f) => [f.id, f]));
+  const along = new Map<string, number>();
+  for (const c of unplaced) {
+    if (pinned.has(c.id)) continue;
+    const device = edgesIn(doc, c.id, 'HasChassis')[0]?.from;
+    if (!device) continue;
+    const pair = edgesOut(doc, device, 'HasChassis')
+      .map((e) => pinned.get(e.to))
+      .find((f) => f !== undefined);
+    if (!pair) continue;
+    const n = (along.get(pair.id) ?? 0) + 1;
+    along.set(pair.id, n);
+    free.push({
+      id: c.id,
+      hostname: c.hostname,
+      role: c.role,
+      model: c.model,
+      x: pair.x + n * (BOX_W + PAIR_GAP),
+      y: pair.y,
+      portCount: c.ports.length,
+      pairOf: { id: pair.id, name: pair.hostname },
+    });
   }
   const freeIds = new Set(free.map((f) => f.id));
   const lines: FreeLineView[] = [];
@@ -1558,7 +1611,59 @@ function freeViews(doc: Document, unplaced: readonly ChassisView[]): Pick<Closet
     const v = labelView(doc, n);
     if (v) labels.push(v);
   }
-  return { free, lines, labels };
+  return { free, lines, labels, pairs: pairViews(doc, free) };
+}
+
+/** A device's group without its partition (`/Common/dg-web` is `dg-web`). */
+function groupName(group: string): string {
+  return group.split('/').filter((p) => p !== '').pop() ?? group;
+}
+
+/** #444: the HA pair a device is, if it is one: it names its sync-failover group, and two or more of
+ * its chassis carry their own names, as the join writes them (`crates/fathom-inventory/src/trace.rs`'s
+ * `pair_of`, the trace's own rule). `name` is the group's, without the partition; the device's own
+ * hostname is its first unit's, so naming the pair by it would name a unit. */
+export function haPairOf(doc: Document, deviceId: string): { name: string; unitIds: string[] } | null {
+  const group = fieldString(findNode(doc, deviceId), 'Device.ha_group');
+  if (!group) return null;
+  const unitIds = edgesOut(doc, deviceId, 'HasChassis')
+    .map((e) => findNode(doc, e.to))
+    .filter((c): c is GraphNode => c !== undefined && c.absentSince === undefined && fieldString(c, 'Chassis.hostname') !== null)
+    .map((c) => c.id);
+  return unitIds.length >= 2 ? { name: groupName(group), unitIds } : null;
+}
+
+/** #444: each HA pair ([`haPairOf`]) with two or more units among the free boxes. */
+function pairViews(doc: Document, free: readonly FreeBoxView[]): PairView[] {
+  const onCanvas = new Set(free.map((f) => f.id));
+  const out: PairView[] = [];
+  const seen = new Set<string>();
+  for (const f of free) {
+    const deviceId = edgesIn(doc, f.id, 'HasChassis')[0]?.from;
+    if (!deviceId || seen.has(deviceId)) continue;
+    seen.add(deviceId);
+    const pair = haPairOf(doc, deviceId);
+    const unitIds = pair ? pair.unitIds.filter((id) => onCanvas.has(id)) : [];
+    if (!pair || unitIds.length < 2) continue;
+    const groups: string[] = [];
+    const floats: string[] = [];
+    for (const rg of edgesOut(doc, deviceId, 'HasRedundancyGroup')) {
+      const node = findNode(doc, rg.to);
+      if (!node || node.absentSince !== undefined) continue;
+      const name = fieldString(node, 'RedundancyGroup.name');
+      if (name) groups.push(groupName(name));
+      for (const fl of edgesIn(doc, rg.to, 'FloatsIn')) {
+        for (const a of edgesOut(doc, fl.from, 'HasAddress')) {
+          const value = fieldString(findNode(doc, a.to), 'Address.value');
+          if (value) floats.push(value.split('/')[0]!);
+        }
+      }
+    }
+    groups.sort((a, b) => a.localeCompare(b));
+    floats.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    out.push({ deviceId, name: pair.name, unitIds, groups, floats: [...new Set(floats)] });
+  }
+  return out;
 }
 
 /** A `Chassis` node with no live `MountedIn`/`SitsOn`/`FixedTo` at all — the

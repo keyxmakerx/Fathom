@@ -3479,7 +3479,7 @@ impl OperatorStore {
         let first_version = tx
             .query_opt(
                 "SELECT 1 FROM site_settings_versions \
-                  WHERE key = $1 AND applied_at IS NOT NULL AND cancelled_at IS NULL",
+                  WHERE key = $1 AND applied_at IS NOT NULL AND cancelled_at IS NULL LIMIT 1",
                 &[&key],
             )
             .await?
@@ -3897,7 +3897,8 @@ impl OperatorStore {
 
         // The entry's sealed metadata must name this row's (id, key, value_digest,
         // effective_at), compared as canonical bytes so an extra field or different
-        // spelling does not pass.
+        // spelling does not pass. The request's addresses, which `chains::append_site` adds
+        // when the entry is written inside one, are the only thing set aside.
         let expected = entry_metadata(
             EntryType::SettingApplied,
             &[
@@ -3916,7 +3917,7 @@ impl OperatorStore {
                 ("single_operator", Json::Bool(row.facts.single_operator)),
             ],
         );
-        if entry.metadata != expected {
+        if chains::without_origin(&entry.metadata) != expected {
             return Err(OperatorError::Unverifiable("settings sealed entry"));
         }
 
@@ -4027,7 +4028,7 @@ impl OperatorStore {
             .query_opt(
                 "SELECT 1 FROM site_settings_versions \
                   WHERE key = $1 AND id <> $2 AND applied_at IS NOT NULL \
-                    AND cancelled_at IS NULL",
+                    AND cancelled_at IS NULL LIMIT 1",
                 &[&row.facts.key, &row.facts.id],
             )
             .await?

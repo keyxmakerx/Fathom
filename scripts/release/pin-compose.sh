@@ -4,9 +4,9 @@
 #   pin-compose.sh <release tag> <40-hex commit> <compose.yaml>  > compose.pinned.yaml
 #
 # Written 2026-11-02 for release.yml's `pinned-compose` job. compose.yaml
-# already pins every image somebody else builds by digest; Fathom's three are
+# already pins every image somebody else builds by digest; Fathom's four are
 # named by `${FATHOM_TAG:-latest}` so a host follows `main`. This rewrites
-# those three lines to `name:<tag>@sha256:<digest>`, so every image in the
+# those four lines to `name:<tag>@sha256:<digest>`, so every image in the
 # printed file is a hash.
 #
 # Each digest is read from the registry twice, under the release tag and under
@@ -28,7 +28,7 @@ printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' \
   || { echo "'$commit' is not a 40-hex commit" >&2; exit 1; }
 
 registry=ghcr.io/keyxmakerx
-images=(fathom-server fathom-backup fathom-passbolt-helper)
+images=(fathom-server fathom-backup fathom-passbolt-helper fathom-reader)
 
 digest_of() {
   local out d
@@ -66,7 +66,7 @@ fi
 cat <<HEAD
 # compose.pinned.yaml -- Fathom $tag, commit $commit.
 # Written by .github/workflows/release.yml from that commit's compose.yaml.
-# Every image below is pinned by digest, Fathom's own three included, so this
+# Every image below is pinned by digest, Fathom's own four included, so this
 # stack runs exactly these bytes until you replace the file. FATHOM_TAG and the
 # FATHOM_*_DIGEST lines in .env no longer apply to it.
 #

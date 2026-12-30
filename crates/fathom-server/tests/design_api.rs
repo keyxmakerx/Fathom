@@ -560,6 +560,26 @@ async fn app_with_all(
     device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
     engines: Option<Arc<fathom_server::engines::EngineContext>>,
 ) -> axum::Router {
+    app_built(
+        pool,
+        ring,
+        catalogue,
+        device_reader,
+        engines,
+        fathom_server::picture_count::Budget::STANDARD,
+    )
+    .await
+}
+
+/// [`app_with_all`] with the stored-picture count's per-request budget named.
+async fn app_built(
+    pool: &Pool,
+    ring: Arc<KeyRing>,
+    catalogue: Vec<fathom_corpus::catalogue::Model>,
+    device_reader: Option<Arc<dyn fathom_server::device_read::Transport>>,
+    engines: Option<Arc<fathom_server::engines::EngineContext>>,
+    picture_count_budget: fathom_server::picture_count::Budget,
+) -> axum::Router {
     let sessions = Arc::new(store(pool, Arc::clone(&ring)).await);
     let watch = Arc::new(EpochWatch::new());
 
@@ -596,6 +616,7 @@ async fn app_with_all(
         client_address: ClientAddress::header(TEST_SOURCE_HEADER),
         live,
         invitation_limits: fathom_server::invitations::Limits::STANDARD,
+        picture_count_budget,
         ai_connector: None,
         termix: Some(
             fathom_server::termix::Termix::parse("https://termix.example.lan").expect("an origin"),
@@ -647,7 +668,7 @@ fn a_plain_face_payload(seed: u128) -> Vec<u8> {
 /// of writing, whose minor component this is. Kept as its own named constant
 /// rather than a bare `14` at each call site so a future schema bump has one
 /// place to change.
-const CURRENT_SCHEMA_WIRE_VERSION: u32 = 53;
+const CURRENT_SCHEMA_WIRE_VERSION: u32 = 54;
 
 fn save_body(schema_version: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = schema_version.to_le_bytes().to_vec();
@@ -4088,6 +4109,203 @@ async fn doc_files_are_checked_by_content_sealed_served_as_downloads_and_survive
         .expect("count")
         .get::<_, i64>(0);
     assert_eq!(stale, 0, "every file was re-sealed under the new epoch");
+}
+
+/// A real photo from an Apple iPhone 5 with a GPS position (`tests/photos/SOURCE.md`).
+const PHONE_PHOTO: &[u8] = include_bytes!("photos/apple-iphone-5-gps.jpg");
+
+fn png_with(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    // Pillow's one-pixel PNG, with one extra chunk before the picture.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    let chunk = |kind: &[u8; 4], data: &[u8]| {
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        let mut c = (data.len() as u32).to_be_bytes().to_vec();
+        c.extend_from_slice(&body);
+        c.extend_from_slice(&crc32(&body).to_be_bytes());
+        c
+    };
+    let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    p.extend(chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]));
+    p.extend(chunk(kind, data));
+    p.extend(chunk(
+        b"IDAT",
+        &[0x78, 1, 1, 2, 0, 0xfd, 0xff, 0, 0, 0, 2, 0, 1],
+    ));
+    p.extend(chunk(b"IEND", b""));
+    p
+}
+
+#[tokio::test]
+async fn a_picture_is_kept_without_its_location_whatever_the_browser_sent() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    designs::write_version(
+        &pool,
+        &ring,
+        estate.organisation,
+        estate.steward.account,
+        design,
+        b"already on file before the files",
+        1,
+    )
+    .await
+    .expect("seed a version");
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let files = format!(
+        "/organisations/{}/designs/{}/files",
+        estate.organisation, design
+    );
+    let v2 = format!("{files}/v2");
+    let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+
+    // The phone's own photo, as a browser that skipped its redraw would send it.
+    assert!(has(PHONE_PHOTO, b"Exif\0\0"), "the photo carries Exif");
+    let (status, body) = call(addr, &drawer, "POST", &v2, PHONE_PHOTO).await;
+    let answer = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, "200", "{answer}");
+    let parts: Vec<&str> = answer.split_whitespace().collect();
+    assert_eq!((parts.len(), parts[1]), (4, "image"), "{answer}");
+    let (id, hash, size) = (parts[0], parts[2], parts[3]);
+    let id0 = id.to_string();
+
+    // What is stored is the cleaned picture, and the answer names its hash and size.
+    let (status, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert_eq!(status, "200");
+    assert!(
+        got.len() + 10_000 < PHONE_PHOTO.len(),
+        "the thumbnail and the rest are gone"
+    );
+    assert!(got.len() < PHONE_PHOTO.len());
+    assert_eq!(size, got.len().to_string());
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(&got)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hash, digest);
+
+    // A PNG that carries Exif and text loses both; a TIFF is not a picture it will keep.
+    let exif = &PHONE_PHOTO[PHONE_PHOTO
+        .windows(6)
+        .position(|w| w == b"Exif\0\0")
+        .unwrap()
+        + 6..][..200];
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"eXIf", exif)).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let id = String::from_utf8_lossy(&body)
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert!(
+        !has(&got, &exif[..32]),
+        "only the orientation is left of the Exif"
+    );
+    let (status, body) = call(addr, &drawer, "POST", &v2, &png_with(b"tEXt", b"GPS\0here")).await;
+    assert_eq!(status, "200");
+    let id = String::from_utf8_lossy(&body)
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let (_, got) = call(addr, &drawer, "GET", &format!("{files}/{id}"), b"").await;
+    assert!(!has(&got, b"tEXt") && !has(&got, b"here"));
+    let (status, _) = call(addr, &drawer, "POST", &v2, b"II*\0\x08\0\0\0\0\0").await;
+    assert_eq!(status, "415", "a TIFF is not kept");
+    // A photo cut in half is refused rather than kept with whatever is left.
+    let (status, _) = call(
+        addr,
+        &drawer,
+        "POST",
+        &v2,
+        &PHONE_PHOTO[..PHONE_PHOTO.len() / 2],
+    )
+    .await;
+    assert_eq!(status, "415");
+
+    // The phone's orientation is kept (the photo was taken upside down), its GPS is not.
+    let (_, stored) = call(addr, &drawer, "GET", &format!("{files}/{id0}"), b"").await;
+    assert!(stored
+        .windows(26)
+        .any(|w| w.starts_with(b"MM\0*") && w[8..10] == [0, 1] && w[18..20] == [0, 3]));
+    assert!(
+        !stored.windows(4).any(|w| w == [0x88, 0x25, 0x00, 0x04]),
+        "no GPS tag"
+    );
+
+    // A page from before this change posts to the old route: a picture is refused with a reason
+    // (its recorded hash would be of the bytes it sent), and text and PDFs go on as they were.
+    let (status, body) = call(addr, &drawer, "POST", &files, PHONE_PHOTO).await;
+    assert_eq!(status, "409", "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("reload"));
+    let (status, _) = call(addr, &drawer, "POST", &files, b"%PDF-1.7\nscan").await;
+    assert_eq!(status, "200");
+
+    // An SVG, whichever route, and a picture behind a PDF header are not kept.
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>";
+    for route in [&files, &v2] {
+        let (status, body) = call(addr, &drawer, "POST", route, svg).await;
+        assert_eq!(status, "415");
+        assert!(
+            String::from_utf8_lossy(&body).contains("SVG"),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
+        let polyglot = [&b"%PDF-1.4\n"[..], PHONE_PHOTO].concat();
+        let (status, _) = call(addr, &drawer, "POST", route, &polyglot).await;
+        assert_eq!(status, "415");
+    }
+}
+
+#[tokio::test]
+async fn receive_keeps_a_jpeg_without_its_metadata_and_takes_no_other_picture() {
+    // Receive's photos are at most 1 MB, which a real phone photo is not once it is not redrawn
+    // by the phone, so the real photo is tried on the files route above; this checks Receive's own
+    // rule: a JPEG, cleaned, and no PNG even when it is clean.
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let ann = a_member_with(&pool, &ring, &estate, "ann", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+    let path = unsorted_path(&estate, design);
+    let entry = receive(addr, &ann, &path, "ZQX-9001-PHONE-BOX").await;
+    let entry = text_of(&entry, "id");
+    let (status, _) = call(
+        addr,
+        &ann,
+        "POST",
+        &format!("{path}/{entry}/photos"),
+        &a_jpeg("here"),
+    )
+    .await;
+    assert_eq!(status, "200");
+    let (status, got) = call(addr, &ann, "GET", &format!("{path}/{entry}/photos/1"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(got, a_clean_jpeg("here"));
+    let png = png_with(b"tEXt", b"GPS\0here");
+    let (status, _) = call(addr, &ann, "POST", &format!("{path}/{entry}/photos"), &png).await;
+    assert_eq!(status, "400");
 }
 
 #[tokio::test]
@@ -13884,13 +14102,82 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     let (status, body) = post(addr, steward, &sources, outside.as_bytes()).await;
     assert_ne!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("outside every management range"));
+    // A login nobody holds is refused: a Steward lists only a login they can open themselves (#579).
     let (status, body) = post(addr, steward, &sources, inside.as_bytes()).await;
-    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
-    let added = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, "404", "{}", String::from_utf8_lossy(&body));
+    // A row put in the table by hand is not trusted: it is shown by name to be removed, never read,
+    // and it can be removed. A row with the organisation's seal is trusted (what Fathom itself
+    // writes is exactly that).
+    let su = support::superuser_client_on_test_database().await;
+    let hand = fathom_server::ids::new_ulid().to_string();
+    su.execute(
+        "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+             login, added_by) \
+         VALUES ($1, $2, 'zabbix', 'By hand', '10.20.1.6', 443, '/z', $3, $4)",
+        &[
+            &org.to_string(),
+            &hand,
+            &login,
+            &steward.account.to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let (status, body) = call(addr, steward, "GET", &sources, b"").await;
+    assert_eq!(status, "200");
+    let text = String::from_utf8_lossy(&body).to_string();
     assert!(
-        added.contains("\"path\":\"/zabbix/api_jsonrpc.php\""),
-        "{added}"
+        text.contains("By hand")
+            && text.contains("\"untrusted\":true")
+            && !text.contains("10.20.1.6"),
+        "{text}"
     );
+    let (status, _) = post(addr, steward, &format!("{sources}/{hand}/remove"), b"{}").await;
+    assert_eq!(status, "200", "an untrusted row can be removed");
+    let source_id = fathom_server::ids::new_ulid().to_string();
+    let listed = fathom_server::discovery::Source::from_json(
+        &fathom_canon::Json::Obj(
+            [
+                ("name", "Zabbix"),
+                ("address", "10.20.1.5"),
+                ("login", login.as_str()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), fathom_canon::Json::Str(v.to_string())))
+            .collect(),
+        ),
+        &fathom_server::device_read::Settings {
+            on: true,
+            ranges: vec![
+                fathom_server::device_read::Range::parse("10.20.0.0/16", None, None).unwrap(),
+            ],
+            set_by: None,
+            set_at_ms: None,
+        },
+    )
+    .unwrap();
+    let listed = fathom_server::discovery::Source {
+        id: source_id.clone(),
+        version: 1,
+        ..listed
+    };
+    let seal = fathom_server::discovery::seal_of(&ring, &org.to_string(), &listed, false);
+    su.execute(
+        "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+             login, added_by, row_version, chain_seq, row_seal) \
+         VALUES ($1, $2, 'zabbix', 'Zabbix', '10.20.1.5', 443, $3, $4, $5, 1, 0, $6)",
+        &[
+            &org.to_string(),
+            &source_id,
+            &listed.path,
+            &login,
+            &steward.account.to_string(),
+            &seal.to_vec(),
+        ],
+    )
+    .await
+    .unwrap();
+    let added = String::new();
     let (status, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(status, "200");
     assert!(String::from_utf8_lossy(&body).contains("10.20.1.5"));
@@ -13899,17 +14186,11 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
         assert_eq!(status, "403");
         assert!(!String::from_utf8_lossy(&body).contains("10.20.1.5"));
     }
-    assert_eq!(org_entries_of(org, "device_read_source_set").await, 1);
 
     // The design's Found list: the organisation's Steward picks the source and hides a find;
     // what the list is worked out from comes back. Nobody else touches it, not even a Steward
     // of the design's own folder, and a refusal does not say whether the source exists.
-    let source_id = added
-        .split("\"id\":\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .expect("the new source's id")
-        .to_string();
+    let _ = &added;
     let found = format!("/organisations/{org}/designs/{design}/found");
     let choices = format!("{found}/choices");
     let pick = format!(r#"{{"groups":["Branch 12"],"source":"{source_id}"}}"#);
@@ -14004,7 +14285,7 @@ async fn sources_sweeps_and_found_are_the_organisations_stewards_and_stay_inside
     assert_eq!(status, "200");
     let (_, body) = call(addr, steward, "GET", &sources, b"").await;
     assert_eq!(body, b"{\"sources\":[]}\n");
-    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2);
+    assert_eq!(org_entries_of(org, "device_read_source_set").await, 2); // the untrusted row's removal and this one's
 }
 
 // ---------------------------------------------------------------------------
@@ -16232,4 +16513,376 @@ async fn a_range_login_is_refused_where_the_address_is_drawn_out_of_the_persons_
     // Someone who can read both designs still uses the range's login.
     let allowed = text(post(addr, &both, &read, ask.as_bytes()).await);
     assert_eq!(allowed, as_range);
+}
+
+// ---------------------------------------------------------------------------
+// #444 P2: a BIG-IP HA pair's second unit, joined in the browser, reaches the server as any
+// change does: only someone with Draw on the design may save it.
+// ---------------------------------------------------------------------------
+
+/// Two BIG-IP units of one sync-failover group, pasted into one device as the browser does
+/// (`OP_PASTE_INTO`, then the unit join), written as the `fathom-plain` payload a save carries.
+fn a_joined_pair_payload() -> Vec<u8> {
+    let dict = fathom_ingest::dict::Dictionary::load_platform(&repo_root(), "bigip")
+        .expect("the bigip dictionary loads");
+    let unit = |host: &str, own: &str| {
+        format!(
+            "sys global-settings {{\n    hostname {host}\n}}\ncm device-group /Common/lb-pair1 {{\n    type sync-failover\n}}\nnet vlan /Common/internal {{\n    tag 20\n}}\nnet self /Common/self_{own} {{\n    address 10.20.0.{own}/24\n    vlan internal\n}}\n"
+        )
+    };
+    let mut g = Graph::new();
+    g.begin_batch(BatchId(Ulid(9_000)), "placed")
+        .expect("open batch");
+    let device = g
+        .insert_node(
+            NodeKind::Device,
+            Ulid(9_001),
+            ProvenanceRecord {
+                id: ProvenanceId(Ulid(9_002)),
+                origin: Origin::Hand,
+                asserted_at: Timestamp(0),
+                asserted_by: Actor::User(UserId(Ulid(9_003))),
+                confidence: Confidence::Asserted,
+                supersedes: None,
+            },
+        )
+        .expect("a placed device");
+    g.end_batch().expect("close batch");
+    for (i, (host, own)) in [("bigip-a.example.net", "11"), ("bigip-b.example.net", "12")]
+        .into_iter()
+        .enumerate()
+    {
+        let ingest = fathom_ingest::bigip::ingest_bigip(unit(host, own).as_bytes(), &dict)
+            .expect("within the caps");
+        let n = 10_000 * (i as u128 + 1);
+        let manifest = fathom_weld::Manifest {
+            at: Timestamp(1_786_147_200_000 + i as u64),
+            entropy: n,
+            actor: Actor::User(UserId::LOCAL),
+            batch: BatchId(Ulid((1_786_147_200_000u128 + i as u128) << 80 | n)),
+            label: "paste into",
+            platform: scalar::PlatformId("bigip".to_owned()),
+        };
+        if i == 0 {
+            fathom_weld::apply_into_device(&mut g, &ingest, &manifest, device)
+                .expect("the first unit");
+        } else {
+            fathom_weld::apply_as_unit(&mut g, &ingest, &manifest, device)
+                .expect("the second unit joins");
+        }
+    }
+    assert_eq!(
+        g.nodes_of_kind(NodeKind::Chassis).count(),
+        2,
+        "a chassis per unit"
+    );
+    fathom_workspace::write_plain(&g).expect("a graph this crate built must write")
+}
+
+#[tokio::test]
+async fn a_joined_ha_pair_is_saved_only_by_someone_with_draw() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (_scope, design) = a_scope_and_design(&pool, &estate).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let body = save_body(CURRENT_SCHEMA_WIRE_VERSION, &a_joined_pair_payload());
+    let path = format!(
+        "/organisations/{}/designs/{}/versions?base=0",
+        estate.organisation, design
+    );
+    let (status, refused) = call(addr, &reader, "POST", &path, &body).await;
+    assert_eq!(
+        status,
+        "403",
+        "Read may not save a join: {}",
+        String::from_utf8_lossy(&refused)
+    );
+    let (status, saved) = call(addr, &drawer, "POST", &path, &body).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&saved));
+}
+
+// ---- The count of stored pictures that still carry metadata ----
+
+/// A file put into a design the way an install from before #558 stored it: sealed as given, with
+/// no cleaning and no content check. Returns its id.
+async fn stored_as_sent(
+    pool: &Pool,
+    ring: &KeyRing,
+    estate: &Estate,
+    scope: ScopeId,
+    design: DesignId,
+    bytes: &[u8],
+) -> String {
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("begin");
+    let ctx = repo::open_tenant_context(&tx, estate.organisation, estate.steward.account)
+        .await
+        .expect("tenant context");
+    let tenant_key = keys::tenant_key(&tx, ring, &ctx).await.expect("tenant key");
+    let watch = EpochWatch::new();
+    let auth = Authority {
+        ring,
+        ctx: &ctx,
+        tenant_key: &tenant_key,
+        watch: &watch,
+    };
+    let id = designs::store_file_in_tx(&tx, &auth, design, Some(scope), bytes)
+        .await
+        .expect("store a file");
+    tx.commit().await.expect("commit");
+    id
+}
+
+/// The count's answer as numbers.
+fn counts(body: &[u8]) -> std::collections::BTreeMap<String, String> {
+    use fathom_canon::Json;
+    let Ok(Json::Obj(map)) = Json::parse_canonical(body) else {
+        panic!("not a count: {}", String::from_utf8_lossy(body));
+    };
+    map.into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                Json::Int(n) => n.to_string(),
+                Json::Bool(b) => b.to_string(),
+                Json::Str(s) => s,
+                Json::Null => "null".to_string(),
+                other => panic!("unexpected {other:?}"),
+            };
+            (k, v)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_finds_pictures_stored_before_cleaning_and_changes_nothing() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, design) = a_scope_and_design(&pool, &estate).await;
+    let drawer = a_member_with(&pool, &ring, &estate, "drawer", Some(Capability::Draw)).await;
+    let reader = a_member_with(&pool, &ring, &estate, "reader", Some(Capability::Read)).await;
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    // Five files, as an install from before #558 would hold them, and the phone's real photo
+    // among them with its position still in it.
+    let cleaned_already = fathom_server::image_clean::clean(PHONE_PHOTO)
+        .expect("clean")
+        .bytes;
+    let with_gps = stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+    stored_as_sent(&pool, &ring, &estate, scope, design, &cleaned_already).await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        &PHONE_PHOTO[..PHONE_PHOTO.len() / 2],
+    )
+    .await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><metadata>home</metadata></svg>",
+    )
+    .await;
+    stored_as_sent(
+        &pool,
+        &ring,
+        &estate,
+        scope,
+        design,
+        b"interface ge-0/0/0\n",
+    )
+    .await;
+    // A file erased for good is not counted.
+    let erased = stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+    let files = format!(
+        "/organisations/{}/designs/{}/files",
+        estate.organisation, design
+    );
+    let (status, _) = call(
+        addr,
+        &estate.steward,
+        "DELETE",
+        &format!("{files}/{erased}"),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+
+    let path = format!("/organisations/{}/pictures/count", estate.organisation);
+    let (status, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let n = counts(&body);
+    assert_eq!(n["designs_checked"], "1", "{n:?}");
+    assert_eq!(
+        n["pictures"], "3",
+        "the photo, the cleaned photo and the cut-short one: {n:?}"
+    );
+    assert_eq!(n["with_metadata"], "1", "{n:?}");
+    assert_eq!(n["designs_with_metadata"], "1");
+    assert_eq!(n["cannot_clean"], "1");
+    assert_eq!(n["svg_text"], "1");
+    assert_eq!(n["no_draw"], "0");
+    assert_eq!(n["unreadable"], "0");
+    assert_eq!(n["designs_not_readable"], "0");
+    assert_eq!(
+        (n["stopped_short"].as_str(), n["next_after"].as_str()),
+        ("false", "null")
+    );
+
+    // It changed nothing: the photo is still the bytes that were stored, position and all, and
+    // asking again gives the same answer.
+    let (status, got) = call(addr, &drawer, "GET", &format!("{files}/{with_gps}"), b"").await;
+    assert_eq!(status, "200");
+    assert_eq!(got, PHONE_PHOTO, "the count does not clean");
+    let (_, again) = call(addr, &estate.steward, "GET", &path, b"").await;
+    assert_eq!(counts(&again), n);
+
+    // Only a Steward of the whole organisation: someone who can draw, or read, is refused, and so
+    // is a Steward of another organisation naming this one.
+    for person in [&drawer, &reader] {
+        let (status, body) = call(addr, person, "GET", &path, b"").await;
+        assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+        assert!(!String::from_utf8_lossy(&body).contains("with_metadata"));
+    }
+    let other = bootstrap(&pool, &ring).await;
+    let (status, body) = call(addr, &other.steward, "GET", &path, b"").await;
+    assert_eq!(status, "403", "{}", String::from_utf8_lossy(&body));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_never_reads_another_organisations_designs() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let mine = bootstrap(&pool, &ring).await;
+    let theirs = bootstrap(&pool, &ring).await;
+    let (my_scope, my_design) = a_scope_and_design(&pool, &mine).await;
+    let (their_scope, their_design) = a_scope_and_design(&pool, &theirs).await;
+    stored_as_sent(&pool, &ring, &mine, my_scope, my_design, PHONE_PHOTO).await;
+    for _ in 0..3 {
+        stored_as_sent(
+            &pool,
+            &ring,
+            &theirs,
+            their_scope,
+            their_design,
+            PHONE_PHOTO,
+        )
+        .await;
+    }
+    let addr = serve(app(&pool, Arc::clone(&ring), Vec::new()).await).await;
+
+    let (status, body) = call(
+        addr,
+        &mine.steward,
+        "GET",
+        &format!("/organisations/{}/pictures/count", mine.organisation),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    let n = counts(&body);
+    assert_eq!(
+        (n["designs_checked"].as_str(), n["with_metadata"].as_str()),
+        ("1", "1"),
+        "{n:?}"
+    );
+    let (status, body) = call(
+        addr,
+        &theirs.steward,
+        "GET",
+        &format!("/organisations/{}/pictures/count", theirs.organisation),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(counts(&body)["with_metadata"], "3");
+
+    // Continuing after a design of the other organisation finds nothing of theirs here.
+    let (status, body) = call(
+        addr,
+        &mine.steward,
+        "GET",
+        &format!(
+            "/organisations/{}/pictures/count/{}",
+            mine.organisation, their_design
+        ),
+        b"",
+    )
+    .await;
+    assert_eq!(status, "200");
+    assert_eq!(
+        counts(&body)["with_metadata"],
+        "0",
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_count_stops_short_when_its_budget_is_spent_and_says_where_to_go_on() {
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let (scope, first) = a_scope_and_design(&pool, &estate).await;
+    let second = designs::create_design(&pool, estate.organisation, estate.steward.account, scope)
+        .await
+        .expect("a second design");
+    let third = designs::create_design(&pool, estate.organisation, estate.steward.account, scope)
+        .await
+        .expect("a third design");
+    for (design, copies) in [(first, 1), (second, 2), (third, 3)] {
+        for _ in 0..copies {
+            stored_as_sent(&pool, &ring, &estate, scope, design, PHONE_PHOTO).await;
+        }
+    }
+    // One byte of budget: each request does one design and stops.
+    let addr = serve(
+        app_built(
+            &pool,
+            Arc::clone(&ring),
+            Vec::new(),
+            None,
+            None,
+            fathom_server::picture_count::Budget {
+                bytes: 1,
+                time: std::time::Duration::from_secs(60),
+            },
+        )
+        .await,
+    )
+    .await;
+    let base = format!("/organisations/{}/pictures/count", estate.organisation);
+    let mut path = base.clone();
+    let (mut requests, mut checked, mut with_metadata) = (0, 0u64, 0u64);
+    loop {
+        let (status, body) = call(addr, &estate.steward, "GET", &path, b"").await;
+        assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+        let n = counts(&body);
+        requests += 1;
+        checked += n["designs_checked"].parse::<u64>().unwrap();
+        with_metadata += n["with_metadata"].parse::<u64>().unwrap();
+        if n["stopped_short"] == "false" {
+            assert_eq!(n["next_after"], "null");
+            break;
+        }
+        assert_eq!(n["designs_checked"], "1", "one design at a time: {n:?}");
+        assert_ne!(n["next_after"], "null");
+        path = format!("{base}/{}", n["next_after"]);
+        assert!(requests < 10, "it must make progress");
+    }
+    // Every design was looked at once, and the answers add up to the whole.
+    assert_eq!((requests, checked, with_metadata), (3, 3, 6));
 }

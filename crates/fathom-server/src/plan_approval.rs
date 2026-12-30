@@ -664,6 +664,8 @@ pub async fn commit_rule(
     signature: &[u8],
 ) -> Result<String, AuthorityError> {
     let actor = auth.ctx.actor().to_string();
+    // The lock before the read: a head that moved in between is seen by the compare below.
+    grants::lock_authority_head(tx, &auth.ctx.tenant().to_string()).await?;
     let verified = grants::verify_authority_state(tx, auth).await?;
     let organisation = verified.organisation.clone();
     if proposal.auth_epoch != verified.auth_epoch {
@@ -1393,6 +1395,8 @@ pub async fn commit_approval(
     signature: &[u8],
 ) -> Result<String, AuthorityError> {
     let actor = auth.ctx.actor().to_string();
+    // The lock before the read: a head that moved in between is seen by the compare below.
+    grants::lock_authority_head(tx, &auth.ctx.tenant().to_string()).await?;
     let verified = grants::verify_authority_state(tx, auth).await?;
     let organisation = verified.organisation.clone();
     if proposal.auth_epoch != verified.auth_epoch {

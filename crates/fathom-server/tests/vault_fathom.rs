@@ -2712,3 +2712,237 @@ async fn a_proxmox_reading_goes_through_the_gate_and_is_kept_as_its_own_kind() {
         "{text}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A monitoring source's login and its seal (#579, the director's check 2026-12-26)
+// ---------------------------------------------------------------------------
+
+/// A Zabbix source is read only with a login the person who starts the read holds themselves, a
+/// Steward lists only a login they hold, and a row edited, un-removed or added by hand in the
+/// database fails closed.
+#[tokio::test]
+async fn a_zabbix_source_is_read_only_for_a_holder_and_a_changed_row_fails_closed() {
+    use fathom_canon::Json;
+    use fathom_server::device_read::{Range, Settings};
+    use fathom_server::discovery::{self, Source};
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let fk = fathom_key();
+    let estate = bootstrap(&pool, &ring).await;
+    let org = estate.organisation;
+    let alice = &estate.steward;
+    let bob = a_member(&pool, &ring, &estate, "bob", Some(Capability::Draw)).await;
+    let carol = a_member(&pool, &ring, &estate, "carol", Some(Capability::Draw)).await;
+    let a = enrol_vault(&pool, &ring, org, alice).await;
+    let b = enrol_vault(&pool, &ring, org, &bob).await;
+    let _c = enrol_vault(&pool, &ring, org, &carol).await;
+    let design = a_design(&pool, &estate).await;
+    let meta = |name: &str| {
+        Meta::clean(name, "api", vec![])
+            .unwrap()
+            .with_read_only(true)
+    };
+    // A login only bob holds: the Steward cannot list it.
+    let bobs = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        &bob,
+        meta("bobs-token"),
+        &[(&b, bob.account.to_string())],
+    )
+    .await;
+    // A login only alice (who lists it) holds, switched on for Fathom; bob and carol hold nothing of it.
+    let shared = a_login_with(
+        &pool,
+        &ring,
+        &estate,
+        alice,
+        meta("zabbix-token"),
+        &[(&a, alice.account.to_string())],
+    )
+    .await;
+    let c = consent(org, &shared, alice, &fk.id().to_string(), 1);
+    turn_on_with(
+        &pool,
+        &ring,
+        org,
+        alice,
+        &fk,
+        &shared,
+        c,
+        b"{\"n\":\"\",\"p\":\"zabbix-api-token-0123456789\",\"u\":\"api\"}\n".to_vec(),
+    )
+    .await
+    .expect("on");
+    let settings = Settings {
+        on: true,
+        ranges: vec![Range::parse("10.20.0.0/16", None, None).unwrap()],
+        set_by: None,
+        set_at_ms: None,
+    };
+    let form = |login: &str| {
+        Json::Obj(
+            [
+                ("name", "Zabbix"),
+                ("address", "10.20.1.5"),
+                ("login", login),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Json::Str(v.to_string())))
+            .collect(),
+        )
+    };
+    let add = |login: String| {
+        let (pool, ring, settings) = (&pool, &ring, settings.clone());
+        async move {
+            let new = Source::from_json(&form(&login), &settings).unwrap();
+            with_auth(pool, ring, org, alice.account, move |tx, auth| {
+                Box::pin(async move { discovery::add_source(tx, auth, new).await })
+            })
+            .await
+        }
+    };
+    match add(bobs.id.clone()).await {
+        Err(VaultError::NotAllowed(m)) => assert!(m.contains("hold yourself"), "{m}"),
+        other => panic!(
+            "a Steward listed a login they cannot open: {:?}",
+            other.map(|x| x.id)
+        ),
+    }
+    let source = add(shared.id.clone())
+        .await
+        .expect("alice lists a login she holds");
+
+    // Reading: a person who can draw but does not hold the login is refused; a holder is served.
+    let read_as = |who: &Person| {
+        let (pool, ring, fk) = (&pool, &ring, &fk);
+        let (login, design, id) = (shared.id.clone(), design.clone(), source.id.clone());
+        let account = who.account;
+        async move {
+            let fk = Arc::clone(fk);
+            with_auth(pool, ring, org, account, move |tx, auth| {
+                Box::pin(async move {
+                    vault_fathom::use_token_for_source(tx, auth, &fk, &login, &design, &id)
+                        .await
+                        .map(|l| l.password.clone())
+                })
+            })
+            .await
+        }
+    };
+    for who in [&carol, &bob] {
+        match read_as(who).await {
+            Err(VaultError::NotAllowed(m)) => assert!(m.contains("hold yourself"), "{m}"),
+            other => panic!("a non-holder's read opened the token: {other:?}"),
+        }
+    }
+    assert_eq!(
+        read_as(alice).await.expect("a holder reads"),
+        "zabbix-api-token-0123456789"
+    );
+
+    // The row: edited, or added by hand, it is not trusted: it is listed apart (to be removed),
+    // never read, and one bad row does not hide the others.
+    let list = || async {
+        with_auth(&pool, &ring, org, alice.account, |tx, auth| {
+            Box::pin(async move {
+                discovery::listing(tx, auth.ring, &auth.ctx.tenant().to_string()).await
+            })
+        })
+        .await
+    };
+    let counts = |l: &discovery::Listing| (l.trusted.len(), l.untrusted.len());
+    assert_eq!(counts(&list().await.expect("sealed")), (1, 0));
+    let su = support::superuser_client_on_test_database().await;
+    let (o, id) = (org.to_string(), source.id.clone());
+    for (change, undo) in [
+        ("address = '10.20.9.9'", "address = '10.20.1.5'"),
+        ("port = 8443", "port = 443"),
+        ("path = '/elsewhere'", "path = '/zabbix/api_jsonrpc.php'"),
+        ("tls_name = 'evil.example'", "tls_name = NULL"),
+        ("ca_pem = 'x'", "ca_pem = NULL"),
+        ("name = 'Renamed'", "name = 'Zabbix'"),
+        ("row_version = 7", "row_version = 1"),
+        ("chain_seq = 99", &format!("chain_seq = {}", source.seq)),
+        ("row_seal = NULL", "name = name"),
+    ] {
+        let seal: Vec<u8> = su
+            .query_one(
+                "SELECT row_seal FROM device_read_sources WHERE organisation_id = $1 AND id = $2",
+                &[&o, &id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        su.execute(
+            &format!(
+                "UPDATE device_read_sources SET {change} WHERE organisation_id = $1 AND id = $2"
+            ),
+            &[&o, &id],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            counts(&list().await.expect("listed")),
+            (0, 1),
+            "{change} was believed"
+        );
+        su.execute(
+            &format!("UPDATE device_read_sources SET {undo}, row_seal = $3 WHERE organisation_id = $1 AND id = $2"),
+            &[&o, &id, &seal],
+        )
+        .await
+        .unwrap();
+        assert_eq!(counts(&list().await.expect("restored")), (1, 0), "{change}");
+    }
+    // A row put there by hand has no valid seal: listed apart, and the good one is still read.
+    let hand = fathom_server::ids::new_ulid().to_string();
+    su.execute(
+        "INSERT INTO device_read_sources (organisation_id, id, system, name, address, port, path, \
+             login, added_by) VALUES ($1, $2, 'zabbix', 'Hand', '10.20.1.6', 443, '/z', $3, $4)",
+        &[&o, &hand, &shared.id, &alice.account.to_string()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(counts(&list().await.expect("listed")), (1, 1));
+    // ...and a Steward can remove it, though it cannot be trusted.
+    let h = hand.clone();
+    with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+        Box::pin(async move { discovery::remove_source(tx, auth, &h).await })
+    })
+    .await
+    .expect("an untrusted row is removed");
+    assert_eq!(counts(&list().await.expect("listed")), (1, 0));
+    // Removed through Fathom it is gone, and it stays gone: the old row, put back as it was, is
+    // refused by the database.
+    let before: (i32, i64, Vec<u8>) = {
+        let r = su
+            .query_one(
+                "SELECT row_version, chain_seq, row_seal FROM device_read_sources \
+                  WHERE organisation_id = $1 AND id = $2",
+                &[&o, &id],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1), r.get(2))
+    };
+    let rid = source.id.clone();
+    with_auth(&pool, &ring, org, alice.account, move |tx, auth| {
+        Box::pin(async move { discovery::remove_source(tx, auth, &rid).await })
+    })
+    .await
+    .expect("removed");
+    assert_eq!(counts(&list().await.expect("none")), (0, 0));
+    let back = su
+        .execute(
+            "UPDATE device_read_sources SET removed_at = NULL, removed_by = NULL, \
+                    row_version = $3, chain_seq = $4, row_seal = $5 \
+              WHERE organisation_id = $1 AND id = $2",
+            &[&o, &id, &before.0, &before.1, &before.2],
+        )
+        .await;
+    assert!(back.is_err(), "a removed source was put back in use");
+    assert_eq!(counts(&list().await.expect("still none")), (0, 0));
+}

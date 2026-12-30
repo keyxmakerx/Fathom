@@ -54,6 +54,14 @@ function PolicyRow({ p }: { p: TracePolicy }): JSX.Element {
   );
 }
 
+/** #444 option A: what a step at an HA pair says about its units. Which one is active is state
+ * Fathom doesn't record, so the step names the pair and neither unit. */
+export function pairNote(units: readonly string[]): string {
+  const two = units.length === 2;
+  const named = two ? `${units[0]} or ${units[1]}` : `any of ${units.join(', ')}`;
+  return `An HA pair. Fathom doesn't record which unit is active, so this step names the pair, not ${named}. The steps after it are the same through ${two ? 'either unit' : 'any of them'}.`;
+}
+
 /** One hop. `stepped` is the step-through card's: the reason is written out under the hop, not behind Why?. */
 function Hop({ hop, only, phase, stepped = false }: { hop: TraceHop; only: boolean; phase: 'done' | 'now' | 'later' | null; stepped?: boolean }): JSX.Element {
   const [why, setWhy] = useState(false);
@@ -65,6 +73,7 @@ function Hop({ hop, only, phase, stepped = false }: { hop: TraceHop; only: boole
   const placed = visiblePolicies(hop.policies, only);
   const unplaced = visiblePolicies(hop.unplaced, only);
   const hidden = hiddenCount(hop, only);
+  const pair = hop.pair ?? [];
   return (
     <li ref={row} className={`trace-hop trace-hop--${hop.kind}${phase != null ? ` trace-hop--${phase}` : ''}`} data-testid="trace-hop" data-kind={hop.kind}>
       <div className="trace-hop__head">
@@ -72,8 +81,14 @@ function Hop({ hop, only, phase, stepped = false }: { hop: TraceHop; only: boole
         <span className="trace-hop__title">
           <ThingName ids={hop.nodes}>{hop.title}</ThingName>
         </span>
+        {pair.length > 0 && <span className="trace-hop__tag">HA pair</span>}
         {hop.scope !== '' && <span className="trace-muted"> · {hop.scope}{placed.length > 0 ? ' reads, in order:' : ''}</span>}
       </div>
+      {pair.length > 0 && (stepped || !hop.pairSaid) && (
+        <p className="trace-hop__detail trace-hop__pair" data-testid="trace-pair">
+          {pairNote(pair)}
+        </p>
+      )}
       {hop.detail.map((d) => (
         <p key={d} className="trace-hop__detail">
           <Glossed text={d} />

@@ -70,7 +70,7 @@ import { looksLikeFacts } from '../../document/facts';
 import { looksLikeMacTable } from '../../document/hosts';
 import { looksLikeNeighbours } from '../../document/neighbours';
 import type { PastePlatform } from '../../engine/frames';
-import { devicePlatform, pastePlatform, platformChoices, previewPaste, worthReading } from '../paste/pasteConfig';
+import { devicePlatform, pastePlatform, platformChoices, previewPaste, worthReading, type PasteChoice } from '../paste/pasteConfig';
 import { READ_AS_PASTE } from '../reading/store';
 import { countsOfCapture, pastedNotice } from '../paste/pastedNotice';
 import { ConfigDrawer } from '../config/ConfigDrawer';
@@ -1589,7 +1589,7 @@ export function RacksPlace(props: RacksPlaceProps) {
     );
   }, [startPaste]);
   const handlePasteChoice = useCallback(
-    (choice: 'attach' | 'add') => {
+    (choice: PasteChoice) => {
       if (pasteState?.kind !== 'card') return;
       const { preview } = pasteState;
       if (pasteState.base !== doc) {
@@ -1597,8 +1597,10 @@ export function RacksPlace(props: RacksPlaceProps) {
         setPasteState({ kind: 'refused', message: 'The design changed while this was open. Paste it again.' });
         return;
       }
-      const next = choice === 'attach' && preview.attachDoc != null ? preview.attachDoc : preview.addDoc;
-      const chassisId = choice === 'attach' ? (preview.match?.chassisId ?? null) : preview.addChassisId;
+      const joined = choice === 'join' ? (preview.pair?.joinDoc ?? null) : null;
+      const next = joined ?? (choice === 'attach' && preview.attachDoc != null ? preview.attachDoc : preview.addDoc);
+      const chassisId =
+        joined !== null ? (preview.pair?.chassisId ?? null) : choice === 'attach' ? (preview.match?.chassisId ?? null) : preview.addChassisId;
       applyDocChange(next);
       if (chassisId !== null) setSelection({ kind: 'chassis', id: chassisId });
       setPasteState(null);
@@ -2011,6 +2013,10 @@ export function RacksPlace(props: RacksPlaceProps) {
       if (target.kind === 'rack') {
         if (value === '') return; // a rack always has a name
         result = handleEdit({ kind: 'rack', id: target.id, field: 'label', value });
+      } else if (findNode(doc, target.id)?.fields['Chassis.hostname'] !== undefined) {
+        // #444: a unit of an HA pair has its own name; its pair's device keeps its own.
+        if (value === '') return; // a unit always has a name
+        result = handleEdit({ kind: 'chassis', id: target.id, field: 'hostname', value });
       } else {
         const deviceId = edgesIn(doc, target.id, 'HasChassis')[0]?.from;
         if (deviceId === undefined) return;

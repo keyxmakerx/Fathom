@@ -98,6 +98,10 @@ pub enum WeldError {
     /// fragment's nodes are; it refuses until that reconciliation exists
     /// (`11` §10.4, still unimplemented — WO-09 §10 item 1).
     AlreadyCaptured,
+    /// `apply_as_unit`'s target is not an HA pair this paste is a unit of: it carries no
+    /// capture yet, or it and the paste do not name the same sync-failover group
+    /// (`Device.ha_group`, #444).
+    NotSameGroup,
 }
 
 impl From<MintError> for WeldError {
@@ -368,7 +372,7 @@ fn apply(
 /// ULID** — schema's own doc on `NodeKind::Capture` says so — never a
 /// separately minted one, so every field's `Origin::Parsed { capture, .. }`
 /// resolves to this node with no join.
-fn attach_capture(
+pub(crate) fn attach_capture(
     graph: &mut Graph,
     mint: &mut Mint,
     manifest: &Manifest<'_>,
@@ -435,7 +439,7 @@ fn attach_capture(
 /// kind it could not place the child under. Refusing rather than choosing is
 /// the answer's own instruction: an ambiguous containment edge is a schema
 /// change nobody has thought through, not a case to guess at.
-fn derived_owner(root_kind: NodeKind, child: NodeKind) -> Result<usize, WeldError> {
+pub(crate) fn derived_owner(root_kind: NodeKind, child: NodeKind) -> Result<usize, WeldError> {
     match crate::sole_containment_parent(child) {
         Some(parent) if parent == root_kind => Ok(0),
         _ => Err(WeldError::NoContainmentEdge {
@@ -455,7 +459,7 @@ fn platform_key() -> FieldKey {
 /// append-only, so the unassignable `0` is the honest fallback: a registry
 /// that stopped naming the field surfaces as the store's `UndeclaredField`
 /// rather than as a silent skip.
-fn field_key(name: &str) -> FieldKey {
+pub(crate) fn field_key(name: &str) -> FieldKey {
     FieldKey(
         FIELD_KEYS
             .iter()
@@ -466,7 +470,7 @@ fn field_key(name: &str) -> FieldKey {
 
 /// The parser's span type and the store's are the same shape and deliberately
 /// distinct types (§12 item 2); this is the one place they meet.
-fn span_of(span: ByteSpan) -> CaptureSpan {
+pub(crate) fn span_of(span: ByteSpan) -> CaptureSpan {
     CaptureSpan {
         start: span.start,
         end: span.end,
@@ -476,7 +480,7 @@ fn span_of(span: ByteSpan) -> CaptureSpan {
 /// `[0, len)` over the redacted capture. A paste is capped at 32 MiB
 /// (`fathom_ingest::MAX_PASTE_BYTES`), so the saturation below is unreachable
 /// and is written rather than asserted.
-fn whole_capture(text: &str) -> CaptureSpan {
+pub(crate) fn whole_capture(text: &str) -> CaptureSpan {
     CaptureSpan {
         start: 0,
         end: u32::try_from(text.len()).unwrap_or(u32::MAX),
@@ -493,7 +497,7 @@ fn resolve(nodes: &[NodeId], id: FragNodeId) -> Result<NodeId, WeldError> {
 /// A field write's refusal. `WrongType` names the key rather than the value,
 /// so a broken WO-03 §4.8 contract item 1 is legible; everything else is an
 /// L0 declaration refusing, carried whole.
-fn field_error(e: WriteError) -> WeldError {
+pub(crate) fn field_error(e: WriteError) -> WeldError {
     match e {
         WriteError::WrongType { key, .. } => WeldError::SlotType { key },
         other => WeldError::Store(other),

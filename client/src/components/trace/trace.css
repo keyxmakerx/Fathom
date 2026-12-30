@@ -132,6 +132,22 @@
   overflow-wrap: anywhere;
 }
 
+.trace-hop__tag {
+  margin-left: var(--s1);
+  padding: 0 var(--s1);
+  border: var(--rule-hair) solid var(--ink);
+  font-size: var(--t-micro);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Issue 444: an HA pair's step says why it names the pair and not a unit. */
+.trace-hop__pair {
+  border-left: var(--rule-mast) solid var(--ink);
+  padding-left: var(--s2);
+}
+
 .trace-hop--stop {
   border-left: var(--rule-mast) solid var(--ink);
   padding-left: var(--s2);

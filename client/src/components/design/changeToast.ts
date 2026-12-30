@@ -67,6 +67,7 @@ const FIELD_WORDS: Readonly<Record<string, string>> = {
   'Device.role': 'Role changed',
   'Device.management_address': 'Address changed',
   'Chassis.serial': 'Serial number changed',
+  'Chassis.hostname': 'Unit renamed',
   'Rack.label': 'Rack renamed',
   'Rack.row': 'Rack moved to another row',
   'Rack.bay': 'Rack moved to another bay',

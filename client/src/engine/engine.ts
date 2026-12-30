@@ -98,6 +98,15 @@ export interface DropRow {
   detectors: string;
 }
 
+/** `FACE_JOIN` (#444): how one object of a second unit's paste stands against its HA pair. Names
+ * only, as the gated text gave them; never a value. `node` is the pair's node, empty for `only`. */
+export interface JoinRow {
+  outcome: 'agrees' | 'differs' | 'own' | 'only';
+  kind: string;
+  name: string;
+  node: string;
+}
+
 export interface PasteResult {
   summary: PasteSummary;
   residue: ResidueRow[];
@@ -114,6 +123,8 @@ export interface PasteResult {
   lines: PasteLineRow[];
   /** `FACE_DROP` rows, one per destroyed value. */
   drops: DropRow[];
+  /** `FACE_JOIN` rows: present only when the paste joined an HA pair as its next unit. */
+  join: JoinRow[];
 }
 
 // --- OP_TRACE (opcode 35), ADR-0061 item 9 ---------------------------------
@@ -150,6 +161,10 @@ export interface TraceHop {
   /** Rules that could not be placed on this hop (an unscoped set). */
   unplaced: TracePolicy[];
   unplacedWhy: string;
+  /** #444: at an HA pair, its units' names (the hop names the pair, never a unit); empty elsewhere. */
+  pair?: string[];
+  /** #444: the hop before it in the walk is at the same pair, which has said why it names no unit. */
+  pairSaid?: true;
 }
 
 /** One walk of a trace's own, or of a pool member's (its hops, and why it stopped short). */
@@ -205,8 +220,11 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
       }
       hops = walk.hops;
     } else if (row.role === FACES.FACE_TR_HOP) {
-      const [scope = '', unplacedWhy = ''] = row.strings[7].split('\n');
+      const [scope = '', unplacedWhy = '', pair = ''] = row.strings[7].split('\n');
+      const before = hops[hops.length - 1];
+      const said = pair !== '' && before !== undefined && (before.pair?.length ?? 0) > 0 && before.title === row.strings[2];
       hops.push({
+        ...(said ? { pairSaid: true as const } : {}),
         n: parseCount(row.strings[0], 'trace hop number'),
         kind: row.strings[1] as TraceHop['kind'],
         title: row.strings[2],
@@ -218,6 +236,7 @@ function readTraceReply(rows: FaceRow[]): TraceResult {
         policies: [],
         unplaced: [],
         unplacedWhy,
+        pair: pair === '' ? [] : pair.split('\t'),
       });
     } else if (row.role === FACES.FACE_TR_POL) {
       const hop = hops[hops.length - 1];
@@ -516,6 +535,7 @@ function readPasteReply(rows: FaceRow[]): PasteResult {
   const unresolved: UnresolvedRow[] = [];
   const lines: PasteLineRow[] = [];
   const drops: DropRow[] = [];
+  const join: JoinRow[] = [];
   let capture = '';
   let shape = '';
 
@@ -561,12 +581,20 @@ function readPasteReply(rows: FaceRow[]): PasteResult {
           detectors: row.strings[4],
         });
         break;
+      case FACES.FACE_JOIN: {
+        const outcome = row.strings[0];
+        if (outcome !== 'agrees' && outcome !== 'differs' && outcome !== 'own' && outcome !== 'only') {
+          throw new Error(`OP_PASTE reply: a join row's outcome is ${JSON.stringify(outcome)}`);
+        }
+        join.push({ outcome, kind: row.strings[1], name: row.strings[2], node: row.strings[3] });
+        break;
+      }
       default:
         throw new Error(`OP_PASTE reply: unexpected role ${row.role} (${row.roleName ?? 'unknown'})`);
     }
   }
 
-  return { summary, residue, unresolved, capture, shape, lines, drops };
+  return { summary, residue, unresolved, capture, shape, lines, drops, join };
 }
 
 // --- OP_CHECKS (32) and OP_CHECK_GESTURE (33), ADR-0061 §5 -----------------

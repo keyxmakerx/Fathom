@@ -90,6 +90,12 @@ export function readPath(
   const racks = Array.from(root.querySelectorAll('.react-flow__node-rack'), (el) => page.box(el)).filter((b): b is Box => b != null);
   const devices = new Map<string, Box>();
   const rows = new Set<string>();
+  // #444: a step at an HA pair is marked on the band round its units, never on one unit's box.
+  for (const el of root.querySelectorAll('.pair-band[data-pair-unit]')) {
+    const key = canon(el.getAttribute('data-pair-unit') ?? '');
+    const box = key != null && keys.has(key) && !devices.has(key) ? page.box(el) : null;
+    if (key != null && box != null) devices.set(key, box);
+  }
   for (const el of root.querySelectorAll(DEVICES)) {
     const chassis = chassisIdOf(el);
     const key = chassis == null ? null : canon(chassis);

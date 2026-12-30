@@ -2320,7 +2320,14 @@ function panelFor(
               placeholderClassName="drawing-editor__title--placeholder"
               editorKind="text"
               onCommit={
-                actions.onEdit ? (v) => actions.onEdit!({ kind: 'device', id: chassis.deviceId, field: 'hostname', value: v }) : undefined
+                actions.onEdit
+                  ? (v) => {
+                      // #444: a unit of an HA pair renames itself, never its pair's device, and keeps a name.
+                      if (chassis.unitName) {
+                        if (v) actions.onEdit!({ kind: 'chassis', id: chassis.id, field: 'hostname', value: v });
+                      } else actions.onEdit!({ kind: 'device', id: chassis.deviceId, field: 'hostname', value: v });
+                    }
+                  : undefined
               }
             />
           </div>

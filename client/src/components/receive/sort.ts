@@ -48,7 +48,7 @@ export async function sortInto(
       }
       if (stored.media !== 'image') return { ok: false, message: 'The server did not take a photo as a picture, so nothing was sorted.' };
       const ext = EXT[imageMime(bytes) ?? ''] ?? 'jpg';
-      photos.push({ name: `received-${slot}.${ext}`, size: bytes.length, fileId: stored.fileId, sha256: stored.sha256 });
+      photos.push({ name: `received-${slot}.${ext}`, size: stored.size, fileId: stored.fileId, sha256: stored.sha256 });
     }
     rows.push({ entryId: entry.id, kind, serial, note: entry.note, photos, order: entry.order });
   }

@@ -38,6 +38,11 @@ fn read(paste: &str) -> IngestOutput {
     ingest_bigip(paste.as_bytes(), &dict).expect("within the caps")
 }
 
+/// Whether any piece of `secret` was stored: in the capture or in the graph.
+fn holds(out: &IngestOutput, secret: &str) -> bool {
+    out.capture.text().contains(secret) || format!("{:?}", out.fragment).contains(secret)
+}
+
 /// Every credential in the sample, by a piece of it no marker or kept word contains.
 const SECRETS: [&str; 20] = [
     "Qm9ndXNSYWRpdXNTZWNyZXQ", // auth radius-server secret
@@ -483,6 +488,269 @@ fn only_an_ipv4_address_with_a_short_id_takes_a_route_domain() {
     let out = read("net self s6 {\n    address 2001:db8::2%2/64\n    vlan v20\n}\nnet self s9 {\n    address 10.1.20.9%123456/24\n    vlan v20\n}\n");
     assert!(names(&out, NodeKind::RoutingInstance).is_empty());
     assert!(names(&out, NodeKind::Address).is_empty());
+}
+
+/// #444: one unit of an HA pair, as `list cm device-group`, `list cm traffic-group` and `list net
+/// self` would print it. Synthetic, written from the tmsh reference 17.0.0 (`cm device-group`,
+/// `cm traffic-group`, `net self`) and DSC 14.0 "Managing Failover", read 2026-12-21.
+const HA_UNIT: &str = "\
+sys global-settings {
+    hostname bigip-a.example.net
+}
+cm device /Common/bigip-a.example.net {
+    failover-state active
+    self-device true
+}
+cm device-group /Common/device_trust_group {
+    devices {
+        /Common/bigip-a.example.net { }
+    }
+}
+cm device-group /Common/lb-pair1 {
+    devices {
+        /Common/bigip-a.example.net { }
+        /Common/bigip-b.example.net { }
+    }
+    network-failover enabled
+    type sync-failover
+}
+cm traffic-group /Common/traffic-group-1 {
+    auto-failback-enabled disabled
+    ha-order { /Common/bigip-a.example.net /Common/bigip-b.example.net }
+    unit-id 1
+}
+cm traffic-group /Common/traffic-group-local-only {
+    unit-id 0
+}
+net vlan /Common/internal {
+    tag 20
+}
+net self /Common/self_a {
+    address 10.20.0.11/24
+    traffic-group /Common/traffic-group-local-only
+    vlan internal
+}
+net self /Common/self_float {
+    address 10.20.0.10/24
+    traffic-group /Common/traffic-group-1
+    vlan internal
+}
+";
+
+#[test]
+fn a_traffic_group_is_a_redundancy_group_and_a_floating_self_ip_floats_in_it() {
+    let out = read(HA_UNIT);
+    // The sync-failover group names the device; the trust group, sync-only, does not.
+    let device = names(&out, NodeKind::Device).join("\n");
+    assert!(device.contains("lb-pair1"), "{device}");
+    assert!(!device.contains("device_trust_group"), "{device}");
+
+    // traffic-group-1 is a group, numbered by its unit-id; traffic-group-local-only is none.
+    let groups = names(&out, NodeKind::RedundancyGroup);
+    assert_eq!(groups.len(), 1, "{groups:#?}");
+    let group = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
+    assert!(groups[0].contains("U8(1)"), "{groups:#?}");
+    assert!(
+        groups[0].contains("Bool(false)"),
+        "auto-failback disabled: {groups:#?}"
+    );
+
+    let floating = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
+    let fixed = unit_of(&out, index_of(&out, NodeKind::Interface, "self_a"));
+    assert!(edge(&out, EdgeKind::FloatsIn, floating, group));
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::FloatsIn && e.from.0 == fixed));
+    // Which unit is active is state, not config: nothing reads it.
+    let read_in = format!("{:?}", out.fragment.nodes);
+    assert!(!read_in.contains("active"), "{read_in}");
+    let addresses = names(&out, NodeKind::Address).join("\n");
+    assert!(addresses.contains("10.20.0.10") && addresses.contains("10.20.0.11"));
+}
+
+/// The security round on #540: under traffic-group-local-only, whose lines bind no field, a value
+/// was a bare capture kept as a name. Since #540's final check a line is kept only when the
+/// binder used it, so these lines, which nothing reads, are destroyed whatever they say.
+#[test]
+fn local_only_values_are_kept_only_in_their_types() {
+    let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id S3cretPw99\n    auto-failback-enabled S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    let out = read("cm traffic-group /Common/traffic-group-local-only {\n    unit-id 0\n    auto-failback-enabled disabled\n}\n");
+    let text = out.capture.text();
+    assert!(
+        !text.contains("unit-id 0") && !text.contains("auto-failback-enabled disabled"),
+        "{text}"
+    );
+    assert!(names(&out, NodeKind::RedundancyGroup).is_empty());
+}
+
+/// The security round on #540: a self IP that names two traffic groups gave its unit two
+/// `FloatsIn` edges, where the schema allows one. The first stands. Since #540's final check a
+/// key that takes one value, said again on a later line of the same object, is destroyed
+/// whatever it names: tmsh prints a self IP's traffic group once.
+#[test]
+fn a_second_traffic_group_on_one_self_ip_gives_no_second_edge() {
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\ncm traffic-group /Common/traffic-group-2 {\n    unit-id 2\n}\nnet self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group /Common/traffic-group-1\n    traffic-group /Common/traffic-group-2\n}\n");
+    let floats = out
+        .fragment
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::FloatsIn)
+        .count();
+    assert_eq!(floats, 1, "{:?}", out.fragment.edges);
+    let unit = unit_of(&out, index_of(&out, NodeKind::Interface, "self_float"));
+    let first = index_of(&out, NodeKind::RedundancyGroup, "traffic-group-1");
+    assert!(edge(&out, EdgeKind::FloatsIn, unit, first));
+    let text = out.capture.text();
+    assert!(
+        text.contains("traffic-group /Common/traffic-group-1\n"),
+        "{text}"
+    );
+    assert!(!text.contains("traffic-group-2\n"), "{text}");
+    // Whichever order: the undefined name is not kept, and the defined one, said second, is not
+    // read either. The unit floats in no group rather than in one a hand-edited paste may have
+    // put there.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group S3cretPw99\n    traffic-group /Common/traffic-group-1\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    assert!(!out
+        .fragment
+        .edges
+        .iter()
+        .any(|e| e.kind == EdgeKind::FloatsIn));
+    // Nor with more after the name, which its entry does not read: the whole line is destroyed,
+    // the name too.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group traffic-group-1\n    traffic-group S3cretPw99 x\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    // A second that names a group the paste never defines is not read either.
+    let out = read("cm traffic-group /Common/traffic-group-1 {\n    unit-id 1\n}\nnet self /Common/self_float {\n    traffic-group /Common/traffic-group-1\n    traffic-group S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+    assert!(
+        out.fragment.pending.is_empty(),
+        "{:?}",
+        out.fragment.pending
+    );
+    // #540's final check: a first one not kept, for its quotes, still comes first, so the one
+    // after it is not taken for the first and kept.
+    for second in ["traffic-group S3cretPw99 x", "traffic-group S3cretPw99"] {
+        let out = read(&format!("cm traffic-group /Common/traffic-group-1 {{\n    unit-id 1\n}}\nnet self /Common/self_float {{\n    traffic-group \"traffic-group-1\"\n    {second}\n}}\n"));
+        assert!(
+            !holds(&out, "S3cretPw99"),
+            "{second}: {}",
+            out.capture.text()
+        );
+    }
+    // Nor a third that names the same group as the second.
+    let out = read("net self /Common/self_float {\n    traffic-group g1\n    traffic-group S3cretPw99\n    traffic-group S3cretPw99\n}\n");
+    assert!(!holds(&out, "S3cretPw99"), "{}", out.capture.text());
+}
+
+/// The generator on main at b2b5e592 (seed 1797971350735088162): the paste twice over, each copy
+/// with a `net self` block repeated, its second copy naming a defined traffic group and then the
+/// password. The second paste's second group repeated the first paste's, so it was folded into
+/// that edge and its line kept. Past a bound of one, a repeat is not folded now: every line past
+/// the first group is destroyed, in every copy.
+#[test]
+fn a_repeated_self_block_keeps_no_second_traffic_group() {
+    let once = "cm traffic-group /Common/tg19 {\n    unit-id 5\n}\nnet self /Common/f19 {\n    address 10.4.19.2/24\n    traffic-group /Common/tg19\n}\nnet self /Common/f19 {\n    traffic-group /Common/tg19\n    traffic-group Sq7k.X6.AXBVyeZp4w\n}\n";
+    for paste in [once.to_owned(), once.repeat(2), once.repeat(3)] {
+        let out = read(&paste);
+        assert!(!holds(&out, "Sq7k"), "{}", out.capture.text());
+        let text = out.capture.text();
+        assert!(text.contains("traffic-group /Common/tg19"), "{text}");
+    }
+}
+
+/// #560, from the director's security round on #559: three hand-made shapes that still kept a
+/// second traffic group. A repeat on the same line, a first line destroyed as a long line's
+/// wrapped rest, and an object named once quoted and once not each count as the key said again.
+#[test]
+fn issue_560s_second_lines_are_destroyed() {
+    let secret = "Pw9Z.k2vXq7";
+    let long = "x".repeat(120);
+    let pastes = [
+        // 1. Both on one line.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{ }} traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{ address 10.0.0.2/24 traffic-group traffic-group-local-only traffic-group {secret} }}\n"),
+        // 2. A long password line, whose next line is destroyed as its wrapped rest.
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {long}\n    traffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    description \"{long}\"\ntraffic-group traffic-group-local-only\n    traffic-group {secret}\n}}\n"),
+        // 3. The object named quoted, then not.
+        format!("net self \"/Common/f\" {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self /Common/f {{\n    traffic-group {secret}\n}}\n"),
+        format!("net self /Common/f {{\n    address 10.0.0.2/24\n    traffic-group traffic-group-local-only\n}}\nnet self \"/Common/f\" {{\n    traffic-group {secret}\n}}\n"),
+    ];
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, secret), "{paste}---\n{}", out.capture.text());
+    }
+    // A device's own print still reads: one traffic group per self, its block on its own lines.
+    let out = read("cm traffic-group /Common/tg1 {\n    unit-id 1\n}\nnet self /Common/s1 {\n    address 10.0.0.2/24\n    traffic-group /Common/tg1\n}\nnet self /Common/s2 {\n    address 10.0.0.3/24\n    traffic-group /Common/tg1\n}\n");
+    let text = out.capture.text();
+    assert_eq!(
+        text.matches("    traffic-group /Common/tg1").count(),
+        2,
+        "{text}"
+    );
+    // A wrapped rest of any length is read in one pass: only its first words are kept to
+    // compare, so 200,000 of them cost what a few do.
+    let many = "w ".repeat(200_000);
+    let out = read(&format!(
+        "net self /Common/s1 {{\n    password {long}\n    {many}\n    traffic-group {secret}\n}}\n"
+    ));
+    assert!(!holds(&out, secret));
+}
+
+/// #540's final check: three second lines kept a secret on main, before and after #557. A line is
+/// kept now only when the binder used it, and a key that takes one value, said again on a later
+/// line of the same object, is destroyed whatever the first line said.
+#[test]
+fn the_final_checks_second_lines_are_destroyed() {
+    let secret = "Pw9Z.k2vXq7";
+    let defined = "net vlan /Common/v1 {\n    tag 10\n}\n";
+    let mut pastes: Vec<String> = Vec::new();
+    // 1. A second `vlan` on one self: the first defined or not, in one block or the block again.
+    for vlans in [defined, ""] {
+        pastes.push(format!(
+            "{vlans}net self /Common/s1 {{\n    address 10.0.0.2/24\n    vlan /Common/v1\n    vlan {secret}\n}}\n"
+        ));
+        pastes.push(format!(
+            "{vlans}net self /Common/s1 {{\n    address 10.0.0.2/24\n    vlan /Common/v1\n}}\nnet self /Common/s1 {{\n    vlan {secret}\n}}\n"
+        ));
+    }
+    // 2. A first traffic group that claims no edge: the device's default, a quoted name with a
+    //    space, an empty one, a block, a name outside ASCII, and no value at all.
+    for first in [
+        "traffic-group-local-only",
+        "\"my group\"",
+        "\"\"",
+        "{ }",
+        "tg-é",
+        "",
+    ] {
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {first}\n    traffic-group {secret}\n}}\n"
+        ));
+    }
+    // 3. A quoted hostname, then another: the second contradicts the first.
+    for first in ["\"a.b\"", "\"\"", ""] {
+        pastes.push(format!(
+            "sys global-settings {{\n    hostname {first}\n    hostname {secret}\n}}\n"
+        ));
+    }
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, secret), "{paste}---\n{}", out.capture.text());
+    }
+    // What a device prints is still read: one VLAN and one traffic group per self.
+    let out = read(&format!(
+        "{defined}cm traffic-group /Common/tg1 {{\n    unit-id 1\n}}\nnet self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group /Common/tg1\n    vlan /Common/v1\n}}\n"
+    ));
+    let text = out.capture.text();
+    assert!(
+        text.contains("vlan /Common/v1") && text.contains("traffic-group /Common/tg1"),
+        "{text}"
+    );
 }
 
 /// `list` run inside `/Common` prints names without the partition; `bigip.conf` prints it. Both
@@ -1488,6 +1756,59 @@ fn the_sixth_rounds_repros_are_destroyed() {
     assert!(kept.is_empty(), "{}", kept.join("\n=====\n"));
 }
 
+/// A VLAN routes through one L3 interface (`L3Interface` is `0..1` from a `Vlan`), but a VLAN
+/// often has several self IPs: an HA unit's own and the floating one, and an IPv6 one beside
+/// them. The first gets the edge; every self keeps its own `vlan` line, read and stored, and
+/// only the edge past the bound is not written, so the store takes the paste rather than
+/// refusing it whole (the security round on #540: the later lines had been destroyed).
+#[test]
+fn a_vlan_with_several_self_ips_keeps_one_l3_interface_and_every_vlan_line() {
+    let out = read(
+        "net vlan /Common/internal {\n    tag 20\n}\n\
+         net self /Common/self_a {\n    address 10.20.0.11/24\n    vlan internal\n}\n\
+         net self /Common/self_float {\n    address 10.20.0.10/24\n    traffic-group traffic-group-1\n    vlan internal\n}\n\
+         net self /Common/self_v6 {\n    address 2001:db8:20::11/64\n    vlan internal\n}\n",
+    );
+    let vlan = index_of(&out, NodeKind::Vlan, "internal");
+    let routed = out
+        .fragment
+        .edges
+        .iter()
+        .filter(|e| e.kind == EdgeKind::L3Interface && e.from.0 == vlan)
+        .count();
+    assert_eq!(routed, 1, "{:?}", out.fragment.edges);
+    let first = index_of(&out, NodeKind::Interface, "self_a");
+    assert!(edge(
+        &out,
+        EdgeKind::L3Interface,
+        vlan,
+        unit_of(&out, first)
+    ));
+    let text = out.capture.text();
+    assert_eq!(text.matches("    vlan internal\n").count(), 3, "{text}");
+    assert!(!text.contains("REDACTED"), "{text}");
+    let addresses = names(&out, NodeKind::Address).join("");
+    for a in ["10.20.0.11", "10.20.0.10", "2001:db8:20::11"] {
+        assert!(addresses.contains(a), "{a}: {addresses}");
+    }
+    // Every `vlan` line is read: none is left on the residue list.
+    let vlan_lines: Vec<_> = out
+        .ledger
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| text.lines().nth(*at) == Some("    vlan internal"))
+        .map(|(_, l)| &l.outcome)
+        .collect();
+    assert_eq!(vlan_lines.len(), 3, "{vlan_lines:?}");
+    assert!(
+        vlan_lines
+            .iter()
+            .all(|o| matches!(o, LineOutcome::Bound { .. })),
+        "{vlan_lines:?}"
+    );
+}
+
 /// #524's seventh round: the checker's cases, one file each under `tests/bigip-r7/`. A
 /// second quote tracker in the tokenizer read words after a quote closed from the line's start
 /// (`" recv S`, `" records {`), a `#` line's brace closed its block, a typed `create` at a prompt
@@ -1751,4 +2072,318 @@ fn a_long_name_and_many_route_domain_addresses_read_quickly() {
     let took = started.elapsed();
     assert!(!out.capture.text().contains(&name[..300]));
     assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+}
+
+/// #540's check: every line under a block is read with the block's whole path, so a long name cost
+/// its length again on each line (a 100,000-character trunk name over 150 KB of lines took 165 s
+/// and 2.47 GB). A block whose path holds a word over 255 bytes is read whole and destroyed;
+/// nothing under it could be kept. The check's four shapes, each at its size.
+#[test]
+fn a_long_named_block_over_many_lines_reads_quickly() {
+    let name = "a".repeat(100_000);
+    let lines = |each: &str| each.repeat(150_000 / each.len());
+    let shapes = [
+        format!("net trunk {name} {{\n{}}}\n", lines("    a\n")),
+        format!("ltm pool {name} {{\n{}}}\n", lines("    a\n")),
+        format!("{name} {{\n{}}}\n", lines("    a { b }\n")),
+        format!(
+            "net trunk {name} {{\n    x {{ {}}}\n}}\n",
+            "a ".repeat(75_000)
+        ),
+    ];
+    for paste in &shapes {
+        let started = std::time::Instant::now();
+        let out = read(paste);
+        let took = started.elapsed();
+        assert!(!out.capture.text().contains(&name[..300]));
+        assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    }
+    // A trunk named in 255 bytes is read as before, and a VLAN keeps it as a member. (A name of
+    // one letter repeated reads as a credential's shape and is destroyed whatever its length.)
+    let short: String = "core-uplink-".repeat(22).chars().take(255).collect();
+    let out = read(&format!("net trunk {short} {{\n    interfaces {{\n        1.1\n    }}\n}}\nnet vlan /Common/v {{\n    interfaces {{\n        {short} {{ }}\n    }}\n    tag 20\n}}\n"));
+    let text = out.capture.text();
+    assert!(text.contains("tag 20"), "{text}");
+    assert!(
+        text.contains(&format!("{short} {{ }}")),
+        "the trunk is a member: {text}"
+    );
+}
+
+/// What a misread after a limit would keep: a secret on a line inside a quoted description, read
+/// as the virtual server's pool if the quote is lost.
+const AFTER_A_LIMIT: &str = "ltm virtual /Common/v {\n    description \"w w w w w w w w w w w w w w w w w w w w\n    pool S3cretPw99\n    \"\n}\n";
+
+/// The security round on #540: a limit that skipped a line and then read the next ones again lost
+/// that line's braces and quotes, and kept the secret after it. Every limit fails closed: past it,
+/// the secret in [`AFTER_A_LIMIT`] is in neither the capture nor the graph.
+#[test]
+fn past_every_limit_the_secret_after_it_is_destroyed() {
+    let long = "a".repeat(300);
+    let nested: String = (0..40)
+        .map(|i| format!("{}b{i} {{\n", "    ".repeat(i + 1)))
+        .collect();
+    let closes: String = (0..41).map(|_| "}\n").collect();
+    let limits = [
+        // The statement cap, reached on the description's line, which opens the quote; the lines
+        // after it are short enough to be read again were the cap not to latch.
+        format!("x {{ {}}}\n", "a ".repeat(249_985)),
+        // The word cap, reached on the same line.
+        format!("{}\n", "a ".repeat(999_985)),
+        // Both caps again, with the words split by a control character, NBSP or VT, which the
+        // tokenizer splits at as it does at a space.
+        format!("x {{ {}}}\n", "a\u{1}".repeat(249_985)),
+        format!("{}\n", "a\u{a0}".repeat(999_985)),
+        format!("{}\n", "a\u{b}".repeat(999_985)),
+        // And with quotes glued together: `""` is a word, and `"a"b` two.
+        format!("x {{ {}}}\n", "\"\"".repeat(249_985)),
+        format!("x {{ {}}}\n", "\"a\"b".repeat(125_000)),
+        format!("{}\n", "\"\"".repeat(999_985)),
+        // A word over 255 bytes in a block's path.
+        format!("net trunk {long} {{\n    a {{ \"open\n}}\n}}\n"),
+        // More than 2 KB of names in a block's path.
+        format!(
+            "ltm pool p {{\n{}{}",
+            (0..10)
+                .map(|i| format!("    {}{i} {{\n", "c".repeat(250)))
+                .collect::<String>(),
+            "}\n".repeat(11)
+        ),
+        // Deeper than any tmsh prints.
+        format!("ltm pool p {{\n{nested}{closes}"),
+    ];
+    for (at, limit) in limits.iter().enumerate() {
+        let out = read(&format!("{limit}{AFTER_A_LIMIT}"));
+        assert!(!holds(&out, "S3cretPw99"), "limit {at}");
+    }
+    // With no limit before it, the quote is read and the secret is destroyed too.
+    assert!(!holds(&read(AFTER_A_LIMIT), "S3cretPw99"));
+}
+
+/// The security round on #540: a self IP naming a traffic group the paste never defines looked
+/// its group up by walking every node, so 20,000 of them took 46 s (3.4 s on main, which did not
+/// read the line). The lookup is a range over an index by name now, so the cost is linear. The
+/// ratio is the test, since the whole cost differs between machines and builds: 8,000 selves are
+/// timed against 2,000, each twice and the faster kept. In a debug build that gives 4.1, and 10.1
+/// with the walk put back, so the bound of 7 sits well clear of both (#540's final check: a bound
+/// of 2.75 for twice the selves was too near the 1.6 to 2.5 it measured, and failed on main).
+#[test]
+fn self_ips_naming_undefined_traffic_groups_read_in_linear_time() {
+    let time = |n: usize| {
+        let paste: String = (0..n)
+            .map(|i| format!("net self s{i} {{\n    traffic-group g{i}\n}}\n"))
+            .collect();
+        (0..2)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let out = read(&paste);
+                let took = started.elapsed();
+                assert_eq!(out.fragment.pending.len(), n);
+                took
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let quarter = time(2_000);
+    let full = time(8_000);
+    let ratio = full.as_secs_f64() / quarter.as_secs_f64().max(1e-3);
+    assert!(ratio < 7.0, "2,000 took {quarter:?}, 8,000 took {full:?}");
+}
+
+/// #540's final check: one self IP with many lines naming groups the paste never defines was
+/// still quadratic, in the check for a duplicate pending edge, which walked every earlier one
+/// from the same self (60,000 lines took 21 s, 240,000 took 435 s). It looks up the same target
+/// alone now. In a debug build 40,000 lines take 4.1 times what 10,000 do, and 10.6 times with
+/// the walk put back; each is timed twice and the faster kept. Only the first line is read;
+/// every later one is destroyed.
+#[test]
+fn one_self_ip_naming_many_undefined_traffic_groups_reads_in_linear_time() {
+    let time = |n: usize| {
+        let body: String = (0..n)
+            .map(|i| format!("    traffic-group g{i}\n"))
+            .collect();
+        let paste = format!("net self s {{\n{body}}}\n");
+        (0..2)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let out = read(&paste);
+                let took = started.elapsed();
+                assert_eq!(out.fragment.pending.len(), 1);
+                took
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let quarter = time(10_000);
+    let full = time(40_000);
+    let ratio = full.as_secs_f64() / quarter.as_secs_f64().max(1e-3);
+    assert!(ratio < 7.0, "10,000 took {quarter:?}, 40,000 took {full:?}");
+    let out =
+        read("net self s {\n    traffic-group g1\n    traffic-group g2\n    traffic-group g3\n}\n");
+    let text = out.capture.text();
+    assert!(text.contains("traffic-group g1"), "{text}");
+    assert!(!text.contains("g2") && !text.contains("g3"), "{text}");
+}
+
+/// #540's check: the line cap does not bound words, and a list on one line gives a statement per
+/// word. Past a million words, nothing more is read and each line is destroyed before its words
+/// are split.
+#[test]
+fn past_a_million_words_nothing_more_is_read() {
+    // Words as the tokenizer splits them: spaces, a control character, and quotes glued together
+    // (`""` is a word, `"a"b` two), which a count of its own once missed. The last two reach the
+    // statement cap instead, on one line of a list.
+    let lines = [
+        "a ".repeat(1_000_001),
+        "a\u{1}".repeat(1_000_001),
+        "\"\"".repeat(1_000_001),
+        format!("x {{ {}}}", "\"\"".repeat(250_001)),
+        format!("x {{ {}}}", "\"a\"b".repeat(125_001)),
+        // 16 million glued `""` words in 16 MB, inside a pool: the count is the tokenizer's own,
+        // so the line is stopped before it is split.
+        format!("ltm pool p {{\n    x {{ {}}}\n}}", "\"\"".repeat(8_000_000)),
+    ];
+    for (at, line) in lines.iter().enumerate() {
+        let paste = format!(
+            "net vlan /Common/v1 {{\n    tag 10\n}}\n{line}\nnet vlan /Common/v2 {{\n    tag 20\n}}\n"
+        );
+        let started = std::time::Instant::now();
+        let out = read(&paste);
+        let took = started.elapsed();
+        let text = out.capture.text();
+        assert!(
+            text.contains("tag 10"),
+            "{at}: the paste before the cap reads"
+        );
+        assert!(!text.contains("tag 20"), "{at}: nothing after it does");
+        assert!(
+            took < std::time::Duration::from_secs(20),
+            "{at}: took {took:?}"
+        );
+    }
+}
+
+/// #566's security round 1 (2026-12-25): four inputs that kept a second value, or took
+/// quadratic time, on 752f8b4f. Each is the round's own.
+#[test]
+fn round_one_of_566_keeps_no_second_value() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    let mut pastes = Vec::new();
+    // 1. A list or quote marker in front of every line: the wrapped rest is read past it.
+    for mark in ["> ", "- ", "| ", "1. "] {
+        for (key, first) in [
+            ("traffic-group", "/Common/traffic-group-local-only"),
+            ("vlan", "/Common/internal"),
+        ] {
+            pastes.push(format!(
+                "{mark}net self /Common/s1 {{\n{mark}    address 10.0.0.2/24\n{mark}    description {x}\n{mark}    {key} {first}\n{mark}    {key} {s}\n{mark}}}\n"
+            ));
+        }
+        pastes.push(format!(
+            "{mark}sys global-settings {{\n{mark}    description {x}\n{mark}    hostname bigip1.example.com\n{mark}    hostname {s}\n{mark}}}\n"
+        ));
+    }
+    // 2. An escape code or a control byte where a space was: the words split there.
+    for gap in ["\x1b[7m", "\x01", "\x08", "\0", "\x7f"] {
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    {gap}traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+        pastes.push(format!(
+            "net self /Common/s1 {{\n    address 10.0.0.2/24\n    password {x}\n    traffic-group{gap}traffic-group-local-only\n    traffic-group {s}\n}}\n"
+        ));
+    }
+    // 3. A key said after other words on its line.
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    pastes.push(format!(
+        "net self /Common/s2 {{\n    address 10.0.0.3/24\n    password {x}\n    address 10.0.0.3/24 traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"
+    ));
+    for paste in &pastes {
+        let out = read(paste);
+        assert!(!holds(&out, s), "{paste:?}---\n{}", out.capture.text());
+    }
+}
+
+/// #566's round 1, item 4: a block path of thousands of words under which hundreds of lines
+/// wrap, or are read, took 35 s (34 s on main for read lines): every line copied the whole path
+/// as each of its prefixes. Four times the path now costs about four times the time, not
+/// sixteen.
+#[test]
+fn a_long_block_path_costs_linear_time_per_line() {
+    let time = |words: usize, wrapped: bool| {
+        let mut p = format!(
+            "net self {}{{\n    d {}\n",
+            "a ".repeat(words),
+            "x".repeat(90)
+        );
+        let line = "y".repeat(80);
+        for _ in 0..400 {
+            if wrapped {
+                p.push_str(&line);
+            } else {
+                p.push_str("    ");
+                p.push_str(&line);
+            }
+            p.push('\n');
+        }
+        p.push_str("}\n");
+        let t = std::time::Instant::now();
+        read(&p);
+        t.elapsed().as_secs_f64()
+    };
+    for wrapped in [true, false] {
+        time(250, wrapped);
+        let small = time(500, wrapped);
+        let big = time(2000, wrapped);
+        assert!(
+            big / small < 7.0,
+            "wrapped {wrapped}: {big:.3} s at 2,000 words against {small:.3} s at 500"
+        );
+    }
+}
+
+/// #566's security round 2 (2026-12-25): four shapes where a second value stands. In each, the
+/// value kept is the one value the binder read, bound as the field (the self's traffic group,
+/// the device's hostname, the virtual's SNAT pool), and no earlier value reached the design: the
+/// earlier one was destroyed unread. That is the class README-bigip.md names, a paste no worse
+/// than one holding the single line. None is a value kept as unread text.
+#[test]
+fn round_two_of_566_keeps_only_a_value_it_read() {
+    let s = "Pw9Z.k2vXq7";
+    let x = "x".repeat(90);
+    // (the paste, the line kept, an earlier value that must not be in the design, where it had one)
+    let read_once = [
+        // 1. A key after other words that opens braces.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), None),
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24 traffic-group {{ traffic-group-local-only }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        (format!("sys global-settings {{\n    gui-setup disabled hostname {{ }}\n    hostname {s}\n}}\n"), format!("    hostname {s}"), None),
+        // 2. The nested SNAT pool, after other words or as a wrapped rest.
+        (format!("ltm virtual /Common/v {{\n    destination 10.0.0.9:80\n    mirror disabled source-address-translation {{ pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        (format!("ltm virtual /Common/v {{\n    description {x}\nsource-address-translation {{ type snat pool /Common/sp1 }}\n    source-address-translation {{\n        pool {s}\n    }}\n}}\n"), format!("        pool {s}"), Some("sp1")),
+        // 3. A key inside a credential's destroyed tail.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    password x traffic-group traffic-group-local-only\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("traffic-group-local-only")),
+        // 4. A block holding only a comment.
+        (format!("net self /Common/s1 {{\n    address 10.0.0.2/24\n    traffic-group {{\n    # c\n    }}\n    traffic-group {s}\n}}\n"), format!("    traffic-group {s}"), Some("# c")),
+    ];
+    for (paste, kept, earlier) in &read_once {
+        let out = read(paste);
+        let text = out.capture.text();
+        let design = format!("{:?}", out.fragment);
+        assert!(text.lines().any(|l| l == kept), "{paste:?}---\n{text}");
+        assert!(
+            design.contains(&format!("Identifier(\"{s}\")")),
+            "{paste:?}: not read as a field"
+        );
+        assert!(
+            earlier.is_none_or(|e| !design.contains(e)),
+            "{paste:?}: an earlier value was read too"
+        );
+    }
+    // The braces form said twice on one line is a value said again, and destroyed.
+    let out = read(&format!(
+        "net self /Common/s1 {{ address 10.0.0.2/24 traffic-group {{ }} traffic-group {s} }}\n"
+    ));
+    assert!(!holds(&out, s));
 }

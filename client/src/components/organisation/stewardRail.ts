@@ -25,6 +25,7 @@ export type StewardPage =
   | 'device-reading'
   | 'tags'
   | 'log-shipping'
+  | 'pictures'
   | 'order-types'
   | 'ip-plan'
   | 'mail'
@@ -70,6 +71,7 @@ export const STEWARD_RAIL: readonly StewardGroup[] = [
       { page: 'device-reading', label: 'Device reading', built: true, owner: 'ADR-0082 device reading', organisationOnly: true },
       { page: 'tags', label: 'Tags', built: true, owner: 'sign-off d86 organisation tags', organisationOnly: true },
       { page: 'log-shipping', label: 'Log shipping', built: true, owner: 'sign-off d49', organisationOnly: true },
+      { page: 'pictures', label: 'Stored pictures', built: true, owner: 'photo cleanup count', organisationOnly: true },
     ],
   },
   {

@@ -12,7 +12,7 @@ use fathom_graph::NodeId;
 use fathom_ir::generated::accessors::{lb_pool, lb_pool_member, nat_pool, virtual_server};
 use fathom_ir::generated::ir_types::{EdgeKind, NatPoolNatType, VirtualServerSourceTranslation};
 
-use super::{children, proto_word, walk_for, Flow, Hop, Trace, Walk};
+use super::{children, dev_name, proto_word, walk_for, Flow, Hop, Trace, Walk};
 use crate::element::display_name;
 
 /// The line every pool hop carries (ADR-0093 decision 3).
@@ -154,7 +154,7 @@ impl Walk<'_> {
         if here.is_empty() {
             return Ok(None);
         }
-        let name = display_name(self.g, dev);
+        let name = dev_name(self.g, dev);
         let mut hop = self.arrival(dev, ingress);
         hop.detail.extend(lines.iter().cloned());
         let flow_words = self.t.flow.clone();

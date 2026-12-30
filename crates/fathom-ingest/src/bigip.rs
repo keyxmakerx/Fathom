@@ -57,8 +57,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::blockcfg::{
-    bare, destroy_line, joined_secret, logical_lines, node, secret_from, words_escaped as words,
-    wrappable, Seg, Word,
+    bare, destroy_line, joined_secret, logical_lines, node, secret_from, word_spans,
+    words_escaped as words, wrappable, Seg, Word,
 };
 use crate::dict::Dictionary;
 use crate::frame::{self, ByteSpan, LineClass, LineOrdinal, LineOutcome, Outcome};
@@ -203,11 +203,33 @@ struct Out {
     intern: BTreeMap<String, SegId>,
     stmts: Vec<Stmt>,
     forced: Vec<(usize, usize)>,
+    /// #560: each line inside a block destroyed as the wrapped rest of a long line, as its
+    /// block (an index into `wrapped_ctx`) and its own words, with its line. It is no
+    /// statement, but it may have said a key, so a later line giving that key a value counts as
+    /// said again.
+    wrapped: Vec<(usize, Vec<String>, u32)>,
+    /// The words of each block a wrapped line was destroyed in, each once, with the line the
+    /// block opened on: a block of any depth costs one copy, however many lines wrap in it.
+    wrapped_ctx: Vec<(LineOrdinal, Vec<String>)>,
+    /// How many of each statement's words are its object's (the open block's), by statement.
+    obj_len: Vec<u32>,
 }
 
 impl Out {
-    /// One statement: `path` read on `line`, its last segment forced when `secret`.
-    fn push(&mut self, path: &[Seg], line: LineOrdinal, span: ByteSpan, secret: bool, pos: u32) {
+    /// One statement: `path` read on `line`, its last segment forced when `secret`. The first
+    /// `obj` segments are its object's (the open block's), the rest its own.
+    fn push(
+        &mut self,
+        path: &[Seg],
+        obj: usize,
+        line: LineOrdinal,
+        span: ByteSpan,
+        secret: bool,
+        pos: u32,
+    ) {
+        // A statement pushed without one (a destroyed run) has no object split.
+        self.obj_len.resize(self.stmts.len(), u32::MAX);
+        self.obj_len.push(u32::try_from(obj).unwrap_or(u32::MAX));
         let last = path.len().saturating_sub(1);
         let mut nodes = Vec::with_capacity(path.len());
         let mut tokens = Vec::with_capacity(path.len());
@@ -775,6 +797,231 @@ const MAX_BLOCK_DEPTH: usize = 32;
 /// limit on an object name was not established; 255 bytes is the cap the check asked for.
 const MAX_NAME: usize = 255;
 
+/// The most bytes of names a block's path may carry (#540's check). Every line under a block is
+/// read with the block's whole path, so a long name, or many nested ones, cost their length again
+/// on each line: a 100,000-character trunk name over 150 KB of lines took 165 s and 2.47 GB. A
+/// path past this is never kept (no word over [`MAX_NAME`] is), so its block is read whole and
+/// destroyed. Real paths are a few names deep: 32 levels of the longest name would be 8 KB.
+const MAX_PATH_BYTES: usize = 2 * 1024;
+
+/// The most words, and statements, a paste is read for (#540's check). A list on one line
+/// (`x { a a a … }`) gives a statement per word, and the line cap does not bound words: 32 MB of
+/// one-word list items is 16 million statements, at about 3 µs a word and 20 µs a statement (the
+/// credential checks) in a release build. tmsh's multi-line form gives about one statement a
+/// line and a few words, so only a paste near the line cap full of one-line lists reaches either.
+/// Past either, nothing more is read, and every line is destroyed whole before its words are even
+/// split (fail closed). What the caps still allow is slow, measured in release builds: a pool
+/// member list of 249,000 words takes about 18 s, nested in further blocks about 79 s and 679 MB,
+/// against about 6 s for a real-shaped paste of 240,000 lines (#551). One self IP of 240,000
+/// lines each naming an undefined traffic group took 435 s before #540's final check; 11 to 23 s
+/// now, by machine.
+const MAX_WORDS: usize = 4 * crate::MAX_PASTE_LINES;
+const MAX_STMTS: usize = crate::MAX_PASTE_LINES;
+
+/// Where an entry's key ends, and whether the key takes one value. The key ends at the entry's
+/// last literal: `traffic-group` in `net self NAME traffic-group TG`, `hostname` in
+/// `sys global-settings hostname H`, `disabled` in `ltm virtual NAME disabled`. The key takes
+/// one value when the object holds one: the entry sets a field of the object from what follows
+/// the key (or states it, as `disabled` does), or gives the object an edge with a bound of one
+/// at the object's end (a self IP's one traffic group, its unit's one VLAN). A pool's members do
+/// not: each names a node of its own, and a pool has many.
+fn key_of(entry: &crate::dict::Entry) -> Option<(usize, bool)> {
+    use crate::dict::{EdgeTarget, PathSeg, ValueSpec};
+    let at = entry
+        .path
+        .iter()
+        .rposition(|seg| matches!(seg, PathSeg::Literal(_)))?;
+    let after = |name: &str| entry.capture_pos(name).is_some_and(|p| p > at);
+    // The nodes what follows the key names, and the nodes they own (a member's unit); the rest
+    // are the object's.
+    let value_node = |i: usize| {
+        let mut at = Some(i);
+        for _ in 0..entry.nodes.len() {
+            let Some(n) = at.and_then(|i| entry.nodes.get(i)) else {
+                return false;
+            };
+            if n.key.iter().flatten().any(|name| after(name)) {
+                return true;
+            }
+            at = n.owner;
+        }
+        false
+    };
+    let field = entry.nodes.iter().enumerate().any(|(i, n)| {
+        !value_node(i)
+            && n.fields.iter().any(|f| match &f.value {
+                ValueSpec::From { from, .. }
+                | ValueSpec::NextHopFrom { from }
+                | ValueSpec::AddressPrefix { from } => after(from),
+                ValueSpec::ConstEnum { .. }
+                | ValueSpec::ConstBool { .. }
+                | ValueSpec::NextHopConst { .. } => true,
+                _ => false,
+            })
+    });
+    let edge = entry.edges.iter().any(|e| {
+        let out_one = e.kind.out_bound_l0().max == Some(1);
+        let in_one = e.kind.in_bound_l0().max == Some(1);
+        match &e.to {
+            EdgeTarget::Node(to) => {
+                (out_one && !value_node(e.from)) || (in_one && !value_node(*to))
+            }
+            _ => out_one && !value_node(e.from),
+        }
+    });
+    Some((at, field || edge))
+}
+
+/// The paths of the BIG-IP entries whose key takes one value, as the dictionary writes them
+/// (`$` before a capture), for the generated tests to write each key twice.
+#[doc(hidden)]
+pub fn one_value_paths(dict: &Dictionary) -> Vec<Vec<String>> {
+    use crate::dict::PathSeg;
+    (0..)
+        .map_while(|i| dict.entry(i))
+        .filter(|e| e.id.starts_with("bigip/") && e.secret.is_none())
+        .filter(|e| key_of(e).is_some_and(|(_, one)| one))
+        .map(|e| {
+            e.path
+                .iter()
+                .map(|seg| match seg {
+                    PathSeg::Literal(l) => l.clone(),
+                    PathSeg::Capture(c) => format!("${}", c.trim_start_matches('$')),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// How many words from where a key may start [`said_again`] compares (#560): no one-value key
+/// the dictionary reads is longer, and a test pins that.
+pub const WRAPPED_WORDS: usize = 8;
+
+/// Paths as a tree of words, each prefix one node: a path of any length is walked in steps
+/// linear in its words, never copied as each of its prefixes (#566's round 1).
+#[derive(Default)]
+struct Prefixes<'a> {
+    kids: BTreeMap<(u32, &'a str), u32>,
+    next: u32,
+}
+
+impl<'a> Prefixes<'a> {
+    /// The node one word below `at` (the root is 0).
+    fn step(&mut self, at: u32, word: &'a str) -> u32 {
+        let next = &mut self.next;
+        *self.kids.entry((at, word)).or_insert_with(|| {
+            *next += 1;
+            *next
+        })
+    }
+
+    fn walk(&mut self, from: u32, words: &[&'a str], mut each: impl FnMut(u32)) -> u32 {
+        let mut at = from;
+        for w in words {
+            at = self.step(at, w);
+            each(at);
+        }
+        at
+    }
+}
+
+/// The statements that give a one-value key a value again: an earlier statement of the same
+/// object already said the object's words and the key, on an earlier line or the same one,
+/// first on it or after other words (`address 10.0.0.3/24 traffic-group …`), whatever it said
+/// after them (`traffic-group`, `traffic-group { }`, `traffic-group ""`, `traffic-group
+/// traffic-group-local-only`, a quoted or non-ASCII name), and whether or not anything read it.
+/// An earlier line destroyed as a long line's wrapped rest counts the same way (#560). Words
+/// are compared as [`unquoted`] reads them, so `net self "/Common/f"` and `net self /Common/f`
+/// are one object.
+fn said_again(
+    out: &Out,
+    matches: &[crate::dict::Match],
+    dict: &Dictionary,
+    original: usize,
+) -> BTreeSet<usize> {
+    let mut tree = Prefixes::default();
+    // What a statement said, and the first line a wrapped line said it on.
+    let mut said: BTreeSet<u32> = BTreeSet::new();
+    let mut wrapped: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut ctx_at: Vec<u32> = Vec::with_capacity(out.wrapped_ctx.len());
+    for (_, ctx) in &out.wrapped_ctx {
+        let words: Vec<&str> = ctx.iter().map(String::as_str).collect();
+        ctx_at.push(tree.walk(0, &words, |_| {}));
+    }
+    for (ctx, words, line) in &out.wrapped {
+        let Some(&obj) = ctx_at.get(*ctx) else {
+            continue;
+        };
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        for i in 0..words.len() {
+            let run = words
+                .get(i..(i + WRAPPED_WORDS).min(words.len()))
+                .unwrap_or(&[]);
+            tree.walk(obj, run, |n| {
+                wrapped.entry(n).or_insert(*line);
+            });
+        }
+    }
+    let mut again = BTreeSet::new();
+    let mut nodes: Vec<u32> = Vec::new();
+    for (at, stmt) in out.stmts.iter().enumerate().take(original) {
+        let words: Vec<&str> = stmt
+            .path
+            .iter()
+            .map(|idx| unquoted(crate::shape::seg_text(&out.tree, *idx)))
+            .collect();
+        let line = stmt.line.0;
+        nodes.clear();
+        tree.walk(0, &words, |n| nodes.push(n));
+        let key = matches
+            .get(at)
+            .and_then(|m| m.entry)
+            .and_then(|e| dict.entry(e))
+            .and_then(key_of);
+        if let Some((k, true)) = key {
+            if nodes
+                .get(k)
+                .is_some_and(|n| said.contains(n) || wrapped.get(n).is_some_and(|l| *l < line))
+            {
+                again.insert(at);
+            }
+        }
+        said.extend(nodes.iter().copied());
+        // A key said after other words of the statement: each later word may begin one.
+        let obj = out.obj_len.get(at).map_or(usize::MAX, |o| *o as usize);
+        if obj < words.len() {
+            let base = obj
+                .checked_sub(1)
+                .and_then(|i| nodes.get(i))
+                .copied()
+                .unwrap_or(0);
+            for i in obj + 1..words.len() {
+                let run = words
+                    .get(i..(i + WRAPPED_WORDS).min(words.len()))
+                    .unwrap_or(&[]);
+                tree.walk(base, run, |n| {
+                    said.insert(n);
+                });
+            }
+        }
+    }
+    again
+}
+
+/// A word as [`segs_of`] reads it unquoted: without double quotes round it, and with `/Common/`
+/// left off. A quoted word keeps its partition there, so `"/Common/f"` and `/Common/f` are only
+/// compared as one name through this.
+fn unquoted(word: &str) -> &str {
+    let bare = word
+        .strip_prefix('"')
+        .and_then(|w| w.strip_suffix('"'))
+        .unwrap_or(word);
+    match bare.strip_prefix("/Common/") {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => bare,
+    }
+}
+
 /// Whether a word is a BIG-IP interface name in its real shape: `1.1` (a port's slot and
 /// number, as the synthetic sample prints them) or `mgmt`.
 fn interface_shaped(name: &str) -> bool {
@@ -879,6 +1126,9 @@ fn allowlist(
         .collect();
     let mut kept: Vec<(u32, u32)> = Vec::new();
     let mut keep: BTreeSet<usize> = BTreeSet::new();
+    // Every statement a non-secret entry reads, kept or not: one not kept still holds its place
+    // against a bound of one.
+    let mut claims: Vec<usize> = Vec::new();
     for at in 0..original {
         let (Some(stmt), Some(m)) = (out.stmts.get(at), matches.get(at).copied()) else {
             continue;
@@ -892,6 +1142,7 @@ fn allowlist(
         if entry.secret.is_some() || (entry.nodes.is_empty() && entry.edges.is_empty()) {
             continue;
         }
+        claims.push(at);
         // #524's ninth round: free text is never kept from a BIG-IP paste, whatever a dictionary
         // later adds, because no check can tell a note from a password written in one.
         // A capture no field types is a name only: it must read as one (printable ASCII, no
@@ -943,10 +1194,19 @@ fn allowlist(
                 .and_then(|pos| stmt.tokens.get(pos))
                 .map(|t| (t.span, frame::slice(capture, t.span)))
         };
-        let numbered = ["$id", "$rd", "id", "rd"]
+        let numbered = ["$id", "$rd", "$u", "id", "rd", "u"]
             .iter()
             .all(|n| tok(n).is_none_or(|(_, t)| t.parse::<u16>().is_ok()));
         if !numbered {
+            continue;
+        }
+        // `auto-failback-enabled` reads `enabled` or `disabled`, and nothing else (the security
+        // round on #540: under traffic-group-local-only its value was a bare capture).
+        let on_off = ["$onoff", "onoff"]
+            .iter()
+            .filter_map(|n| tok(n))
+            .all(|(_, t)| matches!(t, "enabled" | "disabled"));
+        if !on_off {
             continue;
         }
         let pct = entry
@@ -991,12 +1251,13 @@ fn allowlist(
         }
         // Bound alone, every value read as its type.
         let slot = stmt.line.0 as usize;
-        let _ = crate::bind::bind(
+        let _ = crate::bind::bind_keep_first(
             &out.tree,
             std::slice::from_ref(stmt),
             &[m],
             dict,
             &mut scratch,
+            &mut BTreeSet::new(),
         );
         // A statement that says more than its entry models (`1.2 { tagged }`) binds what the
         // entry reads and leaves the rest: that rest is not kept.
@@ -1073,12 +1334,74 @@ fn allowlist(
     let mut joint: Vec<Outcome> = (0..line_count)
         .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
         .collect();
-    let _ = crate::bind::bind(&out.tree, &stmts, &picked, dict, &mut joint);
+    let mut unread: BTreeSet<u32> = BTreeSet::new();
+    let (_, used_together) = crate::bind::bind_keep_first_used(
+        &out.tree,
+        &stmts,
+        &picked,
+        dict,
+        &mut joint,
+        &mut unread,
+    );
+    // #540's final check: a line is kept only when the binder used it, and the rule is that way
+    // round so that no shape is missed. Bound together with every statement a non-secret entry
+    // reads, kept or not, a statement must still have made a node, a field its node did not
+    // have, or an edge written or kept pending. A line past a bound, one that repeats or
+    // contradicts an earlier one (`hostname "a.b"` then `hostname S3cretPw99`), and one an
+    // earlier statement shadows writes nothing there, so it is destroyed whole.
+    let claimed: Vec<Stmt> = claims
+        .iter()
+        .filter_map(|at| out.stmts.get(*at).cloned())
+        .collect();
+    let claimed_matches: Vec<crate::dict::Match> = claims
+        .iter()
+        .filter_map(|at| matches.get(*at).copied())
+        .collect();
+    let mut shadow: Vec<Outcome> = (0..line_count)
+        .map(|_| Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }))
+        .collect();
+    let (_, used_claimed) = crate::bind::bind_keep_first_used(
+        &out.tree,
+        &claimed,
+        &claimed_matches,
+        dict,
+        &mut shadow,
+        &mut unread,
+    );
+    let used: BTreeSet<usize> = used_claimed
+        .iter()
+        .filter_map(|i| claims.get(*i).copied())
+        .filter(|at| {
+            together
+                .binary_search(at)
+                .is_ok_and(|i| used_together.contains(&i))
+        })
+        .collect();
+    // A key that takes one value, said again on a later line of the same object, is destroyed
+    // whatever the first said: a first line that wrote nothing (`traffic-group` with no value,
+    // `""`, `{ }`, a quoted or non-ASCII name, or the device's own `traffic-group-local-only`)
+    // does not make the second the first. tmsh prints each such key once per object.
+    let again = said_again(out, &matches, dict, original);
+    keep.retain(|at| used.contains(at) && !again.contains(at));
     keep.retain(|at| {
         out.stmts
             .get(*at)
-            .and_then(|s| joint.get(s.line.0 as usize))
-            .is_some_and(|o| o.diags.is_empty())
+            .and_then(|s| joint.get(s.line.0 as usize).map(|o| (s, o)))
+            .is_some_and(|(s, o)| {
+                // A line bind left unread together, other than for being longer than its entry,
+                // is not kept.
+                // A line bind left unread for an edge past its bound (a second traffic group
+                // naming one the paste never defines) is destroyed whole, what its entry read
+                // included (the security round on #540: `traffic-group S3cretPw99 x` kept the
+                // name and destroyed only `x`).
+                let longer = matches.get(*at).is_some_and(|m| m.consumed < s.path.len());
+                o.diags.is_empty()
+                    && shadow
+                        .get(s.line.0 as usize)
+                        .is_some_and(|o| o.diags.is_empty())
+                    && !unread.contains(&s.line.0)
+                    && (longer || !matches!(o.outcome, LineOutcome::Unmapped { .. }))
+            })
     });
     for (at, m) in matches.iter().enumerate().take(original) {
         if let Some(stmt) = out.stmts.get(at).filter(|_| keep.contains(&at)) {
@@ -1244,38 +1567,44 @@ fn wrapped_key(long: &str, next: &str, keys: &BTreeSet<String>) -> bool {
 /// follows the close is read as words. A quote that does not close on the line is the whole
 /// line's.
 fn line_words(capture: &str, span: ByteSpan, quoted: bool) -> Vec<Word> {
+    let mut ws = Vec::new();
+    line_word_spans(capture, span, quoted, |mut w| {
+        w.text = frame::slice(capture, w.span).to_owned();
+        ws.push(w);
+    });
+    ws
+}
+
+/// [`line_words`]' scan, each word in turn with its text left empty: what the word caps count,
+/// so the count is always the words the reader goes on to split.
+fn line_word_spans(capture: &str, span: ByteSpan, quoted: bool, mut each: impl FnMut(Word)) {
     if !quoted {
-        return words(capture, span);
+        word_spans(capture, span, true, &mut each);
+        return;
     }
     let text = frame::slice(capture, span);
     let sc = scan(true, text);
     let end = sc.close.map_or(span.end, |at| span.start + at as u32);
-    let mut ws = vec![Word {
+    each(Word {
         span: ByteSpan {
             start: span.start,
             end,
         },
         raw: span.start,
-        text: frame::slice(
-            capture,
-            ByteSpan {
-                start: span.start,
-                end,
-            },
-        )
-        .to_owned(),
+        text: String::new(),
         quoted: true,
-    }];
+    });
     if sc.close.is_some() && end < span.end {
-        ws.extend(words(
+        word_spans(
             capture,
             ByteSpan {
                 start: end + 1,
                 end: span.end,
             },
-        ));
+            true,
+            &mut each,
+        );
     }
-    ws
 }
 
 /// Whether a run opens a script object.
@@ -1310,6 +1639,9 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         },
         intern: BTreeMap::new(),
         stmts: Vec::new(),
+        wrapped: Vec::new(),
+        wrapped_ctx: Vec::new(),
+        obj_len: Vec::new(),
         forced: Vec::new(),
     };
     let mut outcomes: Vec<Outcome> = Vec::new();
@@ -1345,6 +1677,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
     let mut margin = 0usize;
     // Every word that names a credential here, for a wrap that splits one (#524's seventh round).
     let keys = credential_keys(dict);
+    // Words seen so far, for [`MAX_WORDS`].
+    let mut words_seen = 0usize;
+    // Whether a cap was reached: it latches, because a line skipped unread leaves its braces and
+    // quotes untracked, so nothing after it can be read with certainty (the security round on
+    // #540: a line over the statement cap, then shorter lines read again, kept a secret).
+    let mut capped = false;
 
     for line in &lines {
         let span = line
@@ -1364,6 +1702,26 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         // guesses it from the line's start.
         let began_in_quote = !(whole_depth > 0 && whole_tcl)
             && (in_quote.is_some() || (whole_depth > 0 && whole_quote));
+        // A line gives at most a statement a word. The words are counted by the very scan that
+        // splits them ([`line_word_spans`]), with nothing allocated, before a huge line is split
+        // (the security round on #540: a count of its own missed control characters, NBSP and
+        // VT, then glued quotes, `""""…` and `"a"b`).
+        let mut n = 0usize;
+        line_word_spans(&capture, span, began_in_quote, |_| n += 1);
+        words_seen = words_seen.saturating_add(n);
+        capped |= words_seen > MAX_WORDS || out.stmts.len().saturating_add(n) > MAX_STMTS;
+        if capped {
+            if sweep {
+                noise.push(UnshapedLine {
+                    line: line.ordinal,
+                    span,
+                    tokens: vec![bare(span)],
+                });
+            }
+            out.destroy(&capture, span, line.ordinal);
+            outcomes.push(Outcome::new(LineOutcome::Unmapped { known_prefix: 0 }));
+            continue;
+        }
         let ws = line_words(&capture, span, began_in_quote);
         // Every line goes to the sweep, read or not.
         if sweep {
@@ -1479,6 +1837,28 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // destroyed whole. Its braces still count, by the one scan, so the blocks after it
             // read right.
             out.destroy(&capture, span, line.ordinal);
+            if whole_depth == 0 {
+                if let Some(b) = blocks.last() {
+                    // Its words as the reader splits them (#566's round 1: past any `> ` or
+                    // `- ` it is marked with, and at control bytes and escapes, which
+                    // `split_whitespace` keeps inside a word).
+                    let words: Vec<String> = ws
+                        .iter()
+                        .map(|w| unquoted(w.text.trim_matches(['{', '}'])).to_owned())
+                        .filter(|w| !w.is_empty())
+                        .collect();
+                    let same = out
+                        .wrapped_ctx
+                        .last()
+                        .is_some_and(|(at, c)| *at == b.opened && c.len() == b.ctx.len());
+                    if !same {
+                        let ctx = b.ctx.iter().map(|(t, _)| unquoted(t).to_owned()).collect();
+                        out.wrapped_ctx.push((b.opened, ctx));
+                    }
+                    let at = out.wrapped_ctx.len() - 1;
+                    out.wrapped.push((at, words, line.ordinal.0));
+                }
+            }
             if !tcl
                 && !began_quoted
                 && text.starts_with('#')
@@ -1716,12 +2096,17 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 // each level carries its whole path, so a paste nested 16,000 deep cost the
                 // square of its depth, 31 s in a release build (#525, L5).
                 let deep = blocks.len() >= MAX_BLOCK_DEPTH;
-                let secret = secret || deep;
+                // Nor is a block whose path holds a word over MAX_NAME or runs past
+                // MAX_PATH_BYTES (#540's check): nothing under it could be kept.
+                let bytes = |p: &[Seg]| p.iter().map(|(t, _)| t.len()).sum::<usize>();
+                let long = segs.iter().any(|(t, _)| t.len() > MAX_NAME)
+                    || bytes(&ctx).saturating_add(bytes(&segs)) > MAX_PATH_BYTES;
+                let secret = secret || deep || long;
                 if secret || script {
                     // A block read whole: what is left of this line counts toward its depth.
                     let mut path = ctx.clone();
                     path.extend(segs);
-                    out.push(&path, line.ordinal, span, secret, 0);
+                    out.push(&path, ctx.len(), line.ordinal, span, secret, 0);
                     let rest = frame::slice(
                         &capture,
                         ByteSpan {
@@ -1761,7 +2146,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 opened.extend(segs);
                 let nested = !blocks.is_empty();
                 if !run.is_empty() && !nested {
-                    out.push(&opened, line.ordinal, span, false, 0);
+                    out.push(&opened, ctx.len(), line.ordinal, span, false, 0);
                 }
                 blocks.push(Block {
                     ctx: opened,
@@ -1787,12 +2172,12 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                         for (pos, item) in run.iter().enumerate() {
                             let mut path = ctx.clone();
                             path.extend(segs_of(item));
-                            out.push(&path, line.ordinal, span, false, pos as u32);
+                            out.push(&path, ctx.len(), line.ordinal, span, false, pos as u32);
                         }
                     } else {
                         let mut path = ctx.clone();
                         path.extend(segs);
-                        out.push(&path, line.ordinal, span, secret, 0);
+                        out.push(&path, ctx.len(), line.ordinal, span, secret, 0);
                         if secret {
                             may_continue = wrappable(&capture, span);
                         }
@@ -1801,7 +2186,7 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
                 }
                 if let Some(b) = blocks.pop() {
                     if b.nested && out.stmts.len() == b.at {
-                        out.push(&b.ctx, b.opened, b.span, false, 0);
+                        out.push(&b.ctx, b.ctx.len(), b.opened, b.span, false, 0);
                         if let Some(o) = outcomes.get_mut(b.opened.0 as usize) {
                             *o = unmapped();
                         }
@@ -1813,8 +2198,9 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
             // A property: `destination 203.0.113.10:443`, `encrypted-password $6$…`.
             let mut path: Vec<Seg> = blocks.last().map(|b| b.ctx.clone()).unwrap_or_default();
             let (segs, secret) = run_segs(&capture, &path, &run, Place::Property);
+            let obj = path.len();
             path.extend(segs);
-            out.push(&path, line.ordinal, span, secret, 0);
+            out.push(&path, obj, line.ordinal, span, secret, 0);
             if secret {
                 may_continue = wrappable(&capture, span);
             }
@@ -1855,7 +2241,14 @@ fn read(paste: &[u8], dict: &Dictionary, sweep: bool) -> Result<IngestOutput, In
         dict,
         &out.forced,
     );
-    let fragment = crate::bind::bind(&out.tree, &out.stmts, &matches, dict, &mut outcomes);
+    let fragment = crate::bind::bind_keep_first(
+        &out.tree,
+        &out.stmts,
+        &matches,
+        dict,
+        &mut outcomes,
+        &mut BTreeSet::new(),
+    );
     Ok(crate::line_read(
         capture, &lines, gated, &outcomes, fragment,
     ))

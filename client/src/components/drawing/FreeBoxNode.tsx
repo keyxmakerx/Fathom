@@ -18,6 +18,8 @@ export interface FreeBoxNodeData extends Record<string, unknown> {
   squares: boolean;
   onSquare: (side: Side, drag: GripDrag, cancelled: boolean) => void;
   onSquareMove: (side: Side, drag: GripDrag) => void;
+  /** #444: a unit of an HA pair not placed yet, drawn beside the pair's unit it names. */
+  pairOf?: string;
 }
 
 export type FreeBoxNodeType = Node<FreeBoxNodeData, 'freeBox'>;
@@ -47,7 +49,16 @@ function EdgeSquare({ side, data }: { side: Side; data: FreeBoxNodeData }) {
 
 export function FreeBoxNode({ id, data, selected }: NodeProps<FreeBoxNodeType>) {
   return (
-    <div className={selected ? 'free-box free-box--selected' : 'free-box'} style={{ width: BOX_W, height: BOX_H }}>
+    <div
+      className={['free-box', selected ? 'free-box--selected' : '', data.pairOf !== undefined ? 'free-box--unplaced' : ''].filter(Boolean).join(' ')}
+      style={{ width: BOX_W, height: BOX_H }}
+    >
+      {/* Not by colour alone: a dashed outline and these words say it is not placed yet. */}
+      {data.pairOf !== undefined ? (
+        <span className="free-box__tag" title={`A unit of the same HA pair as ${data.pairOf}. Drag it to place it, or put it in a rack.`}>
+          Not placed yet
+        </span>
+      ) : null}
       <CheckBadge id={id.replace(/^free:/, '')} />
       <PlannedAddressMark deviceId={id.replace(/^free:/, '')} />
       <EditableName target={{ kind: 'chassis', id: id.replace(/^free:/, '') }} text={data.name === 'unnamed' ? '' : data.name} className="free-box__name">

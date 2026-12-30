@@ -1,14 +1,17 @@
 # Worked examples
 
-Short walkthroughs of tasks main supports today (brought up to main 2026-10-23). Wording on screen may
+Short walkthroughs of tasks main supports today (first written 2026-10-23; sections 1 and 9 brought up to main 2026-12-22). Wording on screen may
 differ slightly; `docs/STATE.md` is the page of record.
 
 ## 1. Paste a device config
 
 Browser paste understands **Junos SRX**, **Junos EX**, **EdgeOS**, **OPNsense** (rules-migration CSV),
 **MikroTik RouterOS** (`/export`), **pfSense** (`config.xml` backup), a **TP-Link** JetStream or Omada
-switch's config, and a **Linux host's** `ip addr` / `ip link` output. It tells them apart from the text; when it can't, the card asks "Which device is this
-from?" (that picker offers the first four).
+switch's config, a **UniFi** switch's `show running-config`, an **Arista EOS** `show running-config`,
+an **F5 BIG-IP** `list` or `show running-config` (tmsh syntax; built from synthetic samples only, so
+unverified against a real unit), and a **Linux host's** `ip addr` / `ip link` output. It tells them
+apart from the text; when it can't, the card asks "Which device is this from?" and offers the ones it
+could not tell apart.
 
 1. On the canvas, press **Ctrl+V** with the config text on the clipboard, or right-click and choose
    **Paste config**.
@@ -137,6 +140,11 @@ The AI can read the design's maintenance plans and "It's down" issues too, so yo
 over a plan or an issue. To have it draft a change, ask it to recommend one: the idea shows under
 **AI ideas**, and **Make it a plan** turns its steps into a draft plan you change, schedule and work
 through like any other.
+
+The AI can also read the work orders' jobs a person has picked up (`my_work`, `read_work`), offer a
+change to the IP plan that a person accepts or dismisses, and, where the organisation and the server
+allow work being done at Ideas or more, leave a short note on a job. A note is shown on the job and
+a person dismisses it; it changes nothing (ADR-0086 decision 5, STATE.md).
 
 An AI never changes a design itself. To let it send the change as well as the steps, a Steward sets
 **What an AI may do** under **Steward › AI rules**: for editing the design, drafting maintenance plans,

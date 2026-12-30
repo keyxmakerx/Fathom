@@ -454,11 +454,14 @@ pub async fn add_photo(
             "a photo takes up to 1 MB once the phone has made it smaller",
         ));
     }
-    // Only a JPEG, rewritten without Exif, GPS, XMP or any other metadata (`jpeg_clean`): the
-    // phone redraws every photo as a JPEG, and this is the server's own wall against location.
-    let cleaned = crate::jpeg_clean::strip(bytes)
-        .map_err(|_| bad("a photo is a JPEG picture, as the phone makes it"))?;
-    let bytes = cleaned.as_slice();
+    // Only a JPEG, rewritten without Exif, GPS, XMP or any other metadata (`image_clean`, the one
+    // step every stored picture goes through): the phone redraws every photo as a JPEG, and this
+    // is the server's own wall against location.
+    let cleaned = crate::image_clean::clean(bytes)
+        .ok()
+        .filter(|c| c.kind == crate::image_clean::ImageKind::Jpeg)
+        .ok_or_else(|| bad("a photo is a JPEG picture, as the phone makes it"))?;
+    let bytes = cleaned.bytes.as_slice();
     let tenant = auth.ctx.tenant().to_string();
     let design_text = design.to_string();
     let me = auth.ctx.actor().to_string();
