@@ -2174,6 +2174,9 @@ async fn fetch_handler(
     )
     .await?;
     tx.commit().await?;
+    // The database is finished with: hand the connection back before the file is read and hashed, which can
+    // take seconds for a large image, so a slow read never holds one of the pool's few connections.
+    drop(client);
 
     // **The token is not in this line and must never be.** The token id is; it names
     // the sealed entry without being redeemable.

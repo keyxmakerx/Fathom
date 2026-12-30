@@ -1357,6 +1357,82 @@ async fn a_large_image_streams_back_whole_and_the_server_never_holds_it() {
     assert_eq!(bytes.len(), length);
 }
 
+/// A download reads and hashes its whole image after its database work is done; the pool's connection must be
+/// back in the pool by then. Watched from outside: once the "served" line is logged (the redemption is
+/// committed) and the response has not finished, no connection of the pool may be in use. With the connection
+/// kept for the whole read, one is always in use until the response ends, and this fails.
+#[tokio::test]
+async fn a_download_gives_its_database_connection_back_before_it_reads_the_image() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _site = support::lock_the_site_chain().await;
+    let pool = support::migrated_pool().await;
+    let ring = ring();
+    let estate = bootstrap(&pool, &ring).await;
+    let scope = a_scope(&pool, &estate).await;
+    let directory = a_staging_directory();
+    let addr = serve(app(&pool, Arc::clone(&ring), directory.clone()).await).await;
+
+    // Big enough that the re-hash takes a good while even on a fast machine in a release build.
+    let bytes = an_image(60 * 1024 * 1024);
+    let image = stage(
+        addr,
+        &estate.steward,
+        estate.organisation,
+        scope,
+        "pool-held.tgz",
+        &bytes,
+    )
+    .await;
+    let (status, body) = issue_url(addr, &estate.steward, estate.organisation, &image).await;
+    assert_eq!(status, "200", "{}", String::from_utf8_lossy(&body));
+    let url = json_str(&body, "fetch_url");
+    let path = url
+        .strip_prefix("https://fathom.test.invalid")
+        .expect("the configured base url")
+        .to_string();
+
+    let request = tokio::spawn(async move {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .expect("write");
+        let mut sink = vec![0u8; 256 * 1024];
+        while stream.read(&mut sink).await.expect("read") > 0 {}
+    });
+
+    let in_use = || {
+        let status = pool.status();
+        status.size.saturating_sub(status.available.max(0) as usize)
+    };
+    let served = |text: &str| text.contains("firmware image served") && text.contains(&image);
+    let mut samples = 0usize;
+    let mut held = 0usize;
+    let started = std::time::Instant::now();
+    while !request.is_finished() && started.elapsed() < std::time::Duration::from_secs(120) {
+        if served(&logs().text()) && !request.is_finished() {
+            samples += 1;
+            if in_use() > 0 {
+                held += 1;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    request.await.expect("the request finishes");
+    assert!(
+        samples > 0,
+        "the response ended before the read could be watched: the image is too small to see"
+    );
+    assert_eq!(
+        held, 0,
+        "the pool's connection was still in use in {held} of {samples} samples taken after the redemption was committed"
+    );
+}
+
 /// **A device that hangs up mid-transfer, twelve times, leaves no open file.**
 ///
 /// The buffered version could not leak a file handle, because it held no handle
