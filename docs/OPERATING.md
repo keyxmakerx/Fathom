@@ -1088,10 +1088,10 @@ The backup service's image, `ghcr.io/keyxmakerx/fathom-backup`, carries the same
 promoted by the same release run, which prints its digest as `FATHOM_BACKUP_DIGEST`; set that too
 to pin it to bytes as well. The optional Passbolt helper is promoted the same way (since
 2026-11-02), as `FATHOM_PASSBOLT_DIGEST`. The device reader is promoted the same way (since 2026-12-23), as
-`FATHOM_READER_DIGEST`.
+`FATHOM_READER_DIGEST`, and the optional SCP/SFTP add-on as `FATHOM_SSH_FETCH_DIGEST`.
 
 **Or skip `.env` and use the release's compose file.** Since 2026-11-02 each release on GitHub
-carries `compose.pinned.yaml`: that commit's `compose.yaml` with Fathom's three images already
+carries `compose.pinned.yaml`: that commit's `compose.yaml` with Fathom's images already
 written as `name:<release>@sha256:<digest>`, read back from the registry and checked against the
 image `main` published for that commit. Every image in it is a hash, so a compose front end
 (Cosmos, Portainer, Unraid) shows them all that way. Paste it in place of `compose.yaml`, or save

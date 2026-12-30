@@ -158,6 +158,10 @@ jobs:
           # left compose.pinned.yaml with an unpinned image line.
           - image: ghcr.io/keyxmakerx/fathom-reader
             digest_var: FATHOM_READER_DIGEST
+          # The opt-in SCP/SFTP add-on (docs/SSH-FETCH.md): publish.yml builds and attests it, and compose.yaml
+          # names it at FATHOM_TAG, so a release without it would leave an unpinned image line.
+          - image: ghcr.io/keyxmakerx/fathom-ssh-fetch
+            digest_var: FATHOM_SSH_FETCH_DIGEST
     env:
       IMAGE: ${{ matrix.image }}
       TAG: ${{ inputs.tag || github.ref_name }}
